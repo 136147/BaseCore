@@ -1,4 +1,4 @@
-﻿using BaseCore.DBCore.Domain;
+using BaseCore.DBCore.Domain;
 using BaseCore.DBCore.Model.Base;
 using Furion;
 using LogHelper;
@@ -28,16 +28,24 @@ namespace BaseCore.DBCore.Method
 
             services.AddSqlSugar(connConfigs, db =>
             {
-                // 加上租户查询
-                // ⚠️ 这个写法：没有租户ID时，可以查到所有租户的数据
-                //db.QueryFilter.AddTableFilter<ITenantInfo>(t =>
-                //    string.IsNullOrWhiteSpace(HttpContextHelper.TenantId)
-                //        ? true   // 没有租户ID时，返回所有数据（不安全，慎用）
-                //        : t.TenantId == HttpContextHelper.TenantId,
-                //        QueryFilterProvider.FilterJoinPosition.Where
-                //);
+                // SqlSugar 客户端按请求（Scope）创建，因此这里读到的租户上下文就是本次请求的上下文
+                var currentTenantId = HttpContextHelper.TenantId;
+                var isPlatformUser = App.User?.HasClaim(TokenEnum.IsPlatformUser, "true") ?? false;
 
                 db.QueryFilter.AddTableFilter<IDeleded>(t => !t.IsDeleted, QueryFilterProvider.FilterJoinPosition.Where);
+
+                // 租户数据隔离：
+                // 1. 只有“带租户上下文且不是平台身份”的请求才加过滤 —— 平台管理员需要跨租户管理；
+                // 2. TenantId 为空视为全局数据（菜单、字典等共享配置），任何租户都可见；
+                // 3. 后台任务 / 启动初始化没有 HttpContext，currentTenantId 为空，自动不加过滤。
+                if (AppSettingsConfigHelper.UseGlobalTenantFilter
+                    && !isPlatformUser
+                    && !string.IsNullOrWhiteSpace(currentTenantId))
+                {
+                    db.QueryFilter.AddTableFilter<ITenantInfo>(
+                        t => t.TenantId == null || t.TenantId == "" || t.TenantId == currentTenantId,
+                        QueryFilterProvider.FilterJoinPosition.Where);
+                }
 
                 // 全局配置，对所有数据库连接生效
                 db.Aop.OnLogExecuting = (sql, pars) =>

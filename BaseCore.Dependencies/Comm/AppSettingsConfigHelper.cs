@@ -117,6 +117,13 @@ namespace BaseCore
         /// </summary>
         public static bool InitDemoAccounts => App.GetConfig<bool?>("Security:InitDemoAccounts") ?? false;
 
+        /// <summary>
+        /// 是否启用全局租户数据过滤器：对带租户上下文的非平台请求，
+        /// 自动在 SQL 上追加 TenantId 条件（TenantId 为空的全局数据仍可见）。
+        /// 默认开启；排查问题或做跨租户运维时可临时置为 false。
+        /// </summary>
+        public static bool UseGlobalTenantFilter => App.GetConfig<bool?>("Security:UseGlobalTenantFilter") ?? true;
+
         #endregion
 
     }
