@@ -1,0 +1,110 @@
+using BaseCore.Files.Model;
+using Furion;
+using System;
+using System.Collections.Generic;
+using System.Text;
+
+namespace BaseCore.Files.Domain
+{
+    /// <summary>
+    /// 文件存储配置（appsettings 的 FileStorage 段）
+    /// </summary>
+    public class FileStorageOptions
+    {
+        /// <summary>
+        /// 默认存储提供方
+        /// </summary>
+        public FileStorageProviderEnum Provider { get; set; } = FileStorageProviderEnum.Local;
+
+        /// <summary>
+        /// 单文件大小上限（MB）
+        /// </summary>
+        public int MaxSizeMB { get; set; } = 50;
+
+        /// <summary>
+        /// 允许的扩展名（小写含点）；为空表示不限制
+        /// </summary>
+        public string[] AllowedExtensions { get; set; } = [];
+
+        /// <summary>
+        /// 临时下载地址有效期（秒）
+        /// </summary>
+        public int UrlExpireSeconds { get; set; } = 3600;
+
+        /// <summary>
+        /// 本地磁盘
+        /// </summary>
+        public LocalStorageOptions Local { get; set; } = new();
+
+        /// <summary>
+        /// MinIO
+        /// </summary>
+        public MinioStorageOptions Minio { get; set; } = new();
+
+        /// <summary>
+        /// 本地磁盘配置
+        /// </summary>
+        public class LocalStorageOptions
+        {
+            /// <summary>
+            /// 根目录；相对路径以程序目录为基准
+            /// </summary>
+            public string RootPath { get; set; } = "Data/Files";
+
+            /// <summary>
+            /// 对外访问前缀（拼在 fileKey 前面），默认走本服务的下载接口
+            /// </summary>
+            public string? PublicBaseUrl { get; set; } = "/api/file/stream";
+        }
+
+        /// <summary>
+        /// MinIO 配置
+        /// </summary>
+        public class MinioStorageOptions
+        {
+            /// <summary>
+            /// 服务地址，可带 http/https 前缀（如 http://localhost:9000）
+            /// </summary>
+            public string Endpoint { get; set; } = "http://localhost:9000";
+
+            /// <summary>
+            /// 访问密钥
+            /// </summary>
+            public string AccessKey { get; set; } = string.Empty;
+
+            /// <summary>
+            /// 密钥
+            /// </summary>
+            public string SecretKey { get; set; } = string.Empty;
+
+            /// <summary>
+            /// 桶名；不存在时首次上传自动创建
+            /// </summary>
+            public string Bucket { get; set; } = "basecore";
+
+            /// <summary>
+            /// 是否使用 https（Endpoint 已带 scheme 时以 Endpoint 为准）
+            /// </summary>
+            public bool UseSSL { get; set; }
+
+            /// <summary>
+            /// 区域（可空）
+            /// </summary>
+            public string? Region { get; set; }
+        }
+    }
+
+    /// <summary>
+    /// 文件存储配置的只读入口（首次访问时从配置读取并缓存）
+    /// </summary>
+    public static class FileStorageSetting
+    {
+        private static readonly Lazy<FileStorageOptions> _options =
+            new(() => App.GetConfig<FileStorageOptions>("FileStorage") ?? new FileStorageOptions());
+
+        /// <summary>
+        /// 当前生效的配置
+        /// </summary>
+        public static FileStorageOptions Current => _options.Value;
+    }
+}

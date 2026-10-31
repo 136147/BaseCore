@@ -48,7 +48,10 @@ BaseCore.Base/               # 业务模块外壳：认证与流水号
     .Application/            #   控制器：23 个 *Controller（类库，不是宿主）
     .Domain/                 #   AuthService、PlatAuthService、SysNumberRule/LogService
     .Model/ .ViewModel/      #   目前仅 GlobalUsing（实体与 DTO 以 DBCore 为准）
-BaseCore.File/               # 文件模块（尚未实现，仅 GlobalUsing 占位）
+BaseCore.File/               # 文件服务模块：上传/下载/访问地址，存储后端可插拔
+                             #   .Domain/Storage 提供方（Local、Minio，可扩展 OSS/OBS）、
+                             #   .Domain/Service/FileService、.Application/FileController
+                             #   详见 BaseCore.File/readme.md
 BaseCore.Redis/              # Redis 服务：RedisService、分布式锁、登录缓存、流水号
 Furion/                      # Furion 框架及扩展包源码（JWT、SqlSugar、Mapster、MongoDB）
 SqlSugarCore/                # SqlSugar ORM 源码（含各数据库驱动项目）
@@ -60,7 +63,7 @@ nuget/                       # 打包输出（.nupkg / .snupkg，已加入 .giti
 实际现状：业务代码集中在 `BaseCore.DBCore`——实体在 `.Model`、DTO 在 `.ViewModel`、
 服务在 `.Domain/Service/{Sys,Platform}`（接口与实现同文件）；`BaseCore.Base` 只保留
 认证与流水号相关服务，其 `.Model`/`.ViewModel` 目前只有 `GlobalUsing.cs`；
-`BaseCore.File` 尚未实现。
+`BaseCore.File` 是唯一按 4 项目模式完整实现的独立业务模块（文件服务，见下节）。
 
 新增模块请按同一 4 项目模式补齐，其中 **`.Application` 是类库而不是可运行宿主**
 （`Sdk="Microsoft.NET.Sdk"` + `FrameworkReference Microsoft.AspNetCore.App`，
@@ -129,6 +132,27 @@ nuget/                       # 打包输出（.nupkg / .snupkg，已加入 .giti
 - `Serilog` 用于结构化日志
 - 基于文件的日志（`LogSaveHelper`）— 异步队列写入 `Data/` 目录
 - BootstrapBlazor 用于 Blazor UI 组件（在 Directory.Packages.props 中引用）
+
+### 文件服务（`FileStorage` 段）
+
+`BaseCore.File` 提供统一上传/下载/访问地址能力，存储后端可插拔（`IFileStorageProvider`）：
+内置 `Local`（本地磁盘，默认）与 `Minio`（S3 兼容），扩展阿里云 OSS / 华为云 OBS 只需新增
+实现类并在 `FileStorageProviderResolver` 登记枚举。接口详见 `BaseCore.File/readme.md`。
+
+```jsonc
+"FileStorage": {
+  "Provider": "Local",        // Local / Minio
+  "MaxSizeMB": 50,
+  "AllowedExtensions": [],    // 空 = 不限制
+  "UrlExpireSeconds": 3600,   // 预签名有效期（云存储）
+  "Local": { "RootPath": "Data/Files", "PublicBaseUrl": "/api/file/stream" },
+  "Minio": { "Endpoint": "http://localhost:9000", "AccessKey": "", "SecretKey": "", "Bucket": "basecore", "UseSSL": false }
+}
+```
+
+- 元数据落在 `SYS_FILE`（CodeFirst 自动建表），按租户隔离；`IsPublic=false` 的文件匿名访问返回 401。
+- 上传先落临时文件并流式计算 SHA256，超过 `MaxSizeMB` 立即中断；对象键为 `{bizType}/{yyyy}/{MM}/{dd}/{雪花Id}{扩展名}`。
+- 本地存储的 `url` 指向 `/api/file/stream?fileKey=...`；MinIO 走预签名地址（上限 7 天），桶首次写入自动创建且保持私有。
 
 ### 打包规范
 

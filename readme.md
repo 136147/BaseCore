@@ -29,6 +29,15 @@ dotnet pack BaseCore.slnx -c Release    # 打包（输出到 nuget/，构建时�
 - 接口级权限码格式为 `控制器:动作`（如 `sys_user:list`、`sys_role:add`），与登录缓存中的权限集合比对；超级管理员放行（`Security:UsePermissionCodeCheck`）。
 - 不参与权限码校验的控制器由 `Security:PermissionCheckSkipControllers` 指定（默认 `Auth`、`PlatAuth`）。
 
+### 文件服务
+
+`BaseCore.File` 提供统一的上传 / 下载 / 访问地址能力，存储后端可插拔：
+
+- 内置 `Local`（本地磁盘，默认）与 `Minio`（S3 兼容），扩展阿里云 OSS、华为云 OBS 只需新增 `IFileStorageProvider` 实现并在 `FileStorageProviderResolver` 登记。
+- 元数据落 `SYS_FILE` 表，按租户隔离；上传流式计算 SHA256 并校验大小/扩展名。
+- 配置在 `appsettings.json` 的 `FileStorage` 段（`Provider`、`MaxSizeMB`、`AllowedExtensions`、`UrlExpireSeconds`、`Local`、`Minio`）。
+- 接口见 `BaseCore.File/readme.md`：`/api/File/Upload`、`Download/{id}`、`Stream?fileKey=`、`List`、`Get/{id}`、`Del`、`GetUrl/{id}`。
+
 ### 打包规范
 
 - `BaseCore` 包只输出自身程序集（`lib/net10.0/BaseCore.dll`），依赖通过 NuGet 依赖元数据传递，不把第三方 DLL 塞进 `lib`。

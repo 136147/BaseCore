@@ -1,4 +1,4 @@
-﻿using BaseCore.Core.Model;
+using BaseCore.Core.Model;
 using Furion;
 using Furion.DataValidation;
 using Furion.FriendlyException;
@@ -27,8 +27,16 @@ namespace BaseCore.Core.Provider
         /// <returns></returns>
         public IActionResult OnAuthorizeException(DefaultHttpContext context, ExceptionMetadata metadata) // Furion 4.9.3+ 支持
         {
-            return new JsonResult(ApiResponse(metadata.StatusCode, data: metadata.Data, errors: metadata.Errors)
+            var result = new JsonResult(ApiResponse(metadata.StatusCode, data: metadata.Data, errors: metadata.Errors)
                 , UnifyContext.GetSerializerSettings(context));
+
+            // 让 HTTP 状态码与响应体里的 code 保持一致（默认 JsonResult 恒返回 200，会让 401/403 变成“假成功”）
+            if (metadata.StatusCode >= StatusCodes.Status400BadRequest)
+            {
+                result.StatusCode = metadata.StatusCode;
+            }
+
+            return result;
         }
 
         /// <summary>
@@ -42,8 +50,16 @@ namespace BaseCore.Core.Provider
             // 记录日志
             LogSaveHelper.LogSaveError(context.Exception, metadata.Errors.ToStringN());
 
-            return new JsonResult(ApiResponse(metadata.StatusCode, data: metadata.Data, errors: metadata.Errors)
+            var result = new JsonResult(ApiResponse(metadata.StatusCode, data: metadata.Data, errors: metadata.Errors)
                 , UnifyContext.GetSerializerSettings(context)); // 当前行仅限 Furion 4.6.6+ 使用
+
+            // 同上：业务异常里指定的 401/403/404 等状态码要真正落到 HTTP 状态行
+            if (metadata.StatusCode >= StatusCodes.Status400BadRequest)
+            {
+                result.StatusCode = metadata.StatusCode;
+            }
+
+            return result;
         }
 
         /// <summary>
@@ -66,8 +82,17 @@ namespace BaseCore.Core.Provider
         /// <returns></returns>
         public IActionResult OnValidateFailed(ActionExecutingContext context, ValidationMetadata metadata)
         {
-            return new JsonResult(ApiResponse(metadata.StatusCode ?? StatusCodes.Status400BadRequest, data: metadata.Data, errors: metadata.ValidationResult) // 如果需要只显示第一条错误，修改为：errors: metadata.FirstErrorMessage
+            var statusCode = metadata.StatusCode ?? StatusCodes.Status400BadRequest;
+
+            var result = new JsonResult(ApiResponse(statusCode, data: metadata.Data, errors: metadata.ValidationResult) // 如果需要只显示第一条错误，修改为：errors: metadata.FirstErrorMessage
                 , UnifyContext.GetSerializerSettings(context)); // 当前行仅限 Furion 4.6.6+ 使用
+
+            if (statusCode >= StatusCodes.Status400BadRequest)
+            {
+                result.StatusCode = statusCode;
+            }
+
+            return result;
         }
 
         /// <summary>

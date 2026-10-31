@@ -1,4 +1,4 @@
-﻿<Project>
+<Project>
   <!-- 鍚敤涓ぎ鍖呯鐞?-->
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
@@ -61,6 +61,7 @@
     <PackageVersion Include="System.Drawing.Common" Version="11.0.0-preview.4.26230.115" />
     <PackageVersion Include="Yitter.IdGenerator" Version="1.0.14" />
     <PackageVersion Include="MiniProfiler.AspNetCore.Mvc" Version="4.3.8" />
+    <PackageVersion Include="Minio" Version="6.0.5" />
     <PackageVersion Include="Swashbuckle.AspNetCore" Version="10.1.5" />
     <PackageVersion Include="Serilog.AspNetCore" Version="8.0.3" />
     <PackageVersion Include="Ben.Demystifier" Version="0.4.1" />
