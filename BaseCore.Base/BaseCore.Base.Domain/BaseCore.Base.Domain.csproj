@@ -1,0 +1,15 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <GenerateDocumentationFile>True</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\BaseCore.Core\BaseCore.Core.csproj" />
+    <ProjectReference Include="..\BaseCore.Base.ViewModel\BaseCore.Base.ViewModel.csproj" />
+  </ItemGroup>
+
+</Project>

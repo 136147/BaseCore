@@ -1,0 +1,89 @@
+{
+  /* 
+    JWT 认证配置
+    用于控制 JSON Web Token 的生成和验证规则
+    详细文档：https://furion.net/docs/jwt
+  */
+  "JWTSettings": {
+    // ========== 密钥验证配置 ==========
+
+    // 是否验证密钥签名
+    // true: 必须提供有效的 IssuerSigningKey，否则所有 Token 都将被视为无效
+    // 建议：生产环境必须设为 true
+    "ValidateIssuerSigningKey": true,
+
+    // JWT 签名密钥（非常重要！）
+    // 用于对 Token 进行签名和验证
+    // ⚠️ .NET 8+ 环境下，密钥长度必须大于 32 个字符（建议 64 位以上）
+    // ⚠️ 生产环境请使用复杂字符串，建议包含大小写字母、数字、特殊符号
+    // ⚠️ 密钥泄露等同于账号体系崩溃，请妥善保管（建议使用环境变量或密钥保管库）
+    "IssuerSigningKey": "YourSuperSecureSecretKeyThatIsAtLeast32CharactersLong!@#$%FTApp",
+
+    // ========== 签发方验证配置 ==========
+
+    // 是否验证 Token 的签发方
+    // true: Token 中的 Issuer 必须与 ValidIssuer 完全匹配
+    // false: 不验证签发方（不推荐，存在安全风险）
+    "ValidateIssuer": true,
+
+    // 有效的签发方名称
+    // 表示这个 Token 是谁签发的，通常是你的应用名称或域名
+    // 例如："MyApiServer"， "https://api.yourdomain.com"
+    "ValidIssuer": "FTApp",
+
+    // ========== 签收方验证配置 ==========
+
+    // 是否验证 Token 的签收方（受众）
+    // true: Token 中的 Audience 必须与 ValidAudience 完全匹配
+    // false: 不验证受众（不推荐）
+    "ValidateAudience": true,
+
+    // 有效的签收方名称
+    // 表示这个 Token 是为哪个应用签发的
+    // 通常是你的前端应用名称或域名
+    // 例如："MyWebApp"， "https://app.yourdomain.com"
+    "ValidAudience": "FTApp",
+
+    // ========== 有效期验证配置 ==========
+
+    // 是否验证 Token 是否过期
+    // true: 过期后的 Token 将被拒绝
+    // false: 永不过期（不推荐，除非有特殊需求）
+    "ValidateLifetime": true,
+
+    // Token 过期时间
+    // 单位：分钟
+    // 建议：普通业务接口 30-120 分钟，管理后台可设置更短 15-30 分钟
+    // 配合 RefreshToken 使用，可以实现无感刷新体验
+    "ExpiredTime": 10,
+
+    // RefreshToken 过期时间
+    // 单位：天
+    "RfExpiredDay": 7,
+
+    // 时钟偏差容错时间
+    // 单位：秒
+    // 用途：解决不同服务器之间时间不同步导致的误判问题
+    // 例如：设为 10 秒，则允许 Token 在过期后 10 秒内仍然有效
+    // 建议：5-10 秒即可，不要设置过大（会降低安全性）
+    "ClockSkew": 10,
+
+    // ========== 签名算法配置 ==========
+
+    // JWT 签名算法
+    // HS256: HMAC-SHA256，对称加密，最常用，适合单体应用
+    // HS384: HMAC-SHA384
+    // HS512: HMAC-SHA512，更安全但稍慢
+    // RS256: RSA-SHA256，非对称加密，适合微服务架构
+    // 单体应用推荐：HS256 或 HS512
+    "Algorithm": "HS256",
+
+    // ========== 其他配置 ==========
+
+    // 是否要求 Token 必须包含过期时间
+    // true: 生成 Token 时必须有 Expiration 字段
+    // false: 允许生成永不过期的 Token
+    // 建议：设为 true，配合 ValidateLifetime 一起使用
+    "RequireExpirationTime": true
+  }
+}

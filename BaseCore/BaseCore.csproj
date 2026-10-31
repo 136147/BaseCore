@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <Copyright>136147</Copyright>
+    <Description>继承 Furion 和 SqlSugar 的 .NET 应用基础框架（Web 宿主 + 模块聚合包）</Description>
+    <IsPackable>true</IsPackable>
+    <GenerateDocumentationFile>True</GenerateDocumentationFile>
+    <PackageId>BaseCore</PackageId>
+  </PropertyGroup>
+
+  <!--
+    打包规范说明：
+    本包只输出自己的程序集（lib/net10.0/BaseCore.dll），
+    其余依赖一律通过 NuGet 依赖元数据（ProjectReference / PackageReference）传递，
+    不再把依赖 DLL 塞进 lib 目录 —— 否则使用方会出现重复程序集、版本覆盖、框架程序集冲突等问题。
+  -->
+  <ItemGroup>
+    <ProjectReference Include="..\BaseCore.Base\BaseCore.Base.Application\BaseCore.Base.Application.csproj" />
+    <ProjectReference Include="..\BaseCore.Core\BaseCore.Core.csproj" />
+    <ProjectReference Include="..\BaseCore.File\BaseCore.File.Application\BaseCore.File.Application.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" />
+    <PackageReference Include="Microsoft.AspNetCore.OpenApi" />
+  </ItemGroup>
+
+  <!-- 宿主配置文件不随框架包分发：否则使用方项目里的 appsettings.json 会被包内容覆盖 -->
+  <ItemGroup>
+    <Content Update="appsettings.json" Pack="false" />
+    <Content Update="appsettings.Development.json" Pack="false" />
+  </ItemGroup>
+
+</Project>

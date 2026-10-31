@@ -1,0 +1,52 @@
+<Solution>
+  <Folder Name="/BaseCore.Base/">
+    <Project Path="BaseCore.Base/BaseCore.Base.Application/BaseCore.Base.Application.csproj" />
+    <Project Path="BaseCore.Base/BaseCore.Base.Domain/BaseCore.Base.Domain.csproj" />
+    <Project Path="BaseCore.Base/BaseCore.Base.Model/BaseCore.Base.Model.csproj" />
+    <Project Path="BaseCore.Base/BaseCore.Base.ViewModel/BaseCore.Base.ViewModel.csproj" />
+  </Folder>
+  <Folder Name="/BaseCore.Core/">
+    <Project Path="BaseCore.Core/BaseCore.Core.csproj" />
+  </Folder>
+  <Folder Name="/BaseCore.DBCore/">
+    <Project Path="BaseCore.DBCore/BaseCore.DBCore.Domain/BaseCore.DBCore.Domain.csproj" />
+    <Project Path="BaseCore.DBCore/BaseCore.DBCore.Model/BaseCore.DBCore.Model.csproj" />
+    <Project Path="BaseCore.DBCore/BaseCore.DBCore.ViewModel/BaseCore.DBCore.ViewModel.csproj" />
+  </Folder>
+  <Folder Name="/BaseCore.Dependencies/">
+    <Project Path="BaseCore.Dependencies/BaseCore.Dependencies.csproj" />
+  </Folder>
+  <Folder Name="/BaseCore.File/">
+    <Project Path="BaseCore.File/BaseCore.File.Application/BaseCore.File.Application.csproj" />
+    <Project Path="BaseCore.File/BaseCore.File.Domain/BaseCore.File.Domain.csproj" />
+    <Project Path="BaseCore.File/BaseCore.File.Model/BaseCore.File.Model.csproj" />
+    <Project Path="BaseCore.File/BaseCore.File.ViewModel/BaseCore.File.ViewModel.csproj" />
+  </Folder>
+  <Folder Name="/BaseCore.Redis/">
+    <Project Path="BaseCore.Redis/BaseCore.Redis.Application/BaseCore.Redis.Application.csproj" />
+    <Project Path="BaseCore.Redis/BaseCore.Redis.Domain/BaseCore.Redis.Domain.csproj" />
+    <Project Path="BaseCore.Redis/BaseCore.Redis.Model/BaseCore.Redis.Model.csproj" />
+    <Project Path="BaseCore.Redis/BaseCore.Redis.ViewModel/BaseCore.Redis.ViewModel.csproj" />
+  </Folder>
+  <Folder Name="/SqlSugarCore/">
+    <Project Path="SqlSugarCore/SqlSugar/SqlSugar.csproj" />
+  </Folder>
+  
+  <Folder Name="/Furion/">
+    <Project Path="Furion/Furion.Extras.Authentication.JwtBearer/Furion.Extras.Authentication.JwtBearer.csproj" />
+    <Project Path="Furion/Furion.Extras.DatabaseAccessor.Dapper/Furion.Extras.DatabaseAccessor.Dapper.csproj" />
+    <Project Path="Furion/Furion.Extras.DatabaseAccessor.MongoDB/Furion.Extras.DatabaseAccessor.MongoDB.csproj" />
+    <Project Path="Furion/Furion.Extras.DatabaseAccessor.SqlSugar/Furion.Extras.DatabaseAccessor.SqlSugar.csproj" />
+    <Project Path="Furion/Furion.Extras.DependencyModel.CodeAnalysis/Furion.Extras.DependencyModel.CodeAnalysis.csproj" />
+    <Project Path="Furion/Furion.Extras.ObjectMapper.Mapster/Furion.Extras.ObjectMapper.Mapster.csproj" />
+    <Project Path="Furion/Furion/Furion.csproj" />
+  </Folder>
+  <Folder Name="/Solution Items/">
+    <File Path=".editorconfig" />
+  </Folder>
+  <Folder Name="/解决方案项/">
+    <File Path="Directory.Packages.props" />
+    <File Path="readme.md" />
+  </Folder>
+  <Project Path="BaseCore/BaseCore.csproj" />
+</Solution>

@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Version>5.1.4.211</Version>
+    <Copyright>sun_kai_xuan</Copyright>
+    <PackageProjectUrl>https://github.com/sunkaixuan/SqlSugar</PackageProjectUrl>
+    <PackageLicenseUrl></PackageLicenseUrl>
+    <PackageIconUrl></PackageIconUrl>
+    <PackageId>SqlSugar</PackageId>
+    <Description>果糖大数据科技（南通）有限公司</Description>
+    <Company>果糖大数据科技（南通）有限公司</Company>
+    <Authors>果糖大数据科技（南通）有限公司</Authors>
+    <TargetFrameworks>net10.0</TargetFrameworks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Remove="dll\**" />
+    <EmbeddedResource Remove="dll\**" />
+    <None Remove="dll\**" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" />
+    <PackageReference Include="MySqlConnector" />
+    <PackageReference Include="Newtonsoft.Json" />
+    <PackageReference Include="Npgsql" />
+    <PackageReference Include="Oracle.ManagedDataAccess.Core" />
+    <PackageReference Include="Oscar.Data.SqlClient" />
+    <PackageReference Include="SqlSugarCore.Dm" />
+    <PackageReference Include="SqlSugarCore.Kdbndp" />
+    <PackageReference Include="Microsoft.Data.SqlClient" />
+    
+    <!--<PackageReference Include="System.Data.Common" />
+    <PackageReference Include="System.Reflection.Emit.Lightweight" />
+    <PackageReference Include="System.Text.RegularExpressions" />-->
+  </ItemGroup>
+
+</Project>

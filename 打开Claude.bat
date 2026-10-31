@@ -1,0 +1,1 @@
+wt -d "%~dp0." cmd /k "claude"
