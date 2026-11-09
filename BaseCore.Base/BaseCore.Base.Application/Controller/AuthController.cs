@@ -31,7 +31,7 @@ namespace BaseCore.Base.Application.Controller
         /// 登出接口，解析Token就行了
         /// </summary>
         /// <returns></returns>
-        [HttpGet]
+        [HttpPost]
         public async Task<bool> Logout()
         {
             return await AuthService.Logout();
@@ -57,6 +57,21 @@ namespace BaseCore.Base.Application.Controller
         public async Task<LoginOutDto> Validate(ValidateReqDto data)
         {
             return await AuthService.Validate(data);
+        }
+
+        /// <summary>
+        /// 令牌续期：用访问令牌 + 刷新令牌换一对新令牌（访问令牌可已过期）
+        /// </summary>
+        /// <remarks>
+        /// 匿名访问，因为典型调用时机就是“访问令牌刚好过期”，此时请求带不上有效的 Authorization 头。
+        /// 安全性由刷新令牌与访问令牌的配对校验保证（只有刷新令牌、没有原访问令牌换不出新令牌），
+        /// 并且续期成功后新令牌会写回登录缓存，旧令牌下一次请求即被判为无效。
+        /// </remarks>
+        [HttpPost]
+        [AllowAnonymous]
+        public async Task<TokenRenewResult> Renew(TokenRenewDto data)
+        {
+            return await AuthService.Renew(data);
         }
 
     }

@@ -12,9 +12,11 @@ namespace BaseCore.Files.Domain
     public class FileStorageOptions
     {
         /// <summary>
-        /// 默认存储提供方
+        /// 默认存储提供方。
+        /// 默认 Minio（需求：文件管理默认走对象存储）；本机没有 Minio 时把 appsettings 的
+        /// FileStorage:Provider 改回 Local 即可，配置优先于这里的默认值。
         /// </summary>
-        public FileStorageProviderEnum Provider { get; set; } = FileStorageProviderEnum.Local;
+        public FileStorageProviderEnum Provider { get; set; } = FileStorageProviderEnum.Minio;
 
         /// <summary>
         /// 单文件大小上限（MB）
@@ -100,7 +102,7 @@ namespace BaseCore.Files.Domain
     public static class FileStorageSetting
     {
         private static readonly Lazy<FileStorageOptions> _options =
-            new(() => App.GetConfig<FileStorageOptions>("FileStorage") ?? new FileStorageOptions());
+            new(() => ConfigAccessor.Get<FileStorageOptions>("FileStorage") ?? new FileStorageOptions());
 
         /// <summary>
         /// 当前生效的配置

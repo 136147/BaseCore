@@ -25,7 +25,7 @@ namespace BaseCore.Base.Application.Controller
         /// <summary>
         /// 平台登出
         /// </summary>
-        [HttpGet]
+        [HttpPost]
         public async Task<bool> Logout()
         {
             return await PlatAuthService.Logout();

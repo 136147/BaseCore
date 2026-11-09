@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <GenerateDocumentationFile>True</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);1591</NoWarn>
+  </PropertyGroup>
+
+  <!--
+    业务模块（Biz）= 管理面业务功能，与数据核心（DBCore）分离：
+    - DBCore 负责实体、DTO、BaseServiceT、连接/AOP/建表；
+    - Biz 负责“平台管理面”这类业务服务（PlatConfig/PlatMenu/PlatRole/PlatRoleUser/PlatRolePermission），
+      只依赖 DBCore 的公开能力（BaseServiceT 等），不反向被 DBCore 引用。
+    命名空间随模块改名为 BaseCore.Biz.Domain：原 BaseCore.DBCore.Domain 下的实体/DTO/基础服务保持不变。
+  -->
+  <!-- Quartz 只用来做 Cron 表达式的合法性校验（CronExpression.IsValidExpression），
+       真正的调度在独立宿主 BaseCore.JobHost 里跑，本工程不启动调度器。 -->
+  <ItemGroup>
+    <PackageReference Include="Quartz" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\BaseCore.DBCore\BaseCore.DBCore.Domain\BaseCore.DBCore.Domain.csproj" />
+    <ProjectReference Include="..\..\BaseCore.DBCore\BaseCore.DBCore.ViewModel\BaseCore.DBCore.ViewModel.csproj" />
+  </ItemGroup>
+
+</Project>

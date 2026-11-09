@@ -1,3 +1,4 @@
+using BaseCore.Biz.Domain;
 using Furion.DataEncryption;
 using Furion.DependencyInjection;
 using Furion.FriendlyException;
@@ -28,7 +29,7 @@ namespace BaseCore.Base.Domain
 
             // 设备类型必须是已定义的枚举值：登录缓存 Key、在线表、Token claim 三处必须用同一个值，
             // 否则 token 里的 DeviceType 与缓存 Key 里的 DeviceType 不一致，后续每个请求都会查不到缓存而 401
-            var deviceType = NormalizeDeviceType(data.DeviceType);
+            var deviceType = LoginSessionHelper.NormalizeDeviceType(data.DeviceType);
 
             // 校验账号密码
             var user = await CheckAndRetUser(data);
@@ -37,34 +38,12 @@ namespace BaseCore.Base.Domain
             // 设置用户上下文（平台租户标识）
             UserContextService.InitData(userId, "PLATFORM", deviceType);
 
-            // 检查当前IP是否已存在登录信息
-            await SysOnlineService.CheckAnddelIpLogins(ip);
-
-            // 缓存中检查是否存在登录信息
-            var cacheData = await LoginCacheService.GetLoginCacheAsync<LoginCacheDto>();
-            if (cacheData != null)
-            {
-                if (cacheData.IP == ip)
-                {
-                    var (isValid, _, _) = JWTEncryption.Validate(cacheData.Token);
-                    if (isValid)
-                    {
-                        // 从缓存转换回 PlatLoginOutDto
-                        return AdaptCacheToResult(cacheData, user);
-                    }
-                }
-                else
-                {
-                    await LoginCacheService.DelLoginCache(cacheData.OnlineId);
-                }
-            }
-
-            // 检查在线表中是否存在
-            var onlineData = await SysOnlineService.GetOnlineUserAsync(userId);
-            if (onlineData != null)
-            {
-                await SysOnlineService.Offline(onlineData.Id);
-            }
+            // 不再按「同一个 IP 只留一个用户」清在线行：那会把同一台电脑/同一出口 IP 上
+            // 其它账户的在线行直接置离线（多账号同时在线时在线用户页只剩一条）。
+            //
+            // 也不再尝试「同 IP 复用旧会话」：登录请求是匿名的，没有令牌里的会话标识（SessionId），
+            // 登录缓存按会话分槽，匿名请求定位不到具体会话（原实现恒不命中）。
+            // 现在统一「每次登录签发新会话」，由单点登录 / 设备单点登录开关负责收尾。
 
             // 获取平台角色
             var (roleIds, isSuperAdmin) = await PlatRoleUserService.GetRolesByUserId(user.Id);
@@ -74,14 +53,28 @@ namespace BaseCore.Base.Domain
             var permissions = await PlatRolePermissionService.GetListByRoleIds(roleIds)
                 ?? new List<PlatRolePermissionOutDto>();
             var permissionIds = string.Join(TokenEnum.SplitStr, permissions.Select(x => x.Id));
-            var permissionCodes = permissions.Select(x => x.PermissionCode ?? string.Empty).Distinct().ToList();
+            // PermissionCode 由 PlatRolePermission.PlatMenu 计算而来（服务内已 Includes(PlatMenu)），
+            // 这里过滤掉目录/页签类型菜单产生的空码，避免下发的权限码里混入空字符串。
+            var permissionCodes = permissions.Select(x => x.PermissionCode)
+                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .Select(x => x!)
+                .Distinct()
+                .ToList();
             var menuIds = string.Join(TokenEnum.SplitStr, permissions.Select(x => x.MenuId));
 
-            // 构建Token
-            var token = await BuildToken(user, roleIdsStr, permissionIds, menuIds, deviceType);
-            var refreshToken = JWTEncryption.GenerateRefreshToken(token, 7 * 24 * 60);
+            // 平台令牌超时取「平台配置」里的 sys.jwtExpiredMinutes（TenantId=PLATFORM 行），
+            // 没配置或配置非法时回落到 jwt.json 的 JWTSettings:ExpiredTime
+            var expiredTime = RuntimeSettingHelper.ResolveJwtExpiredMinutes(PlatRolePermissionService.Db, RuntimeSettingHelper.PlatformScope);
 
-            var expiredTime = JWTConfigHelper.ExpiredTime;
+            // 本次登录的会话标识：登录缓存按「租户:用户:设备类型:会话」存放，
+            // 单点登录关闭时同一平台账号可以在多台设备同时在线，旧会话的令牌不会失效
+            var loginSessionId = System.Guid.NewGuid().ToString("N");
+            LoginCacheService.KeySegment = loginSessionId;
+
+            // 构建Token
+            var token = await BuildToken(user, roleIdsStr, permissionIds, menuIds, deviceType, expiredTime, loginSessionId);
+            var refreshToken = JWTEncryption.GenerateRefreshToken(token, LoginSessionHelper.DefaultRefreshTokenMinutes);
+
             var loginTime = DateTime.Now;
 
             // 组装返回
@@ -96,6 +89,7 @@ namespace BaseCore.Base.Domain
             result.LoginTime = loginTime;
             result.PermissionCodes = permissionCodes;
             result.DeviceType = deviceType;
+            result.IsSuperAdmin = isSuperAdmin;
 
             // 写入在线表
             var onlineId = await SysOnlineService.AddRtIdAsync(new SysOnlineSaveDto
@@ -109,6 +103,11 @@ namespace BaseCore.Base.Domain
                 RefreshToken = refreshToken,
                 ClientIp = ip,
                 LoginTime = loginTime,
+                LastActiveTime = loginTime,
+                SessionId = loginSessionId,
+                DeviceId = data.DeviceId,
+                UiSessionId = data.UiSessionId,
+                UserAgent = LoginSessionHelper.CurrentUserAgent(),
             });
             result.OnlineId = onlineId;
 
@@ -131,6 +130,18 @@ namespace BaseCore.Base.Domain
             };
             await LoginCacheService.SetLoginCacheAsync(redisCache);
 
+            // 单点登录：同一平台账号只保留最新会话（开关在「平台管理 → 平台配置 → 单点登录」）
+            if (await SingleLoginSwitch.IsEnabledAsync(PlatRolePermissionService.Db, SingleLoginSwitch.PlatformScope))
+            {
+                await LoginCacheService.RevokeUserSessionsAsync(SingleLoginSwitch.PlatformScope, userId, deviceType, loginSessionId);
+            }
+
+            // 一台设备同时只允许登录一个账户：作废同一设备上其他账户的登录缓存与在线行（平台配置可关闭）
+            if (await DeviceSingleLoginSwitch.IsEnabledAsync(PlatRolePermissionService.Db))
+            {
+                await LoginSessionHelper.EnforceDeviceSingleAccountAsync(LoginCacheService, data.DeviceId, "PLATFORM", userId, deviceType, onlineId);
+            }
+
             // 设置响应头
             await LoginCacheService.SetHeaderToken(token, refreshToken);
 
@@ -142,11 +153,9 @@ namespace BaseCore.Base.Domain
         /// </summary>
         public async Task<bool> Logout()
         {
-            var isLogin = await LoginCacheService.CheckIsLoginAsync();
-            if (isLogin)
-            {
-                await LoginCacheService.DelLoginCache();
-            }
+            // 清登录缓存并同步在线表状态（与租户登录共用同一套逻辑）
+            await LoginSessionHelper.LogoutAsync(LoginCacheService);
+
             return true;
         }
 
@@ -169,6 +178,7 @@ namespace BaseCore.Base.Domain
                 IP = cache.IP ?? string.Empty,
                 LoginTime = cache.LoginTime,
                 DeviceType = cache.DeviceType,
+                IsSuperAdmin = cache.IsSuperAdmin,
             };
         }
 
@@ -189,7 +199,7 @@ namespace BaseCore.Base.Domain
             // 只允许平台管理员或超级管理员登录
             if (user.UserType == SysUserTypeEnum.TenantUser)
             {
-                throw Oops.Oh($"账户 {user.UserName} 不是平台管理员，请通过家族入口登录！");
+                throw Oops.Oh($"账户 {user.UserName} 不是平台管理员，请通过平台入口登录！");
             }
 
             switch (user.Status)
@@ -205,19 +215,11 @@ namespace BaseCore.Base.Domain
             return user;
         }
 
-        /// <summary>
-        /// 归一化登录设备类型：把未定义的枚举值（例如客户端传 0）纠正为 Web，
-        /// 保证登录缓存 Key、在线表、Token claim 三处始终使用同一个合法值
-        /// </summary>
-        private static DeviceTypeEnum NormalizeDeviceType(DeviceTypeEnum deviceType)
-        {
-            return Enum.IsDefined(typeof(DeviceTypeEnum), deviceType) ? deviceType : DeviceTypeEnum.Web;
-        }
 
         /// <summary>
         /// 构建平台JWT Token
         /// </summary>
-        private static async Task<string> BuildToken(SysUserOutDto user, string roleIds, string permissionIds, string menuIds, DeviceTypeEnum deviceType)
+        private static async Task<string> BuildToken(SysUserOutDto user, string roleIds, string permissionIds, string menuIds, DeviceTypeEnum deviceType, int expiredMinutes, string? loginSessionId = null)
         {
             var claims = new Dictionary<string, object>
             {
@@ -235,7 +237,13 @@ namespace BaseCore.Base.Domain
                 { TokenEnum.MenuIds, menuIds },
             };
 
-            return JWTEncryption.Encrypt(claims);
+            // 会话标识：登录缓存 Key 的最后一段，用于区分同一平台账号的多份登录会话
+            if (!string.IsNullOrWhiteSpace(loginSessionId))
+            {
+                claims[TokenEnum.LoginSessionId] = loginSessionId!;
+            }
+
+            return JWTEncryption.Encrypt(claims, expiredMinutes);
         }
     }
 

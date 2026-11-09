@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <GenerateDocumentationFile>True</GenerateDocumentationFile>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <!-- 模块应用层是类库，不是可独立启动的 Web 宿主（只有 BaseCore 是宿主） -->
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\BaseCore.Biz.Domain\BaseCore.Biz.Domain.csproj" />
+    <!-- 平台令牌控制器要用流水号/令牌服务（BaseCore.Base.Domain）与 IBaseTController（BaseCore.Core） -->
+    <ProjectReference Include="..\..\BaseCore.Base\BaseCore.Base.Domain\BaseCore.Base.Domain.csproj" />
+  </ItemGroup>
+
+</Project>

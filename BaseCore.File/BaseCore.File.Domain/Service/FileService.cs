@@ -247,7 +247,7 @@ namespace BaseCore.Files.Domain
             }
             catch (Exception ex)
             {
-                LogSaveHelper.LogSaveError(ex, $"删除文件对象失败：{file.FileKey}");
+                LogSaveHelper.LogSaveError(ex, $"[降级] 删除文件对象失败：{file.FileKey}");
             }
 
             return await base.DelByIdAsync(id);
@@ -270,20 +270,77 @@ namespace BaseCore.Files.Domain
 
             return await query
                 .OrderByDescending(x => x.CreatedTime)
-                .Select(x => new SysFileOutDto { Id = x.Id }, true)
+.Select(x => new SysFileOutDto { Id = x.Id }, true)
                 .ToPageListAsync(data);
         }
 
         /// <summary>
-        /// 生成对象键：{bizType}/{yyyy}/{MM}/{dd}/{雪花ID}{扩展名}
+        /// 生成对象键：{租户}/{bizType}/{yyyyMMdd}/{雪花ID}{随机尾}{扩展名}
+        /// <para>
+        /// 1) 为什么带租户段：一个桶是「平台 + 所有租户」共用的，以前键里没有租户，
+        ///    不同租户的文件混在同一批目录下，没法按租户清理/迁移/计费，出问题时也分不清归属。
+        ///    租户段取「数据归属租户」（<see cref="HttpContextHelper.DataTenantId"/>，平台基础数据页带
+        ///    X-Act-Tenant 时是模板租户），与 SYS_FILE.TENANTID 落的是同一个租户，两边对得上；
+        ///    没有租户上下文（后台任务、启动期）落 shared，避免所有未知来源挤进某个真实租户名下。
+        /// 2) 为什么日期只留一级：yyyy/MM/dd 三层在对象存储里既不会让列举更快，
+        ///    又得多点三级才看到文件；一个 yyyyMMdd 足够按天归档。
+        /// 3) 为什么不会重名：末段是雪花 ID（不用原始文件名）+ 5 位随机尾，再加租户段，
+        ///    两个租户上传同名文件得到的是两个互不覆盖的对象；历史对象的键仍存在
+        ///    SYS_FILE.FILEKEY 里，按库里的键读/删，所以老数据不用迁移。
+        /// </para>
         /// </summary>
         private static string BuildFileKey(string? bizType, string extension)
         {
-            var prefix = string.IsNullOrWhiteSpace(bizType) ? "default" : bizType!.Trim().Trim('/');
-            prefix = new string(prefix.Select(c => char.IsLetterOrDigit(c) || c is '-' or '_' or '.' ? c : '_').ToArray());
+            var tenant = BuildKeySegment(HttpContextHelper.DataTenantId, "shared", 32);
+            var prefix = BuildKeySegment(bizType, "default", 64);
 
             var now = DateTime.Now;
-            return $"{prefix}/{now:yyyy}/{now:MM}/{now:dd}/{Yitter.IdGenerator.YitIdHelper.NextId()}{extension}";
+            return $"{tenant}/{prefix}/{now:yyyyMMdd}/{Yitter.IdGenerator.YitIdHelper.NextId()}{RandomKeySuffix()}{extension}";
+        }
+
+        /// <summary>
+        /// 对象键末段的随机尾（5 位 36 进制）
+        /// <para>
+        /// 雪花 ID 已经能保证单实例内不重复；但 MinIO 的 PutObject 是「同名静默覆盖」，
+        /// 多实例部署若 WorkerId 撞了（配置没区分、或从 MAC 哈希到了同一个值），
+        /// 就会悄悄覆盖别人的对象。加一段随机值把这条路径彻底堵死，代价只有 5 个字符。
+        /// </para>
+        /// </summary>
+        private static string RandomKeySuffix()
+        {
+            const string alphabet = "0123456789abcdefghijklmnopqrstuvwxyz";
+            var value = BitConverter.ToUInt32(Guid.NewGuid().ToByteArray(), 0) % 60466176u; // 36^5
+
+            var chars = new char[5];
+            for (var i = chars.Length - 1; i >= 0; i--)
+            {
+                chars[i] = alphabet[(int)(value % 36)];
+                value /= 36;
+            }
+
+            return new string(chars);
+        }
+
+        /// <summary>
+        /// 把一段标识安全化成对象键里的一段：只保留字母数字与 - _ .，其它换下划线。
+        /// 空值用兜底值，避免出现 <c>//</c> 这种空目录段（MinIO 允许，但列目录时会多一层空名）。
+        /// </summary>
+        private static string BuildKeySegment(string? value, string fallback, int maxLength)
+        {
+            var raw = (value ?? string.Empty).Trim().Trim('/');
+            if (raw.Length == 0)
+            {
+                return fallback;
+            }
+
+            var safe = new string(raw.Select(c => char.IsLetterOrDigit(c) || c is '-' or '_' or '.' ? c : '_').ToArray()).Trim('.');
+
+            if (safe.Length == 0)
+            {
+                return fallback;
+            }
+
+            return safe.Length > maxLength ? safe[..maxLength] : safe;
         }
 
         /// <summary>

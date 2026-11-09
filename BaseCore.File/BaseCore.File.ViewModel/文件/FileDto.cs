@@ -6,14 +6,14 @@ using System.Text;
 namespace BaseCore.Files.ViewModel
 {
     /// <summary>
-    /// 文件输出
+    /// 查询对外DTO类
     /// </summary>
     public class SysFileOutDto : SysFile
     {
     }
 
     /// <summary>
-    /// 文件元数据保存（只允许改这几个字段，FileKey/大小/哈希不允许前端改）
+    /// 保存DTO类
     /// </summary>
     public class SysFileSaveDto : SysFile
     {
