@@ -35,6 +35,8 @@ nuget/
 
 ## App runtime artifacts
 Data/
+# 例外：JobHost 的 Data/ 是源码目录（JobStore/JobEntities 等），不是运行时产物；漏提交会让 Linux CI 报 CS0234
+!BaseCore.JobHost/Data/
 AInitDB.txt
 *.log
 logs/
