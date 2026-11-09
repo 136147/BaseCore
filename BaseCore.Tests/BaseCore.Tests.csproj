@@ -1,0 +1,47 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    单元测试项目（xUnit v3 + Microsoft.Testing.Platform）。
+
+    这里只放「不需要宿主、不需要数据库/Redis」的契约与约定断言：
+    DTO 契约、控制器动词、菜单种子、打包清单、项目形态、鉴权链路、DbScope 使用面。
+    需要真实依赖的验证仍然手工跑（本地 5299 + Test/demo），后续再考虑补集成测试。
+
+    注意：项目不引用 BaseCore（宿主）——宿主带 Program.cs / appsettings，把 Web SDK 拉进测试进程没有意义，
+    需要控制器/DTO 时直接引用对应的 *.Application / *.ViewModel 类库。
+
+    xUnit v3 的测试工程是可执行程序（OutputType=Exe），`dotnet test` 通过 MTP 直接跑这个 exe。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <!-- 让 `dotnet test` 走 Microsoft.Testing.Platform 协议 -->
+    <TestingPlatformDotnetTestSupport>true</TestingPlatformDotnetTestSupport>
+    <TestingPlatformCaptureOutput>false</TestingPlatformCaptureOutput>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!--
+      xUnit v3 自带 Microsoft.Testing.Platform 运行器（xunit.v3 → xunit.v3.mtp-v1），
+      不要再引 Microsoft.NET.Test.Sdk：它会额外注入一个 Program.cs 入口点，
+      与 xUnit/MTP 生成的入口点冲突（CS0017 多个入口点）。
+    -->
+    <PackageReference Include="xunit.v3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\BaseCore.DBCore\BaseCore.DBCore.ViewModel\BaseCore.DBCore.ViewModel.csproj" />
+    <ProjectReference Include="..\BaseCore.DBCore\BaseCore.DBCore.Domain\BaseCore.DBCore.Domain.csproj" />
+    <ProjectReference Include="..\BaseCore.Base\BaseCore.Base.Application\BaseCore.Base.Application.csproj" />
+    <ProjectReference Include="..\BaseCore.File\BaseCore.File.Application\BaseCore.File.Application.csproj" />
+    <ProjectReference Include="..\BaseCore.Biz\BaseCore.Biz.Application\BaseCore.Biz.Application.csproj" />
+    <ProjectReference Include="..\BaseCore.Messaging\BaseCore.Messaging.Application\BaseCore.Messaging.Application.csproj" />
+    <ProjectReference Include="..\BaseCore.Dependencies\BaseCore.Dependencies.csproj" />
+  </ItemGroup>
+
+</Project>

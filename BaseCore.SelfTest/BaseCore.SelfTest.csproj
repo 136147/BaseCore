@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    最小回归自检程序（不依赖 xunit/mstest）：
+    本机无外网、离线 NuGet 源里也没有任何测试框架包，所以用 console 程序 + 退出码表达结果，
+    既能进 slnx 跟着 dotnet build 一起编译，也能用 dotnet run 直接跑这个项目。
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <AssemblyName>BaseCore.SelfTest</AssemblyName>
+    <RootNamespace>BaseCore.SelfTest</RootNamespace>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS8618</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- JwtHandler 需要 ASP.NET Core 运行时类型 -->
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\BaseCore.DBCore\BaseCore.DBCore.Domain\BaseCore.DBCore.Domain.csproj" />
+    <ProjectReference Include="..\BaseCore.Core\BaseCore.Core.csproj" />
+    <!-- 扫描控制器上的路由动词，守住"查询接口一律 POST"的约定 -->
+    <ProjectReference Include="..\BaseCore.Base\BaseCore.Base.Application\BaseCore.Base.Application.csproj" />
+    <ProjectReference Include="..\BaseCore.File\BaseCore.File.Application\BaseCore.File.Application.csproj" />
+    <ProjectReference Include="..\BaseCore.Biz\BaseCore.Biz.Application\BaseCore.Biz.Application.csproj" />
+    <ProjectReference Include="..\BaseCore.Messaging\BaseCore.Messaging.Application\BaseCore.Messaging.Application.csproj" />
+  </ItemGroup>
+
+</Project>

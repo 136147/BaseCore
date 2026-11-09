@@ -1,0 +1,200 @@
+﻿{
+    "startedAt":  "2026-11-06T17:39:49",
+    "baseUrl":  "http://127.0.0.1:5199",
+    "ruleCode":  "PERF_SEQ_PROBE",
+    "config":  {
+                   "sequenceDigit":  8,
+                   "countA":  100000,
+                   "iterB":  100,
+                   "countB":  1000,
+                   "concurrency":  8,
+                   "countC":  1000,
+                   "ratePauseSec":  65
+               },
+    "scenarios":  {
+                      "A":  {
+                                "status":  200,
+                                "httpMs":  39,
+                                "responseBytes":  1100205,
+                                "count":  100000,
+                                "startSeq":  1,
+                                "startNumber":  "00000001",
+                                "endNumber":  "00100000",
+                                "numbersLen":  100000,
+                                "throughput":  2564102.6,
+                                "responseMB":  1.049,
+                                "endSeq":  100000
+                            },
+                      "C1":  {
+                                 "label":  "C-1(同体重复)",
+                                 "concurrency":  8,
+                                 "countPerRequest":  1000,
+                                 "distinctBody":  false,
+                                 "wallMs":  512,
+                                 "ok":  1,
+                                 "duplicate429":  7,
+                                 "rateLimited429":  0,
+                                 "conflict409":  0,
+                                 "other429":  0,
+                                 "failed":  0,
+                                 "totalGenerated":  1000,
+                                 "throughput":  1953.1,
+                                 "ranges":  [
+                                                {
+                                                    "index":  0,
+                                                    "start":  100001,
+                                                    "end":  101000,
+                                                    "count":  1000,
+                                                    "ms":  15
+                                                }
+                                            ],
+                                 "distinctStarts":  1,
+                                 "overlap":  [
+
+                                             ]
+                             },
+                      "C2":  {
+                                 "label":  "C-2(请求体不同)",
+                                 "concurrency":  8,
+                                 "countPerRequest":  1000,
+                                 "distinctBody":  true,
+                                 "wallMs":  771,
+                                 "ok":  8,
+                                 "duplicate429":  0,
+                                 "rateLimited429":  0,
+                                 "conflict409":  0,
+                                 "other429":  0,
+                                 "failed":  0,
+                                 "totalGenerated":  8000,
+                                 "throughput":  10376.1,
+                                 "ranges":  [
+                                                {
+                                                    "index":  5,
+                                                    "start":  101001,
+                                                    "end":  102000,
+                                                    "count":  1000,
+                                                    "ms":  552
+                                                },
+                                                {
+                                                    "index":  1,
+                                                    "start":  102001,
+                                                    "end":  103000,
+                                                    "count":  1000,
+                                                    "ms":  343
+                                                },
+                                                {
+                                                    "index":  3,
+                                                    "start":  103001,
+                                                    "end":  104000,
+                                                    "count":  1000,
+                                                    "ms":  446
+                                                },
+                                                {
+                                                    "index":  0,
+                                                    "start":  104001,
+                                                    "end":  105000,
+                                                    "count":  1000,
+                                                    "ms":  343
+                                                },
+                                                {
+                                                    "index":  2,
+                                                    "start":  105001,
+                                                    "end":  106000,
+                                                    "count":  1000,
+                                                    "ms":  446
+                                                },
+                                                {
+                                                    "index":  4,
+                                                    "start":  106001,
+                                                    "end":  107000,
+                                                    "count":  1000,
+                                                    "ms":  552
+                                                },
+                                                {
+                                                    "index":  6,
+                                                    "start":  107001,
+                                                    "end":  108000,
+                                                    "count":  1000,
+                                                    "ms":  662
+                                                },
+                                                {
+                                                    "index":  7,
+                                                    "start":  108001,
+                                                    "end":  109000,
+                                                    "count":  1000,
+                                                    "ms":  770
+                                                }
+                                            ],
+                                 "distinctStarts":  8,
+                                 "overlap":  [
+
+                                             ]
+                             },
+                      "B":  {
+                                "iterations":  100,
+                                "countPerIter":  1000,
+                                "ok":  100,
+                                "rateLimited429":  0,
+                                "conflict409":  0,
+                                "failed":  0,
+                                "totalMs":  1312,
+                                "avgMs":  10.2,
+                                "p50Ms":  10,
+                                "p95Ms":  12,
+                                "minMs":  8,
+                                "maxMs":  38,
+                                "totalGenerated":  100000,
+                                "throughput":  76219.5,
+                                "continuityBroken":  [
+
+                                                     ],
+                                "duplicateSeq":  0,
+                                "missingSeq":  0
+                            }
+                  },
+    "failures":  [
+
+                 ],
+    "warnings":  [
+
+                 ],
+    "database":  {
+                     "expectedTotal":  209000,
+                     "ruleNowSeq":  209000,
+                     "ruleLastNumber":  "00209000",
+                     "logRows":  110,
+                     "logSumNums":  209000,
+                     "ruleUpdatedTime":  "2026-11-06 17:41:03.540167",
+                     "redisKey":  "number:seq:DEFAULT:PERF_SEQ_PROBE:",
+                     "redisSeqValue":  209000,
+                     "nowSeqMatches":  true,
+                     "logSumMatches":  true,
+                     "logRowsMatch":  true,
+                     "redisMatches":  true
+                 },
+    "coverage":  {
+                     "ranges":  110,
+                     "firstStart":  1,
+                     "lastEnd":  209000,
+                     "gaps":  [
+
+                              ],
+                     "overlaps":  [
+
+                                  ],
+                     "covered":  true,
+                     "continuous":  true
+                 },
+    "cleanup":  {
+                    "ruleRows":  0,
+                    "logRows":  0,
+                    "redisSeqKeysLeft":  [
+
+                                         ],
+                    "clean":  true,
+                    "totalRuleRows":  "8 -\u003e 8",
+                    "totalLogRows":  "202 -\u003e 202"
+                },
+    "finishedAt":  "2026-11-06T17:41:07",
+    "totalRequests":  119
+}
