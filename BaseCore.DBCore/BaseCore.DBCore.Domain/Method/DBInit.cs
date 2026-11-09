@@ -1,29 +1,47 @@
 using BaseCore.DBCore.Domain;
 using BaseCore.DBCore.Domain.Method;
 using BaseCore.DBCore.Model.Base;
+using BaseCore.DBCore.Model;
 using Furion;
 using Furion.DatabaseAccessor;
 using LogHelper;
-using Microsoft.AspNetCore.Http.HttpResults;
 using SqlSugar;
 using System;
 using System.Collections.Generic;
 using System.Text;
 using Yitter.IdGenerator;
-using static Dm.net.buffer.ByteArrayBuffer;
 
 namespace BaseCore.DBCore.Method
 {
     /// <summary>
     /// 初始化
     /// </summary>
-    public static class DBInit
+    public static partial class DBInit
     {
         /// <summary>
         /// 初始化数据库表，可以在这里调用 SqlSugar 的 CodeFirst.InitTables 方法来创建数据库表
         /// </summary>
         public static void InitDBTable()
         {
+            // 建库模式（BaseCore:Schema:Mode）：
+            //   None    = 完全不碰库（消费方自己管表结构，只借用底座的类与鉴权）；
+            //   Ensure  = 历史行为：增量建表/补列 + 幂等种子；
+            //   Migrate = 在 Ensure 之上先跑 sql/schema/{dialect} 的版本化脚本（失败中断启动）。
+            // 环境变量 BASECORE_SKIP_MIGRATE=1 等价于 None（数据库结构损坏时的逃生阀）。
+            var schemaMode = BaseCoreRuntime.SchemaMode;
+            if (schemaMode == BaseSchemaMode.None)
+            {
+                LogSaveHelper.LogSysData("跳过建库（BaseCore:Schema:Mode=None）", "宿主不会建表、补列或写入任何种子数据。");
+                return;
+            }
+
+            if (schemaMode == BaseSchemaMode.Migrate)
+            {
+                // 迁移失败必须让启动失败：带病运行会把“缺列”变成更难查的业务数据错误
+                using var migrationDb = ConnInit.GetDbNew();
+                SchemaMigrator.Apply(migrationDb);
+            }
+
             // 演示账号：独立开关（Security:InitDemoAccounts），与建表/种子数据解耦，
             // 便于在已有数据的库上单独补齐账号；默认关闭，生产环境请勿开启。
             if (AppSettingsConfigHelper.InitDemoAccounts)
@@ -31,14 +49,361 @@ namespace BaseCore.DBCore.Method
                 try
                 {
                     using var demoDb = ConnInit.GetDbNew();
+                    // 启动期必须同步：这里是宿主启动流程（没有 async 上下文），失败只降级记日志
                     InitDemoAccounts(demoDb).GetAwaiter().GetResult();
                 }
                 catch (Exception ex)
                 {
-                    LogSaveHelper.LogSaveError(ex, "初始化演示账号失败");
+                    LogSaveHelper.LogSaveError(ex, "[降级] 初始化演示账号失败");
                 }
             }
 
+            // 增量建表/补列：InitDB 只在首次启动跑一次（AInitDB.txt 存在就跳过），
+            // 已有库升级上来时不会自动建出“后加的实体表”，也不会补齐“后加的列”，所以这里单独补一次。
+            // CodeFirst.InitTables 对已存在的表会走 ExistLogic 补列（ADD COLUMN），不会删列/改已有列。
+            // 每个实体单独 try：一个实体失败不影响其它实体的补建（以前只包一个 try，失败就整段跳过）。
+            foreach (var incrementalEntity in new[] { typeof(SysUserGridPref), typeof(SysGridDefault), typeof(SysUserQueryPref), typeof(ApiAccessLog), typeof(SysOperationLog), typeof(SysBranding), typeof(SysImportConfig), typeof(SysImportConfigField), typeof(SysTenant), typeof(SysMenu), typeof(PlatMenu), typeof(SysApp), typeof(SysApiToken), typeof(SysOnline), typeof(SysDbConnection), typeof(SysOutbox), typeof(SysMqInbox), typeof(SysJob), typeof(SysJobLog) })
+            {
+                try
+                {
+                    using var schemaDb = ConnInit.GetDbNew();
+                    schemaDb.CodeFirst.InitTables(incrementalEntity);
+                }
+                catch (Exception ex)
+                {
+                    LogSaveHelper.LogSaveError(ex, $"[降级] 增量建表失败（{incrementalEntity.Name}）");
+                }
+            }
+
+            // 在线用户表的「连接ID」列已经废弃：SignalR / WebSocket 的连接 id 只活在内存注册表
+            // （InternalSocketRegistry）里，从来没有人往 SYS_ONLINE 写过这一列——它永远不会取值，
+            // 留在库里只是白占一列（列设置里还会被当成可添加字段列出来）。
+            // 实体里已经删掉该属性，这里把存量库上的列一并清掉（幂等）。
+            try
+            {
+                using var onlineDb = ConnInit.GetDbNew();
+                DropColumnIfExists(onlineDb, "sys_online", "connectionid");
+            }
+            catch (Exception ex)
+            {
+                LogSaveHelper.LogSaveError(ex, "[降级] 清理在线用户表废弃列「连接ID」失败");
+            }
+
+            // 菜单「切换时刷新界面」列：CodeFirst 给存量表补 NOT NULL 布尔列时，因为已有行是 NULL 会直接失败（23502），
+            // 所以先用带 DEFAULT 的 ADD COLUMN IF NOT EXISTS 补上；补过之后上面的 InitTables 就不会再尝试加列。
+            try
+            {
+                using var flagDb = ConnInit.GetDbNew();
+                EnsureBooleanColumn(flagDb, "sys_menu", "isrefreshonswitch");
+                EnsureBooleanColumn(flagDb, "plat_menu", "isrefreshonswitch");
+            }
+            catch (Exception ex)
+            {
+                LogSaveHelper.LogSaveError(ex, "[降级] 补齐菜单「切换时刷新界面」列失败");
+            }
+
+            // 菜单「打开方式」列（0=页签打开 1=新窗口打开）：同样是后加的 NOT NULL 数字列，
+            // 存量行必须先落默认值 0（=老行为：都在页签里打开），否则 CodeFirst 补列会因 23502 失败。
+            try
+            {
+                using var openModeDb = ConnInit.GetDbNew();
+                EnsureIntColumn(openModeDb, "sys_menu", "openmode", 0);
+                EnsureIntColumn(openModeDb, "plat_menu", "openmode", 0);
+            }
+            catch (Exception ex)
+            {
+                LogSaveHelper.LogSaveError(ex, "[降级] 补齐菜单「打开方式」列失败");
+            }
+
+            // 角色的「数据范围」列：同样是后加的 NOT NULL 列，存量行必须先有默认值（1=全部数据），
+            // 否则 CodeFirst 补列会因 23502 失败，老角色也就拿不到一个可用的数据范围。
+            try
+            {
+                using var roleDb = ConnInit.GetDbNew();
+                EnsureIntColumn(roleDb, "sys_role", "datascope", 1);
+            }
+            catch (Exception ex)
+            {
+                LogSaveHelper.LogSaveError(ex, "[降级] 补齐角色「数据范围」列失败");
+            }
+
+            // 用户的「数据范围」列：与角色范围并行叠加（默认 0=不设置，只看角色），
+            // 存量用户默认 0，保证升级后行为完全不变。
+            try
+            {
+                using var userScopeDb = ConnInit.GetDbNew();
+                EnsureIntColumn(userScopeDb, "sys_user", "datascope", 0);
+            }
+            catch (Exception ex)
+            {
+                LogSaveHelper.LogSaveError(ex, "[降级] 补齐用户「数据范围」列失败");
+            }
+
+            // 定时任务的「授权方式」列（0=无 / 1 Bearer / 2 自定义请求头 / 3 Basic）：后加的 NOT NULL 数字列，
+            // 存量任务必须先落默认值 0（=老行为：不带授权头），否则 CodeFirst 补列会因 23502 失败。
+            // AuthToken / AuthHeaderName 两列可空，CodeFirst 直接补即可。
+            try
+            {
+                using var jobAuthDb = ConnInit.GetDbNew();
+                EnsureIntColumn(jobAuthDb, "sys_job", "authtype", 0);
+            }
+            catch (Exception ex)
+            {
+                LogSaveHelper.LogSaveError(ex, "[降级] 补齐定时任务「授权方式」列失败");
+            }
+
+            // 定时任务的「运行状态」列（0 正常 / 1 执行中）：同样是后加的 NOT NULL 数字列，
+            // 存量行要先落默认值 0，否则 CodeFirst 补列报 23502。RUNNINGSINCE / RUNNOWTIME 可空，
+            // 但 InitDB=false 的部署不会走 CodeFirst（见上面 InitTables 的条件），所以两列也要显式补，
+            // 否则后台与调度服务一 SELECT 这三列就报 42703。
+            try
+            {
+                using var jobRuntimeDb = ConnInit.GetDbNew();
+                EnsureIntColumn(jobRuntimeDb, "sys_job", "runtimestatus", 0);
+                EnsureNullableDateTimeColumns(jobRuntimeDb, "sys_job", ["runningsince", "runnowtime"]);
+                EnsureNullableVarcharColumn(jobRuntimeDb, "sys_job", "baseurl", 300);
+                // 执行日志的「完整请求地址 / 传入参数」：排查问题靠这两列，后加的列同样要显式补
+                EnsureNullableVarcharColumn(jobRuntimeDb, "sys_job_log", "fullurl", 500);
+                EnsureNullableTextColumn(jobRuntimeDb, "sys_job_log", "requestparams");
+            }
+            catch (Exception ex)
+            {
+                LogSaveHelper.LogSaveError(ex, "[降级] 补齐定时任务「运行状态」列失败");
+            }
+
+            // 导入配置明细的「是否导出数据」列：敏感列（初始密码等）导出时值留空。            // CodeFirst 补布尔列时可能以 false 落地（不认 SugarColumn 的 DefaultValue），所以这里分两步：
+            //   1) 幂等补列（默认 true，照常导出）；
+            //   2) 只在「迁移标记还不存在」时做一次性回填——非敏感列打开、密码/盐值关掉。
+            // 标记写在 sys_config（code 列 varchar(20)，所以标记码要短），之后用户在导入配置页手工改的值不会被覆盖。
+            try
+            {
+                using var importFieldDb = ConnInit.GetDbNew();
+                EnsureBooleanColumn(importFieldDb, "sys_import_config_field", "exportenabled", true);
+
+                const string maskMigratedCode = "sys.impExpMasked";
+                var maskedMigrated = importFieldDb.Ado.SqlQuerySingle<string>(
+                    "SELECT \"value\" FROM \"sys_config\" WHERE \"tenantid\" = 'PLATFORM' AND \"code\" = @code AND \"isdeleted\" = false LIMIT 1",
+                    new { code = maskMigratedCode }) is not null;
+
+                if (!maskedMigrated)
+                {
+                    importFieldDb.Ado.ExecuteCommand(
+                        "UPDATE \"sys_import_config_field\" SET \"exportenabled\" = (lower(\"column\") NOT IN ('password', 'salt'))");
+
+                    importFieldDb.Ado.ExecuteCommand(
+                        "INSERT INTO \"sys_config\" (\"id\", \"code\", \"name\", \"value\", \"orgid\", \"tenantid\", \"isdeleted\", \"isenabled\", \"createdid\", \"createdtime\") " +
+                        "VALUES (@id, @code, @name, '1', 0, 'PLATFORM', false, true, 1, now())",
+                        new { id = YitIdHelper.NextId(), code = maskMigratedCode, name = "导入导出敏感列脱敏" });
+                }
+            }
+            catch (Exception ex)
+            {
+                LogSaveHelper.LogSaveError(ex, "[降级] 补齐导入配置「是否导出数据」列失败");
+            }
+
+            // 网格偏好新增「显示查询行」开关（可空列，老行按默认显示处理）
+            try
+            {
+                using var gridPrefDb = ConnInit.GetDbNew();
+                EnsureNullableBooleanColumn(gridPrefDb, "sys_user_grid_pref", "showfilterrow");
+            }
+            catch (Exception ex)
+            {
+                LogSaveHelper.LogSaveError(ex, "[降级] 补齐网格偏好「显示查询行」列失败");
+            }
+
+            // 导入配置新增「支持导入 / 支持导出」两个开关（可空列：null = 支持，老配置不用回填），
+            // 并给每个租户补一份「操作日志」配置：日志由服务端写入，只能导出、不能导入。
+            try
+            {
+                using var transferDb = ConnInit.GetDbNew();
+                EnsureNullableBooleanColumn(transferDb, "sys_import_config", "importenabled");
+                EnsureNullableBooleanColumn(transferDb, "sys_import_config", "exportenabled");
+
+                var seeded = EnsureLogExportConfigs(transferDb);
+                if (seeded > 0)
+                {
+                    LogSaveHelper.LogSaveError($"补种「仅导出」的日志类导入配置：{seeded} 个租户", "DBInit");
+                }
+            }
+            catch (Exception ex)
+            {
+                LogSaveHelper.LogSaveError(ex, "[降级] 补齐导入配置「支持导入/支持导出」列失败");
+            }
+
+            // 操作日志的文本列允许为空（失败原因、请求摘要、操作人等并非每次都有），
+            // CodeFirst 首次建表时会把 string? 建成 NOT NULL，这里补一次 DROP NOT NULL（幂等）。
+            try
+            {
+                using var oplogDb = ConnInit.GetDbNew();
+                EnsureNullableTextColumns(oplogDb, "sys_operation_log", new[]
+                {
+                    "module", "controller", "action", "actionname", "apipath", "httpmethod",
+                    "targetid", "operatorcode", "operatorname", "clientip", "errormessage", "requestsummary"
+                });
+            }
+            catch (Exception ex)
+            {
+                LogSaveHelper.LogSaveError(ex, "[降级] 补齐操作日志可空列失败");
+            }
+
+            // 软删行也会占用唯一索引：code 唯一索引必须改成“只约束未删除行”的部分唯一索引，
+            // 否则删掉一条再新增同编码会直接撞 23505（dup key），而界面上的编码查重又查不到。
+            try
+            {
+                using var indexDb = ConnInit.GetDbNew();
+                EnsureSoftDeleteUniqueIndexes(indexDb);
+            }
+            catch (Exception ex)
+            {
+                LogSaveHelper.LogSaveError(ex, "[降级] 增量索引失败（软删唯一索引）");
+            }
+
+            // 以下几段都是「种子数据」：菜单权限码、内置应用、字典、内置角色权限、模板租户、导入配置。
+            // BaseCore:Schema:Seed=false 时整段跳过——只建表/补列，不往库里写任何业务行。
+            if (BaseCoreRuntime.SeedEnabled)
+            {
+            // 菜单权限码补齐：InitSysData 一旦发现库里有租户就整体跳过，老库永远不会补出“后加的按钮权限”。
+            // 这里按权限码幂等补齐（缺就插、软删的复活、父菜单不存在就跳过），升级不需要手工执行 SQL。
+            try
+            {
+                using var menuDb = ConnInit.GetDbNew();
+                // 平台「运维管理」分组要先建出来，下面 EnsurePermissionMenus 里的 plat_job:list /
+                // plat_job_log:list 才有父页签可挂；同时清掉已下线的「定时任务令牌」页签
+                if (menuDb.DbMaintenance.IsAnyTable("PLAT_MENU", false))
+                {
+                    DBSeedService.EnsurePlatformOpsMenus(menuDb);
+                }
+
+                if (menuDb.DbMaintenance.IsAnyTable("SYS_MENU", false))
+                {
+                    EnsurePermissionMenus(menuDb);
+                }
+            }
+            catch (Exception ex)
+            {
+                LogSaveHelper.LogSaveError(ex, "[降级] 补齐菜单权限码失败");
+            }
+
+            // 应用配置（SYS_APP）：默认内置一个 local 内部前端应用，供「菜单 · 所属应用」直接可用；
+            // 老库升级上来时也要补，否则菜单页的「所属应用」下拉是空的。
+            try
+            {
+                using var appDb = ConnInit.GetDbNew();
+                if (appDb.DbMaintenance.IsAnyTable("SYS_APP", false))
+                {
+                    var seeded = EnsureSysAppSeed(appDb);
+                    if (seeded > 0)
+                    {
+                        LogSaveHelper.LogSysData($"补种默认应用配置（local）{seeded} 条", "DBInit");
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                LogSaveHelper.LogSaveError(ex, "[降级] 补种默认应用配置失败（SYS_APP）");
+            }
+
+            // 种子数据补齐：全部幂等（缺就插、有就跳过），升级老库不需要手工执行 SQL。
+            // 顺序有讲究：先给默认租户补字典/内置角色权限，再确保模板租户存在（模板首次创建是从默认租户拷一份基线），
+            // 最后再对模板租户补一次字典，覆盖“模板早就建好、后来才加枚举”的情况。
+            try
+            {
+                using var seedDb = ConnInit.GetDbNew();
+
+                if (seedDb.DbMaintenance.IsAnyTable("SYS_PARAM_TYPE", false))
+                {
+                    // 不只补默认租户：存量租户不会重跑初始化，新加的枚举字典得统一回填一遍
+                    DBSeedService.EnsureAllTenantEnumDictionaries(seedDb, 1);
+                    DBSeedService.EnsureGuestPermissions(seedDb, DBConfigHelper.DefaultCode, 1);
+                }
+
+                if (seedDb.DbMaintenance.IsAnyTable("PLAT_ROLE_PERMISSION", false))
+                {
+                    DBSeedService.EnsurePlatformRolePermissions(seedDb);
+                }
+
+                if (seedDb.DbMaintenance.IsAnyTable("PLAT_MENU", false))
+                {
+                    DBSeedService.EnsureBaseDataMenus(seedDb);
+                }
+
+                // 业务主数据（基础数据 / 基础建模 / 条码管理）已下线：代码与种子都删了，
+                // 但老库里还留着分组/页签/按钮、平台镜像页签和导入配置行，这里每次启动硬删一次（幂等）。
+                // 只清菜单/授权/导入配置，BIZ_* 数据表保持原样（历史数据不自动销毁）。
+                if (seedDb.DbMaintenance.IsAnyTable("SYS_MENU", false) || seedDb.DbMaintenance.IsAnyTable("PLAT_MENU", false))
+                {
+                    DBSeedService.RemoveBizMasterData(seedDb);
+                }
+
+                // 系统管理下的「导入配置」页签。必须排在下面的 EnsureTenantAdminMenus 之前：
+                // 那个方法按「现有菜单」给存量租户超管补授权，晚于它建出来的菜单要等下一次启动才会出现。
+                if (seedDb.DbMaintenance.IsAnyTable("SYS_MENU", false))
+                {
+                    DBSeedService.EnsureImportConfigMenu(seedDb);
+                }
+
+                // 组织管理的导入导出配置（字段按实体元数据展开）
+                if (seedDb.DbMaintenance.IsAnyTable("SYS_IMPORT_CONFIG", false))
+                {
+                    DBSeedService.EnsureOrgImportConfig(seedDb);
+                }
+
+                if (seedDb.DbMaintenance.IsAnyTable("SYS_TENANT", false))
+                {
+                    TenantInitService.EnsureTemplateTenant(seedDb);
+
+                    // 接口令牌编码的流水号规则（每个租户一条，缺就补；见 DBSeedService.EnsureApiTokenNumberRule）
+                    DBSeedService.EnsureApiTokenNumberRule(seedDb);
+
+                    // 数据库连接默认行（local 本机库）：平台 / 模板 / 默认租户 / 所有存量租户各一条
+                    DBSeedService.EnsureDbConnectionSeeds(seedDb);
+
+                    // 模板租户的租户配置出厂值：新租户初始化时由 CopyConfigs 整份拷过去（见 DBSeedService.EnsureTemplateConfigs）
+                    if (seedDb.DbMaintenance.IsAnyTable("SYS_CONFIG", false))
+                    {
+                        DBSeedService.EnsureTemplateConfigs(seedDb);
+
+                        // 平台默认的日志保留天数（SYS_CONFIG 平台行）：租户没单独配置时清理任务读它
+                        DBSeedService.EnsurePlatformLogRetentionConfig(seedDb);
+                    }
+
+                    if (seedDb.DbMaintenance.IsAnyTable("SYS_PARAM_TYPE", false))
+                    {
+                        DBSeedService.EnsureEnumDictionaries(seedDb, TenantInitService.TemplateTenantCode, 1);
+                    }
+
+                    // 「基础数据 · 租户角色」页维护的是模板租户的角色：模板里得先有一个可拷贝的角色基线
+                    if (seedDb.DbMaintenance.IsAnyTable("SYS_ROLE", false))
+                    {
+                        TenantInitService.EnsureTemplateRoles(seedDb);
+
+                        // 存量租户的超管角色：补齐后来新增的菜单授权（例如「租户配置」），否则菜单行补了也进不了左导航
+                        if (seedDb.DbMaintenance.IsAnyTable("SYS_ROLE_PERMISSION", false)
+                            && seedDb.DbMaintenance.IsAnyTable("SYS_TENANT", false))
+                        {
+                            TenantInitService.EnsureTenantAdminMenus(seedDb);
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                LogSaveHelper.LogSaveError(ex, "[降级] 补齐种子数据失败（数据字典/内置角色权限/基础数据模板租户）");
+            }
+            }
+
+            // 品牌配置从 SYS_PLAT_CONFIG / SYS_CONFIG 的 ui.* 键值行迁到独立表 SYS_BRANDING，
+            // 迁移只跑一次（表里已有数据就直接跳过），迁完顺手删掉旧键值行，避免两处数据源互相打架。
+            try
+            {
+                using var brandDb = ConnInit.GetDbNew();
+                MigrateBranding(brandDb);
+            }
+            catch (Exception ex)
+            {
+                LogSaveHelper.LogSaveError(ex, "[降级] 品牌配置迁移失败（SYS_BRANDING）");
+            }
             // 读取配置文件是否需要初始化DB
             if (!DBConfigHelper.InitDB)
             {
@@ -65,6 +430,7 @@ namespace BaseCore.DBCore.Method
                 db.InitTablesWithSugarTables(listAs);
 
                 // 初始化表数据，可以在这里创建系统数据库或者执行一些系统级别的初始化操作，例如创建默认的管理员账号、初始化权限数据等
+                // 启动期必须同步：种子数据写完才算启动完成（失败由外层 catch 降级记日志，不阻断启动）
                 InitSysData(db).GetAwaiter().GetResult();
 
                 WriteDbInitOK();
@@ -72,7 +438,7 @@ namespace BaseCore.DBCore.Method
             catch (Exception ex)
             {
                 // 写文件日志（不再静默吞掉异常，方便排查初始化失败原因）
-                LogSaveHelper.LogSaveError(ex, "初始化数据库表失败");
+                LogSaveHelper.LogSaveError(ex, "[降级] 初始化数据库表失败");
             }
         }
 
@@ -128,50 +494,6 @@ namespace BaseCore.DBCore.Method
 
         }
 
-        #region 查看是否已初始化过数据库
-
-        private static string InitDBFile = Path.Combine(System.AppDomain.CurrentDomain.BaseDirectory, "AInitDB.txt");
-
-        public static void WriteDbInitOK()
-        {
-            try
-            {
-
-                File.WriteAllText(InitDBFile, "1");
-
-            }
-            catch (Exception)
-            {
-
-            }
-        }
-
-        public static bool CheckWriteDbInitOK()
-        {
-            try
-            {
-                if (File.Exists(InitDBFile))
-                {
-                    var res = File.ReadAllText(InitDBFile);
-
-                    return res == "1";
-                }
-                else
-                {
-                    return false;
-                }
-
-            }
-            catch (Exception)
-            {
-
-            }
-
-            return false;
-        }
-
-        #endregion
-
         #region 初始化数据-避免使用脚本，切换数据库就GG
 
         private static string DefOrg = DBConfigHelper.DefaultCode;
@@ -195,7 +517,7 @@ namespace BaseCore.DBCore.Method
                 OrgId = 0,
                 TenantId = DefOrg,
                 Remark = "默认家族",
-                Status = SysTenantEnum.启用,
+                Status = SysTenantEnum.Enabled,
             };
 
             return sysTenant;
@@ -381,7 +703,7 @@ namespace BaseCore.DBCore.Method
                 Code = "sys",
                 Name = "系统管理",
                 Icon = "fa-solid fa-gear",
-                Type = SysMenuEnum.菜单,
+                Type = SysMenuEnum.Menu,
                 Path = "/sys",
                 Description = "系统管理",
                 IsVisible = true,
@@ -401,7 +723,7 @@ namespace BaseCore.DBCore.Method
                 Code = "sys_user",
                 Name = "用户管理",
                 Icon = "fa-solid fa-user",
-                Type = SysMenuEnum.页签,
+                Type = SysMenuEnum.Tab,
                 Path = "/sys/user",
                 Description = "管理系统用户",
                 IsVisible = true,
@@ -423,7 +745,7 @@ namespace BaseCore.DBCore.Method
                 Code = "sys_role",
                 Name = "角色管理",
                 Icon = "fa-solid fa-users",
-                Type = SysMenuEnum.页签,
+                Type = SysMenuEnum.Tab,
                 Path = "/sys/role",
                 Description = "管理系统角色与权限",
                 IsVisible = true,
@@ -444,7 +766,7 @@ namespace BaseCore.DBCore.Method
                 Code = "sys_menu",
                 Name = "菜单管理",
                 Icon = "fa-solid fa-sitemap",
-                Type = SysMenuEnum.页签,
+                Type = SysMenuEnum.Tab,
                 Path = "/sys/menu",
                 Description = "管理系统菜单与配置",
                 IsVisible = true,
@@ -465,7 +787,7 @@ namespace BaseCore.DBCore.Method
                 Code = "home",
                 Name = "首页",
                 Icon = "fa-solid fa-house",
-                Type = SysMenuEnum.页签,
+                Type = SysMenuEnum.Tab,
                 Path = "/home",
                 Description = "系统首页仪表盘",
                 IsVisible = true,
@@ -484,7 +806,7 @@ namespace BaseCore.DBCore.Method
                 Code = "sys_org",
                 Name = "组织管理",
                 Icon = "fa-solid fa-building",
-                Type = SysMenuEnum.页签,
+                Type = SysMenuEnum.Tab,
                 Path = "/sys/org",
                 Description = "管理组织架构",
                 IsVisible = true,
@@ -504,7 +826,7 @@ namespace BaseCore.DBCore.Method
                 Code = "sys_tenant",
                 Name = "租户管理",
                 Icon = "fa-solid fa-hotel",
-                Type = SysMenuEnum.页签,
+                Type = SysMenuEnum.Tab,
                 Path = "/sys/tenant",
                 Description = "管理多租户",
                 IsVisible = true,
@@ -524,7 +846,7 @@ namespace BaseCore.DBCore.Method
                 Code = "sys_config",
                 Name = "系统配置",
                 Icon = "fa-solid fa-sliders",
-                Type = SysMenuEnum.页签,
+                Type = SysMenuEnum.Tab,
                 Path = "/sys/config",
                 Description = "管理系统配置参数",
                 IsVisible = true,
@@ -536,6 +858,29 @@ namespace BaseCore.DBCore.Method
             });
             menus.AddRange(CreateButtons(30, "sys_config", new[] { "查询", "新增", "修改", "删除" }));
 
+            // ===== 租户配置（页签） =====
+            // 页面是租户自己维护品牌/登录/租户参数（TenantConfig.razor），入口必须出现在导航里。
+            // 按钮不在这里种：编号列只有 20 字符，CreateButtons 会拼出 22 字符的 sys_tenant_config_list，
+            // 改由 SystemPermissionSeeds 里显式的 tenant_cfg_list / tenant_cfg_upd 补齐。
+            menus.Add(new SysMenu
+            {
+                // 35 是空闲编号（34 已被下面的「文件管理」占用，别重号：首初始化会撞主键）
+                Id = 35,
+                MstId = 1,
+                Code = "sys_tenant_config",
+                Name = "租户配置",
+                Icon = "fa-solid fa-palette",
+                Type = SysMenuEnum.Tab,
+                Path = "/sys/tenant-config",
+                Description = "配置当前租户的品牌、登录与租户参数",
+                IsVisible = true,
+                IsEnabled = true,
+                OrderNo = 6.5m,
+                CreatedId = 1,
+                TenantId = DefOrg,
+                OrgId = 0,
+            });
+
             // ===== 数据字典（页签） =====
             menus.Add(new SysMenu
             {
@@ -544,7 +889,7 @@ namespace BaseCore.DBCore.Method
                 Code = "sys_param",
                 Name = "数据字典",
                 Icon = "fa-solid fa-book",
-                Type = SysMenuEnum.页签,
+                Type = SysMenuEnum.Tab,
                 Path = "/sys/param",
                 Description = "管理系统数据字典",
                 IsVisible = true,
@@ -564,7 +909,7 @@ namespace BaseCore.DBCore.Method
                 Code = "sys_number_rule",
                 Name = "流水号规则",
                 Icon = "fa-solid fa-list-ol",
-                Type = SysMenuEnum.页签,
+                Type = SysMenuEnum.Tab,
                 Path = "/sys/number-rule",
                 Description = "管理流水号生成规则",
                 IsVisible = true,
@@ -576,20 +921,132 @@ namespace BaseCore.DBCore.Method
             });
             menus.AddRange(CreateButtons(32, "sys_number_rule", new[] { "查询", "新增", "修改", "删除" }));
 
-            // ===== 族谱管理（菜单） =====
+            // ===== 流水号生成日志（页签） =====
+            // 「生成」动作每次都会写一行 SYS_NUMBER_LOG（规则Code / 起止号码 / 数量 / 操作人 / 时间），
+            // 这里给租户管理端补一个只读入口，出问题能自查「谁在什么时候取走了哪些号」。
+            // 归属「日志管理」分组（id=36），和操作日志、令牌日志是同一类东西，别再塞进「系统管理」。
+            menus.Add(new SysMenu
+            {
+                Id = 37,
+                MstId = 36,
+                Code = "sys_number_log",
+                Name = "流水号日志",
+                Icon = "fa-solid fa-clock-rotate-left",
+                Type = SysMenuEnum.Tab,
+                Path = "/sys/number-log",
+                Description = "查看流水号生成日志",
+                IsVisible = true,
+                IsEnabled = true,
+                OrderNo = 3,
+                CreatedId = 1,
+                TenantId = DefOrg,
+                OrgId = 0,
+            });
+
+            menus.AddRange(CreateButtons(37, "sys_number_log", new[] { "查询", "删除" }));
+
+            // ===== 操作日志（页签） =====
+            // 租户管理端的重要写操作（模块 / 接口 / 动作 / 操作人 / 操作时间）都记录在这里；
+            // 页面只读，按钮只有「查询」「删除」（清理历史）。
             menus.Add(new SysMenu
             {
                 Id = 33,
+                MstId = 1,
+                Code = "sys_operation_log",
+                Name = "操作日志",
+                Icon = "fa-solid fa-clipboard-list",
+                Type = SysMenuEnum.Tab,
+                Path = "/sys/operation-log",
+                Description = "查看租户管理端的操作日志",
+                IsVisible = true,
+                IsEnabled = true,
+                OrderNo = 9,
+                CreatedId = 1,
+                TenantId = DefOrg,
+                OrgId = 0,
+            });
+
+            menus.AddRange(CreateButtons(33, "sys_op_log", new[] { "查询", "删除" }));
+
+            // ===== 运维管理（菜单） =====
+            // 定时任务 / 任务执行日志 / 在线用户是运维视角的页面，单独一个分组；
+            // 真正的调度在独立宿主 BaseCore.JobHost（同库直连，也可 JobHost:AutoStart 随本宿主启动）。
+            menus.Add(new SysMenu
+            {
+                Id = 39,
                 MstId = 0,
-                Code = "family",
-                Name = "族谱管理",
-                Icon = "fa-solid fa-tree",
-                Type = SysMenuEnum.菜单,
-                Path = "/family",
-                Description = "管理家族族谱",
+                Code = "sys_ops",
+                Name = "运维管理",
+                Icon = "fa-solid fa-screwdriver-wrench",
+                Type = SysMenuEnum.Menu,
+                Path = "/ops",
+                Description = "定时任务、执行日志与在线用户",
+                IsVisible = true,
+                IsEnabled = true,
+                OrderNo = 5,
+                CreatedId = 1,
+                TenantId = DefOrg,
+                OrgId = 0,
+            });
+
+            // ===== 定时任务（页签） =====
+            // 只维护「什么时候、以什么方式、调哪个接口」的配置。
+            // 按钮不在这里种：启停用的 SetStatus 不是标准动词，统一由 SystemPermissionSeeds 显式给码
+            // （sys_job_list / add / upd / del / setstatus），CreateButtons 拼不出 setstatus。
+            // 页面指向「定时任务服务」应用（BaseCore.JobHost）：菜单只写相对路由 /jobs，
+            // 后台承载页会用应用地址 + 路由 + 一次性票据打开调度服务自己的任务界面。
+            // 内置的 /admin/sys/job（Blazor 网格）保留，直接输地址仍可用。
+            menus.Add(new SysMenu
+            {
+                Id = 38,
+                MstId = 39,
+                Code = "sys_job",
+                Name = "定时任务",
+                Icon = "fa-solid fa-clock",
+                Type = SysMenuEnum.Tab,
+                Path = "/jobs",
+                AppCode = DBSeedService.JobHostAppCode,
+                Description = "维护接口级定时任务（Cron + 请求地址 + 参数 + 授权）",
+                IsVisible = true,
+                IsEnabled = true,
+                OrderNo = 1,
+                CreatedId = 1,
+                TenantId = DefOrg,
+                OrgId = 0,
+            });
+
+            menus.Add(new SysMenu
+            {
+                Id = 40,
+                MstId = 39,
+                Code = "sys_job_log",
+                Name = "任务执行日志",
+                Icon = "fa-solid fa-list-check",
+                Type = SysMenuEnum.Tab,
+                Path = "/sys/job-log",
+                Description = "查看定时任务每次执行的结果",
                 IsVisible = true,
                 IsEnabled = true,
                 OrderNo = 2,
+                CreatedId = 1,
+                TenantId = DefOrg,
+                OrgId = 0,
+            });
+            menus.AddRange(CreateButtons(40, "sys_job_log", new[] { "查询" }));
+
+            menus.Add(new SysMenu
+            {
+                Id = 41,
+                MstId = 39,
+                Code = "sys_online",
+                Name = "在线用户",
+                Icon = "fa-solid fa-signal",
+                Type = SysMenuEnum.Tab,
+                Path = "/sys/online",
+                Description = "当前在线的用户与会话",
+                IsVisible = true,
+                IsEnabled = true,
+                OrderNo = 3,
                 CreatedId = 1,
                 TenantId = DefOrg,
                 OrgId = 0,
@@ -603,31 +1060,12 @@ namespace BaseCore.DBCore.Method
                 Code = "file",
                 Name = "文件管理",
                 Icon = "fa-solid fa-folder",
-                Type = SysMenuEnum.菜单,
+                Type = SysMenuEnum.Menu,
                 Path = "/file",
                 Description = "管理文件存储",
                 IsVisible = true,
                 IsEnabled = true,
                 OrderNo = 3,
-                CreatedId = 1,
-                TenantId = DefOrg,
-                OrgId = 0,
-            });
-
-            // ===== 消息管理（菜单） =====
-            menus.Add(new SysMenu
-            {
-                Id = 35,
-                MstId = 0,
-                Code = "message",
-                Name = "消息管理",
-                Icon = "fa-solid fa-envelope",
-                Type = SysMenuEnum.菜单,
-                Path = "/message",
-                Description = "管理系统消息",
-                IsVisible = true,
-                IsEnabled = true,
-                OrderNo = 4,
                 CreatedId = 1,
                 TenantId = DefOrg,
                 OrgId = 0,
@@ -641,12 +1079,12 @@ namespace BaseCore.DBCore.Method
                 Code = "log",
                 Name = "日志管理",
                 Icon = "fa-solid fa-clipboard-list",
-                Type = SysMenuEnum.菜单,
+                Type = SysMenuEnum.Menu,
                 Path = "/log",
                 Description = "查看系统日志",
                 IsVisible = true,
                 IsEnabled = true,
-                OrderNo = 5,
+                OrderNo = 4,
                 CreatedId = 1,
                 TenantId = DefOrg,
                 OrgId = 0,
@@ -654,6 +1092,421 @@ namespace BaseCore.DBCore.Method
 
             return menus;
         }
+
+        /// <summary>
+        /// 补建租户管理端「应用配置」页签（老库升级用：InitSysMenu 只在首次初始化时执行）。
+        /// </summary>
+        /// <remarks>
+        /// 页面路由 <c>/admin/sys/app</c>（<c>App.razor</c>）。
+        /// 按钮（查询/新增/修改/删除）由 <c>SystemPermissionSeeds</c> 里的 sys_app_list/add/upd/del 统一补齐。
+        /// </remarks>
+        private static int EnsureSysAppMenu(ISqlSugarClient db, List<SysMenu> menus)
+        {
+            var parents = menus
+                .Where(x => !x.IsDeleted && string.Equals(x.Code, "sys", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            if (parents.Count == 0)
+            {
+                return 0;
+            }
+
+            var added = 0;
+            var nextId = GetNextMenuId(db, "sys_menu");
+            foreach (var parent in parents)
+            {
+                var tenantId = parent.TenantId ?? string.Empty;
+                var existed = menus.FirstOrDefault(x => !x.IsDeleted
+                                                         && string.Equals(x.Code, "sys_app", StringComparison.OrdinalIgnoreCase)
+                                                         && string.Equals(x.TenantId ?? string.Empty, tenantId, StringComparison.OrdinalIgnoreCase));
+                // 排在「操作日志」后面；该位置被同级页签占了就退回「同级最大 + 1」，避免两个页签同序导致展示顺序不稳定
+                var siblings = menus.Where(x => x.MstId == parent.Id).ToList();
+                var logOrder = siblings
+                    .Where(x => string.Equals(x.Code, "sys_operation_log", StringComparison.OrdinalIgnoreCase))
+                    .Select(x => (decimal?)x.OrderNo)
+                    .FirstOrDefault();
+                var maxOrder = siblings.Where(x => x.Id != existed?.Id).Select(x => x.OrderNo).DefaultIfEmpty(0m).Max();
+                var preferred = logOrder.HasValue ? logOrder.Value + 1 : maxOrder + 1;
+                var orderTaken = siblings.Any(x => x.Id != existed?.Id && x.OrderNo == preferred);
+                var orderNo = orderTaken ? maxOrder + 1 : preferred;
+
+                if (existed is not null)
+                {
+                    // 老库早期补种可能已经撞号：发现就挪到末尾，挪过的不再重复
+                    if (existed.OrderNo != orderNo && siblings.Any(x => x.Id != existed.Id && x.OrderNo == existed.OrderNo))
+                    {
+                        db.Updateable<SysMenu>()
+                          .SetColumns(x => new SysMenu { OrderNo = orderNo })
+                          .Where(x => x.Id == existed.Id)
+                          .ExecuteCommand();
+                    }
+
+                    continue;
+                }
+
+                var row = new SysMenu
+                {
+                    Id = nextId++,
+                    MstId = parent.Id,
+                    Code = "sys_app",
+                    Name = "应用配置",
+                    Icon = "fa-solid fa-layer-group",
+                    Type = SysMenuEnum.Tab,
+                    Path = "/sys/app",
+                    Description = "管理内部/外部前端服务，菜单页签可指定所属应用",
+                    IsVisible = true,
+                    IsEnabled = true,
+                    IsCustom = false,
+                    OrderNo = orderNo,
+                    CreatedId = 1,
+                    TenantId = parent.TenantId,
+                    OrgId = 0,
+                };
+
+                db.Insertable(row).ExecuteCommand();
+                menus.Add(row);
+                added++;
+            }
+
+            return added;
+        }
+
+        /// <summary>
+        /// 租户管理端「接口令牌」页签的显示名。
+        /// </summary>
+        /// <remarks>
+        /// 原名「外部接口访问授权」太长（同级页签都是「用户管理 / 应用配置」这类 4 字），
+        /// 菜单里挤、页签上也占宽；功能没变，只是名字缩短，权限码 <c>sys_api_token</c> 不动。
+        /// </remarks>
+        private const string ApiTokenMenuName = "接口令牌";
+
+        /// <summary>
+        /// 补建租户管理端「接口令牌」页签（老库升级用）。
+        /// </summary>
+        /// <remarks>
+        /// 页面路由 <c>/admin/sys/api-token</c>（<c>ApiToken.razor</c>）。
+        /// 按钮（查询/申请/修改/删除/重新生成）由 <c>SystemPermissionSeeds</c> 里的 sys_api_token_* 统一补齐。
+        /// </remarks>
+        private static int EnsureSysApiTokenMenu(ISqlSugarClient db, List<SysMenu> menus)
+        {
+            var parents = menus
+                .Where(x => !x.IsDeleted && string.Equals(x.Code, "sys", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            if (parents.Count == 0)
+            {
+                return 0;
+            }
+
+            var added = 0;
+            var nextId = GetNextMenuId(db, "sys_menu");
+            foreach (var parent in parents)
+            {
+                var tenantId = parent.TenantId ?? string.Empty;
+                var existed = menus.FirstOrDefault(x => !x.IsDeleted
+                                                         && string.Equals(x.Code, "sys_api_token", StringComparison.OrdinalIgnoreCase)
+                                                         && string.Equals(x.TenantId ?? string.Empty, tenantId, StringComparison.OrdinalIgnoreCase));
+                // 排在「应用配置」后面；该位置被同级页签占了就退回「同级最大 + 1」
+                var siblings = menus.Where(x => x.MstId == parent.Id).ToList();
+                var appOrder = siblings
+                    .Where(x => string.Equals(x.Code, "sys_app", StringComparison.OrdinalIgnoreCase))
+                    .Select(x => (decimal?)x.OrderNo)
+                    .FirstOrDefault();
+                var maxOrder = siblings.Where(x => x.Id != existed?.Id).Select(x => x.OrderNo).DefaultIfEmpty(0m).Max();
+                var preferred = appOrder.HasValue ? appOrder.Value + 1 : maxOrder + 1;
+                var orderTaken = siblings.Any(x => x.Id != existed?.Id && x.OrderNo == preferred);
+                var orderNo = orderTaken ? maxOrder + 1 : preferred;
+
+                if (existed is not null)
+                {
+                    // 老库里的页签名是「外部接口访问授权」（8 个字，和同级页签的 4 字风格不齐、菜单里也挤），
+                    // 统一改成「接口令牌」；用户自己改过的名字不覆盖（只改这一条种下来的页签行）。
+                    if (!string.Equals(existed.Name, ApiTokenMenuName, StringComparison.Ordinal))
+                    {
+                        db.Updateable<SysMenu>()
+                          .SetColumns(x => new SysMenu { Name = ApiTokenMenuName })
+                          .Where(x => x.Id == existed.Id)
+                          .ExecuteCommand();
+                        existed.Name = ApiTokenMenuName;
+                    }
+
+                    if (existed.OrderNo != orderNo && siblings.Any(x => x.Id != existed.Id && x.OrderNo == existed.OrderNo))
+                    {
+                        db.Updateable<SysMenu>()
+                          .SetColumns(x => new SysMenu { OrderNo = orderNo })
+                          .Where(x => x.Id == existed.Id)
+                          .ExecuteCommand();
+                    }
+
+                    continue;
+                }
+
+                var row = new SysMenu
+                {
+                    Id = nextId++,
+                    MstId = parent.Id,
+                    Code = "sys_api_token",
+                    Name = ApiTokenMenuName,
+                    Icon = "fa-solid fa-key",
+                    Type = SysMenuEnum.Tab,
+                    Path = "/sys/api-token",
+                    Description = "为外部系统签发接口令牌，按授权范围开放本系统接口",
+                    IsVisible = true,
+                    IsEnabled = true,
+                    IsCustom = false,
+                    OrderNo = orderNo,
+                    CreatedId = 1,
+                    TenantId = parent.TenantId,
+                    OrgId = 0,
+                };
+
+                db.Insertable(row).ExecuteCommand();
+                menus.Add(row);
+                added++;
+            }
+
+            return added;
+        }
+
+        /// <summary>
+        /// 把租户「日志管理」整理成分组：下面是「操作日志」和「令牌日志」两个页签（老库升级用）。
+        /// </summary>
+        /// <remarks>
+        /// 改造前：顶层「日志管理」（Code=log、Path=/log）直接就是令牌访问日志页，
+        /// 而「操作日志」却挂在「系统管理」里，同一类东西散在两处。
+        /// 改造后：顶层「日志管理」只当分组，两个页签分别指 /sys/operation-log 与 /log；
+        /// 令牌日志页签的按钮（api_access_log:list/del）从分组挪到页签下面，权限码与角色授权保持不变。
+        /// </remarks>
+        private static int EnsureSysLogGroupMenu(ISqlSugarClient db, List<SysMenu> menus)
+        {
+            var groups = menus
+                .Where(x => !x.IsDeleted
+                            && x.MstId == 0
+                            && string.Equals(x.Code, "log", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            if (groups.Count == 0)
+            {
+                return 0;
+            }
+
+            var added = 0;
+            var nextId = GetNextMenuId(db, "sys_menu");
+            foreach (var group in groups)
+            {
+                var tenantId = group.TenantId ?? string.Empty;
+
+                // 「操作日志」从「系统管理」搬到分组下面（老库首次升级会真的换父级）
+                var operation = menus.FirstOrDefault(x => !x.IsDeleted
+                                                          && string.Equals(x.Code, "sys_operation_log", StringComparison.OrdinalIgnoreCase)
+                                                          && string.Equals(x.TenantId ?? string.Empty, tenantId, StringComparison.OrdinalIgnoreCase));
+                if (operation is not null && (operation.MstId != group.Id || operation.OrderNo != 1m))
+                {
+                    db.Updateable<SysMenu>()
+                      .SetColumns(x => new SysMenu { MstId = group.Id, OrderNo = 1m })
+                      .Where(x => x.Id == operation.Id)
+                      .ExecuteCommand();
+                    operation.MstId = group.Id;
+                    operation.OrderNo = 1m;
+                }
+
+                // 「令牌日志」页签：指的就是原来的 /log 页面
+                var tokenLog = menus.FirstOrDefault(x => !x.IsDeleted
+                                                          && string.Equals(x.Code, "sys_api_log", StringComparison.OrdinalIgnoreCase)
+                                                          && string.Equals(x.TenantId ?? string.Empty, tenantId, StringComparison.OrdinalIgnoreCase));
+                if (tokenLog is null)
+                {
+                    tokenLog = new SysMenu
+                    {
+                        Id = nextId++,
+                        MstId = group.Id,
+                        Code = "sys_api_log",
+                        Name = "令牌日志",
+                        Icon = "fa-solid fa-receipt",
+                        Type = SysMenuEnum.Tab,
+                        Path = "/log",
+                        Description = "外部接口（API Token）访问日志",
+                        IsVisible = true,
+                        IsEnabled = true,
+                        IsCustom = false,
+                        OrderNo = 2m,
+                        CreatedId = 1,
+                        TenantId = group.TenantId,
+                        OrgId = 0,
+                    };
+                    db.Insertable(tokenLog).ExecuteCommand();
+                    menus.Add(tokenLog);
+                    added++;
+                }
+                else if (tokenLog.MstId != group.Id || tokenLog.OrderNo != 2m)
+                {
+                    db.Updateable<SysMenu>()
+                      .SetColumns(x => new SysMenu { MstId = group.Id, OrderNo = 2m })
+                      .Where(x => x.Id == tokenLog.Id)
+                      .ExecuteCommand();
+                    tokenLog.MstId = group.Id;
+                    tokenLog.OrderNo = 2m;
+                }
+
+                // 顺手把「令牌日志」的按钮从分组挪到页签下面，否则角色授权页里按钮挂错了父级
+                var buttons = menus
+                    .Where(x => !x.IsDeleted
+                                && x.MstId == group.Id
+                                && (x.PermissionCode ?? string.Empty).StartsWith("api_access_log:", StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+                foreach (var button in buttons)
+                {
+                    db.Updateable<SysMenu>()
+                      .SetColumns(x => new SysMenu { MstId = tokenLog.Id })
+                      .Where(x => x.Id == button.Id)
+                      .ExecuteCommand();
+                    button.MstId = tokenLog.Id;
+                }
+            }
+
+            return added;
+        }
+
+        /// <summary>
+        /// 每个租户补一条默认应用（Code=<c>local</c>，内部前端，地址 <c>/admin</c>）。
+        /// </summary>
+        /// <remarks>
+        /// 菜单的「所属应用」留空本来就等价于当前界面，但下拉框需要能选到 local，
+        /// 否则用户想显式指定「当前界面」时没有选项。幂等：该租户已有 local 就跳过。
+        /// </remarks>
+        /// <returns>本次补种的租户数</returns>
+        private static int EnsureSysAppSeed(ISqlSugarClient db)
+        {
+            if (!db.DbMaintenance.IsAnyTable("SYS_APP", false))
+            {
+                return 0;
+            }
+
+            var tenantCodes = db.DbMaintenance.IsAnyTable("SYS_TENANT", false)
+                ? db.Queryable<SysTenant>()
+                    .IgnoreAllFilters()
+                    .Where(x => !x.IsDeleted)
+                    .Select(x => x.TenantId)
+                    .ToList()
+                    .Where(x => !string.IsNullOrWhiteSpace(x))
+                    .Select(x => x!)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList()
+                : new List<string>();
+
+            if (tenantCodes.Count == 0)
+            {
+                tenantCodes.Add(DBConfigHelper.DefaultCode);
+            }
+
+            // 平台管理员登录后 TenantId 固定是 PLATFORM（PlatAuthService.InitData(userId, "PLATFORM", …)），
+            // 平台菜单的「所属应用」下拉读的就是这个作用域；平台作用域没有内置应用时那列会是空的。
+            // 这里有意的和租户行并存：PLATFORM 那一行只服务平台菜单，租户行各自服务自己的菜单。
+            if (!tenantCodes.Contains(BrandingScope.PlatformTenantCode, StringComparer.OrdinalIgnoreCase))
+            {
+                tenantCodes.Add(BrandingScope.PlatformTenantCode);
+            }
+
+            var existing = db.Queryable<SysApp>()
+                .IgnoreAllFilters()
+                .Where(x => !x.IsDeleted && x.Code == SysAppLocalCode)
+                .Select(x => x.TenantId)
+                .ToList()
+                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .Select(x => x!)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            var seeded = 0;
+            foreach (var tenantCode in tenantCodes)
+            {
+                if (existing.Contains(tenantCode))
+                {
+                    continue;
+                }
+
+                db.Insertable(new SysApp
+                {
+                    Id = YitIdHelper.NextId(),
+                    Code = SysAppLocalCode,
+                    Name = "当前界面",
+                    AppType = SysAppTypeEnum.Internal,
+                    Url = "/admin",
+                    IsDefault = true,
+                    Description = "后台内置界面（同源），菜单「所属应用」留空或选它都指到这里",
+                    IsDeleted = false,
+                    IsEnabled = true,
+                    TenantId = tenantCode,
+                    OrgId = 0,
+                    CreatedId = 1,
+                    CreatedTime = DateTime.Now
+                }).ExecuteCommand();
+
+                seeded++;
+            }
+
+            // 定时任务服务（BaseCore.JobHost）：独立部署带自己的界面，后台菜单通过「所属应用」+ 菜单路由嵌进来。
+            // 菜单指向这里之后，点「运维管理 → 定时任务」打开的就是调度服务自己的任务页（带 Token 的承载页）。
+            seeded += SeedJobHostApp(db, tenantCodes);
+
+            return seeded;
+        }
+
+        /// <summary>
+        /// 幂等补「定时任务服务」应用（每个租户一行 + PLATFORM 一行）。
+        /// </summary>
+        /// <remarks>
+        /// 地址取 <c>JobHost:PublicUrl</c>（默认 <c>http://127.0.0.1:5299</c>）：后台承载页会用这个地址的
+        /// scheme://host:port 校验票据来源，所以部署到别的机器/端口时必须改配置或者改这里的值。
+        /// </remarks>
+        private static int SeedJobHostApp(ISqlSugarClient db, List<string> tenantCodes)
+        {
+            var url = (App.Configuration["JobHost:PublicUrl"] ?? string.Empty).Trim();
+            if (url.Length == 0)
+            {
+                url = "http://127.0.0.1:5299";
+            }
+
+            url = url.TrimEnd('/');
+
+            var existing = db.Queryable<SysApp>()
+                .IgnoreAllFilters()
+                .Where(x => !x.IsDeleted && x.Code == DBSeedService.JobHostAppCode)
+                .Select(x => x.TenantId)
+                .ToList()
+                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .Select(x => x!)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            var seeded = 0;
+            foreach (var tenantCode in tenantCodes)
+            {
+                if (existing.Contains(tenantCode))
+                {
+                    continue;
+                }
+
+                db.Insertable(new SysApp
+                {
+                    Id = YitIdHelper.NextId(),
+                    Code = DBSeedService.JobHostAppCode,
+                    Name = "定时任务服务",
+                    AppType = SysAppTypeEnum.External,
+                    Url = url,
+                    IsDefault = false,
+                    Description = "独立调度服务（BaseCore.JobHost）自带的任务界面；菜单写相对路由（如 /jobs）即可嵌入",
+                    IsDeleted = false,
+                    IsEnabled = true,
+                    TenantId = tenantCode,
+                    OrgId = 0,
+                    CreatedId = 1,
+                    CreatedTime = DateTime.Now
+                }).ExecuteCommand();
+
+                seeded++;
+            }
+
+            return seeded;
+        }
+
+        /// <summary>内置内部前端应用的编码</summary>
+        private const string SysAppLocalCode = "local";
 
         private static List<SysMenu> CreateButtons(decimal mstId, string codePrefix, string[] actions)
         {
@@ -667,7 +1520,7 @@ namespace BaseCore.DBCore.Method
                     MstId = mstId,
                     Code = $"{codePrefix}_{GetActionSuffix(action)}",
                     Name = $"{action}",
-                    Type = SysMenuEnum.按钮,
+                    Type = SysMenuEnum.Button,
                     PermissionCode = $"{codePrefix}:{GetActionSuffix(action)}",
                     Description = $"{action}",
                     IsVisible = true,
@@ -680,40 +1533,6 @@ namespace BaseCore.DBCore.Method
                 id++;
             }
             return buttons;
-        }
-
-        private static string GetActionSuffix(string action)
-        {
-            return action switch
-            {
-                "查询" => "list",
-                "新增" => "add",
-                "修改" => "upd",
-                "删除" => "del",
-                _ => action
-            };
-        }
-
-        /// <summary>
-        /// 初始化菜单显示项配置（页签的表格列定义）
-        /// </summary>
-        public static List<SysMenuConfig> InitSysMenuConfig()
-        {
-            var configs = new List<SysMenuConfig>();
-
-            // ===== 用户管理（Id=2）的显示项 =====
-            configs.AddRange(new[]
-            {
-                new SysMenuConfig { Id = 1, MstId = 2, FieldName = "UserCode", DisplayName = "用户编码", FieldType = "string", ColumnWidth = "130px", IsRequired = true, IsVisible = true, OrderNo = 1, CreatedId = 1, TenantId = DefOrg, OrgId = 0 },
-                new SysMenuConfig { Id = 2, MstId = 2, FieldName = "UserName", DisplayName = "用户名", FieldType = "string", ColumnWidth = "130px", IsRequired = true, IsVisible = true, OrderNo = 2, CreatedId = 1, TenantId = DefOrg, OrgId = 0 },
-                new SysMenuConfig { Id = 3, MstId = 2, FieldName = "NickName", DisplayName = "昵称", FieldType = "string", ColumnWidth = "120px", IsRequired = true, IsVisible = true, OrderNo = 3, CreatedId = 1, TenantId = DefOrg, OrgId = 0 },
-                new SysMenuConfig { Id = 4, MstId = 2, FieldName = "Email", DisplayName = "邮箱", FieldType = "string", ColumnWidth = "200px", IsRequired = false, IsVisible = true, OrderNo = 4, CreatedId = 1, TenantId = DefOrg, OrgId = 0 },
-                new SysMenuConfig { Id = 5, MstId = 2, FieldName = "Phone", DisplayName = "电话", FieldType = "string", ColumnWidth = "140px", IsRequired = false, IsVisible = true, OrderNo = 5, CreatedId = 1, TenantId = DefOrg, OrgId = 0 },
-                new SysMenuConfig { Id = 6, MstId = 2, FieldName = "Status", DisplayName = "状态", FieldType = "enum", ColumnWidth = "80px", IsRequired = false, IsVisible = true, OrderNo = 6, CreatedId = 1, TenantId = DefOrg, OrgId = 0 },
-                new SysMenuConfig { Id = 7, MstId = 2, FieldName = "CreatedTime", DisplayName = "创建时间", FieldType = "datetime", ColumnWidth = "160px", IsRequired = false, IsVisible = true, OrderNo = 7, CreatedId = 1, TenantId = DefOrg, OrgId = 0 },
-            });
-
-            return configs;
         }
 
         #endregion
@@ -744,48 +1563,105 @@ namespace BaseCore.DBCore.Method
             var menus = new List<PlatMenu>();
 
             // 平台首页
-            menus.Add(new PlatMenu { Id = 1001, MstId = 0, Code = "plat_home", Name = "首页", Type = SysMenuEnum.页签,
+            menus.Add(new PlatMenu { Id = 1001, MstId = 0, Code = "plat_home", Name = "首页", Type = SysMenuEnum.Tab,
                 Path = "/plat/home", Icon = "fa-solid fa-house", IsVisible = true, OrderNo = 0,
                 CreatedId = 1, TenantId = "PLATFORM", OrgId = 0 });
 
             // 租户管理
-            menus.Add(new PlatMenu { Id = 1010, MstId = 0, Code = "plat_tenant", Name = "租户管理", Type = SysMenuEnum.菜单,
+            menus.Add(new PlatMenu { Id = 1010, MstId = 0, Code = "plat_tenant", Name = "租户管理", Type = SysMenuEnum.Menu,
                 Icon = "fa-solid fa-hotel", IsVisible = true, OrderNo = 1,
                 CreatedId = 1, TenantId = "PLATFORM", OrgId = 0 });
 
-            menus.Add(new PlatMenu { Id = 1011, MstId = 1010, Code = "plat_tenant_list", Name = "租户列表", Type = SysMenuEnum.页签,
+            menus.Add(new PlatMenu { Id = 1011, MstId = 1010, Code = "plat_tenant_list", Name = "租户列表", Type = SysMenuEnum.Tab,
                 Path = "/plat/tenant", IsVisible = true, OrderNo = 1,
                 CreatedId = 1, TenantId = "PLATFORM", OrgId = 0 });
-            menus.AddRange(CreatePlatButtons(1011, "plat_tenant", new[] { "查询", "审核", "禁用", "启用" }));
+            // 列表页只管新建 + 生命周期（禁用 / 启用 / 改有效期）；审核通过 / 驳回 在「租户审核」页签下
+            menus.AddRange(CreatePlatButtons(1011, "plat_tenant", new[] { "查询", "新增", "禁用", "启用", "有效期" }));
 
-            menus.Add(new PlatMenu { Id = 1012, MstId = 1010, Code = "plat_tenant_audit", Name = "租户审核", Type = SysMenuEnum.页签,
+            menus.Add(new PlatMenu { Id = 1012, MstId = 1010, Code = "plat_tenant_audit", Name = "租户审核", Type = SysMenuEnum.Tab,
                 Path = "/plat/tenant-audit", IsVisible = true, OrderNo = 2,
                 CreatedId = 1, TenantId = "PLATFORM", OrgId = 0 });
+            // 审核页只做审核：通过 / 驳回
+            menus.AddRange(CreatePlatButtons(1012, "plat_tenant", new[] { "审核", "驳回" }));
 
             // 平台管理
-            menus.Add(new PlatMenu { Id = 1020, MstId = 0, Code = "plat_sys", Name = "平台管理", Type = SysMenuEnum.菜单,
+            menus.Add(new PlatMenu { Id = 1020, MstId = 0, Code = "plat_sys", Name = "平台管理", Type = SysMenuEnum.Menu,
                 Icon = "fa-solid fa-gear", IsVisible = true, OrderNo = 2,
                 CreatedId = 1, TenantId = "PLATFORM", OrgId = 0 });
 
-            menus.Add(new PlatMenu { Id = 1021, MstId = 1020, Code = "plat_admin", Name = "管理员管理", Type = SysMenuEnum.页签,
+            menus.Add(new PlatMenu { Id = 1021, MstId = 1020, Code = "plat_admin", Name = "管理员管理", Type = SysMenuEnum.Tab,
                 Path = "/plat/admin", IsVisible = true, OrderNo = 1,
                 CreatedId = 1, TenantId = "PLATFORM", OrgId = 0 });
             menus.AddRange(CreatePlatButtons(1021, "plat_admin", new[] { "查询", "新增", "修改", "删除", "分配角色" }));
 
-            menus.Add(new PlatMenu { Id = 1022, MstId = 1020, Code = "plat_role", Name = "平台角色", Type = SysMenuEnum.页签,
+            menus.Add(new PlatMenu { Id = 1022, MstId = 1020, Code = "plat_role", Name = "平台角色", Type = SysMenuEnum.Tab,
                 Path = "/plat/role", IsVisible = true, OrderNo = 2,
                 CreatedId = 1, TenantId = "PLATFORM", OrgId = 0 });
             menus.AddRange(CreatePlatButtons(1022, "plat_role", new[] { "查询", "新增", "修改", "删除" }));
 
-            menus.Add(new PlatMenu { Id = 1023, MstId = 1020, Code = "plat_menu", Name = "平台菜单", Type = SysMenuEnum.页签,
+            menus.Add(new PlatMenu { Id = 1023, MstId = 1020, Code = "plat_menu", Name = "平台菜单", Type = SysMenuEnum.Tab,
                 Path = "/plat/menu", IsVisible = true, OrderNo = 3,
                 CreatedId = 1, TenantId = "PLATFORM", OrgId = 0 });
             menus.AddRange(CreatePlatButtons(1023, "plat_menu", new[] { "查询", "新增", "修改", "删除" }));
 
-            menus.Add(new PlatMenu { Id = 1024, MstId = 1020, Code = "plat_config", Name = "平台配置", Type = SysMenuEnum.页签,
+            menus.Add(new PlatMenu { Id = 1024, MstId = 1020, Code = "plat_config", Name = "平台配置", Type = SysMenuEnum.Tab,
                 Path = "/plat/config", IsVisible = true, OrderNo = 4,
                 CreatedId = 1, TenantId = "PLATFORM", OrgId = 0 });
             menus.AddRange(CreatePlatButtons(1024, "plat_config", new[] { "查询", "新增", "修改", "删除" }));
+
+            // 平台操作日志（只读查询 + 清理历史）
+            menus.Add(new PlatMenu { Id = 1025, MstId = 1020, Code = "plat_operation_log", Name = "平台操作日志", Type = SysMenuEnum.Tab,
+                Path = "/plat/operation-log", Icon = "fa-solid fa-clipboard-list", IsVisible = true, OrderNo = 5,
+                CreatedId = 1, TenantId = "PLATFORM", OrgId = 0 });
+            menus.AddRange(CreatePlatButtons(1025, "plat_op_log", new[] { "查询", "删除" }));
+
+            // 应用配置：平台菜单的「所属应用」下拉取的是平台作用域（PLATFORM）下的应用行
+            menus.Add(new PlatMenu { Id = 1026, MstId = 1020, Code = "plat_app", Name = "应用配置", Type = SysMenuEnum.Tab,
+                Path = "/plat/app", Icon = "fa-solid fa-layer-group", IsVisible = true, OrderNo = 6,
+                CreatedId = 1, TenantId = "PLATFORM", OrgId = 0 });
+            menus.AddRange(CreatePlatButtons(1026, "plat_app", new[] { "查询", "新增", "修改", "删除" }));
+
+            // 接口令牌：平台侧对接方的 API Token，只能授权平台接口（Plat* 控制器）
+            menus.Add(new PlatMenu { Id = 1027, MstId = 1020, Code = "plat_api_token", Name = "接口令牌", Type = SysMenuEnum.Tab,
+                Path = "/plat/api-token", Icon = "fa-solid fa-key", IsVisible = true, OrderNo = 7,
+                CreatedId = 1, TenantId = "PLATFORM", OrgId = 0 });
+            menus.AddRange(CreatePlatButtons(1027, "plat_api_token", new[] { "查询", "新增", "修改", "删除" }));
+            // 重新生成：Code 列只有 20 字符，编号用短名，权限码仍是 plat_api_token:regenerate
+            menus.Add(new PlatMenu
+            {
+                Id = 10275, MstId = 1027, Code = "plat_api_token_regen", Name = "重新生成",
+                Type = SysMenuEnum.Button, PermissionCode = "plat_api_token:regenerate",
+                IsVisible = true, OrderNo = 5,
+                CreatedId = 1, TenantId = "PLATFORM", OrgId = 0,
+            });
+
+            // ===== 运维管理（平台分组） =====
+            // 与租户侧的「运维管理」同一个语义：定时任务 / 执行日志 / 在线用户；
+            // 数据库连接也从「基础数据」挪到这里（页面路由保持不变，仍是 /plat/basedata/db-connection）。
+            menus.Add(new PlatMenu { Id = 1030, MstId = 0, Code = "plat_ops", Name = "运维管理", Type = SysMenuEnum.Menu,
+                Icon = "fa-solid fa-screwdriver-wrench", IsVisible = true, OrderNo = 5,
+                CreatedId = 1, TenantId = "PLATFORM", OrgId = 0 });
+
+            // 平台侧定时任务同样指向「定时任务服务」应用（BaseCore.JobHost）的 /jobs 页面，
+            // 平台身份打开时能看到全部租户的任务（JobHost 按令牌里的平台标记决定是否跨租户）。
+            menus.Add(new PlatMenu { Id = 1031, MstId = 1030, Code = "plat_ops_job", Name = "定时任务", Type = SysMenuEnum.Tab,
+                Path = "/jobs", AppCode = DBSeedService.JobHostAppCode, Icon = "fa-solid fa-clock", IsVisible = true, OrderNo = 1,
+                CreatedId = 1, TenantId = "PLATFORM", OrgId = 0 });
+            menus.AddRange(CreatePlatButtons(1031, "plat_job", new[] { "查询" }));
+
+            menus.Add(new PlatMenu { Id = 1032, MstId = 1030, Code = "plat_ops_job_log", Name = "任务执行日志", Type = SysMenuEnum.Tab,
+                Path = "/plat/ops/job-log", Icon = "fa-solid fa-list-check", IsVisible = true, OrderNo = 2,
+                CreatedId = 1, TenantId = "PLATFORM", OrgId = 0 });
+            menus.AddRange(CreatePlatButtons(1032, "plat_job_log", new[] { "查询" }));
+
+            menus.Add(new PlatMenu { Id = 1033, MstId = 1030, Code = "plat_ops_online", Name = "在线用户", Type = SysMenuEnum.Tab,
+                Path = "/plat/online", Icon = "fa-solid fa-signal", IsVisible = true, OrderNo = 3,
+                CreatedId = 1, TenantId = "PLATFORM", OrgId = 0 });
+
+            // 数据库连接：从「基础数据」挪进运维管理（页面本身没变，只管入口位置）
+            menus.Add(new PlatMenu { Id = 1034, MstId = 1030, Code = "plat_basedata_db", Name = "数据库连接", Type = SysMenuEnum.Tab,
+                Path = "/plat/basedata/db-connection", Icon = "fa-solid fa-plug", IsVisible = true, OrderNo = 4,
+                CreatedId = 1, TenantId = "PLATFORM", OrgId = 0 });
 
             return menus;
         }
@@ -799,7 +1675,8 @@ namespace BaseCore.DBCore.Method
                 var actionSuffix = action switch
                 {
                     "查询" => "list", "新增" => "add", "修改" => "upd", "删除" => "del",
-                    "审核" => "audit", "禁用" => "disable", "启用" => "enable",
+                    "审核" => "audit", "驳回" => "reject", "禁用" => "disable", "启用" => "enable",
+                    "有效期" => "expire",
                     "分配角色" => "assign_role",
                     _ => action
                 };
@@ -809,7 +1686,7 @@ namespace BaseCore.DBCore.Method
                     MstId = mstId,
                     Code = $"{codePrefix}:{actionSuffix}",
                     Name = action,
-                    Type = SysMenuEnum.按钮,
+                    Type = SysMenuEnum.Button,
                     PermissionCode = $"{codePrefix}:{actionSuffix}",
                     IsVisible = true,
                     OrderNo = id - mstId * 10,
@@ -853,149 +1730,5 @@ namespace BaseCore.DBCore.Method
         }
 
         #endregion
-
-        #region 演示账号（租户用户 + 平台管理员）
-
-        /// <summary>
-        /// 演示用租户用户账号（可通过家族入口 /api/auth/login 登录）
-        /// </summary>
-        public const string DemoTenantUserAccount = "tenantadmin";
-
-        /// <summary>
-        /// 演示用租户用户密码
-        /// </summary>
-        public const string DemoTenantUserPassword = "Tenant@2026";
-
-        /// <summary>
-        /// 演示用平台管理员账号（可通过平台入口 /api/platAuth/login 登录）
-        /// </summary>
-        public const string DemoPlatAdminAccount = "platadmin";
-
-        /// <summary>
-        /// 演示用平台管理员密码
-        /// </summary>
-        public const string DemoPlatAdminPassword = "Plat@2026";
-
-        /// <summary>
-        /// 补齐演示账号：一个可登录的租户用户（含家族授权、家族管理员角色）+ 一个平台管理员（含平台超管角色）。
-        /// 幂等：账号已存在则只补关联关系，不覆盖已有密码。由 Security:InitDemoAccounts 控制。
-        /// </summary>
-        public static async Task InitDemoAccounts(ISqlSugarClient db)
-        {
-            var tenantCode = DBConfigHelper.DefaultCode;
-            var tenant = await db.Queryable<SysTenant>()
-                .Where(x => x.Code == tenantCode)
-                .FirstAsync();
-
-            if (tenant == null)
-            {
-                LogSaveHelper.LogSysData("跳过演示账号", $"未找到编码为 {tenantCode} 的租户，请先初始化基础数据（InitDB=true）");
-                return;
-            }
-
-            // 1. 租户用户：属于默认家族，状态正常，角色取家族管理员（Id=1）
-            var tenantUserId = await EnsureDemoUser(db, DemoTenantUserAccount, "租户管理员",
-                DemoTenantUserPassword, tenant.Code ?? string.Empty, SysUserTypeEnum.TenantUser, orgId: 1);
-
-            if (tenantUserId > 0)
-            {
-                // 家族授权：SysTenantUser.TenantDbId 存租户表主键
-                var hasTenantGrant = await db.Queryable<SysTenantUser>()
-                    .AnyAsync(x => x.UserId == tenantUserId && x.TenantDbId == tenant.Id);
-                if (!hasTenantGrant)
-                {
-                    await db.Insertable(new SysTenantUser
-                    {
-                        Id = YitIdHelper.NextId(),
-                        UserId = tenantUserId,
-                        TenantDbId = tenant.Id,
-                        TenantId = tenant.Code,
-                        OrgId = 1,
-                        CreatedId = tenantUserId,
-                    }).ExecuteCommandAsync();
-                }
-
-                // 家族角色：管理员（种子数据 Id=1，IsSuperAdmin=true）
-                var hasRole = await db.Queryable<SysRoleUser>()
-                    .AnyAsync(x => x.UserId == tenantUserId && x.RoleId == 1);
-                if (!hasRole)
-                {
-                    await db.Insertable(new SysRoleUser
-                    {
-                        Id = YitIdHelper.NextId(),
-                        UserId = tenantUserId,
-                        RoleId = 1,
-                        TenantId = tenant.Code,
-                        OrgId = 1,
-                        CreatedId = tenantUserId,
-                    }).ExecuteCommandAsync();
-                }
-            }
-
-            // 2. 平台管理员：平台用户不归属任何家族（TenantId 为空），角色取平台超管（Id=1）
-            var platUserId = await EnsureDemoUser(db, DemoPlatAdminAccount, "平台管理员",
-                DemoPlatAdminPassword, string.Empty, SysUserTypeEnum.PlatformAdmin, orgId: 0);
-
-            if (platUserId > 0)
-            {
-                var hasPlatRole = await db.Queryable<PlatRoleUser>()
-                    .AnyAsync(x => x.UserId == platUserId && x.RoleId == 1);
-                if (!hasPlatRole)
-                {
-                    await db.Insertable(new PlatRoleUser
-                    {
-                        Id = YitIdHelper.NextId(),
-                        UserId = platUserId,
-                        RoleId = 1,
-                        TenantId = "PLATFORM",
-                        OrgId = 0,
-                        CreatedId = 1,
-                    }).ExecuteCommandAsync();
-                }
-            }
-
-            LogSaveHelper.LogSysData("演示账号已就绪",
-                $"家族用户：{DemoTenantUserAccount} / {DemoTenantUserPassword}（家族编码 {tenant.Code}）{Environment.NewLine}" +
-                $"平台管理员：{DemoPlatAdminAccount} / {DemoPlatAdminPassword}{Environment.NewLine}" +
-                "仅用于测试阶段；生产环境请将 Security:InitDemoAccounts 置为 false，并删除或修改这两个账号。");
-        }
-
-        /// <summary>
-        /// 按账号确保用户存在：存在则直接返回主键（不覆盖密码），不存在则创建并返回新主键。
-        /// </summary>
-        private static async Task<decimal> EnsureDemoUser(ISqlSugarClient db, string account, string userName,
-            string password, string tenantId, SysUserTypeEnum userType, decimal orgId)
-        {
-            var exist = await db.Queryable<SysUser>()
-                .Where(x => x.UserCode == account)
-                .FirstAsync();
-
-            if (exist != null)
-            {
-                return exist.Id;
-            }
-
-            var user = new SysUser
-            {
-                Id = YitIdHelper.NextId(),
-                UserCode = account,
-                UserName = userName,
-                NickName = userName,
-                Password = PasswordHelper.HashPassword(password),
-                TenantId = tenantId,
-                OrgId = orgId,
-                Status = SysUserEnum.Normal,
-                UserType = userType,
-                CreatedId = 1,
-            };
-
-            await db.Insertable(user).ExecuteCommandAsync();
-
-            return user.Id;
-        }
-
-        #endregion
-
     }
 }
-

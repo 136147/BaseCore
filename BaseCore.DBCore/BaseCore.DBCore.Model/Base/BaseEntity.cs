@@ -1,4 +1,4 @@
-﻿
+
 using BaseCore.DBCore.Model;
 using SqlSugar;
 using System.Text.Json.Serialization;
@@ -71,6 +71,7 @@ namespace BaseCore
         /// 是否删除
         /// </summary>
         [SugarColumn(ColumnDescription = "是否删除", CreateTableFieldSort = -1)]
+        [JsonIgnore]
         public virtual bool IsDeleted { get; set; } = false;
 
         /// <summary>
@@ -110,6 +111,7 @@ namespace BaseCore
         /// 行号 序号
         /// </summary>
         [SugarColumn(IsIgnore = true)]//需要加上
+        [JsonIgnore]
         public int RowIndex { get; set; }
 
         /// <summary>
@@ -180,9 +182,25 @@ namespace BaseCore
     }
 
     /// <summary>
+    /// 审计人名称可回填接口
+    /// </summary>
+    /// <remarks>
+    /// 列表查询默认不带 <c>Includes(CreatedUser/UpdatedUser)</c>（泛型基类里拿不到导航属性的表达式），
+    /// 所以服务层分页查完后统一按 <c>CreatedId/UpdatedId</c> 批量查一次昵称，再通过这个接口回填到出参。
+    /// 出参不是 <see cref="BaseModel"/> 派生时自然跳过。
+    /// </remarks>
+    public interface IAuditUserName
+    {
+        /// <summary>
+        /// 回填创建人/修改人昵称（空串表示“没有”）
+        /// </summary>
+        void SetAuditNames(string? createdBy, string? updatedBy);
+    }
+
+    /// <summary>
     /// 继承 BaseEntity，加上一些特定导航查询字段
     /// </summary>
-    public class BaseModel : BaseEntity
+    public class BaseModel : BaseEntity, IAuditUserName
     {
         /// <summary>
         /// 创建人
@@ -192,11 +210,25 @@ namespace BaseCore
         [SugarColumn(IsIgnore = true)]//加IsIgnore
         public SysUser CreatedUser { get; set; }
 
+        /// <summary>服务层回填的创建人昵称（比导航属性优先）</summary>
+        [JsonIgnore]
+        private string? _createdByName;
+
+        /// <summary>服务层回填的修改人昵称（比导航属性优先）</summary>
+        [JsonIgnore]
+        private string? _updatedByName;
+
         /// <summary>
-        /// 创建人昵称
+        /// 创建人昵称（列表查询没做导航关联时由服务层批量回填，见 <see cref="IAuditUserName"/>）
         /// </summary>
         [SugarColumn(IsIgnore = true)]//加IsIgnore
-        public string? CreatedBy { get => this.CreatedUser?.IsDeleted ?? true ? string.Empty : this.CreatedUser?.NickName; }//?防止空引用
+        public string? CreatedBy
+        {
+            get => !string.IsNullOrEmpty(_createdByName)
+                ? _createdByName
+                : this.CreatedUser?.IsDeleted ?? true ? string.Empty : this.CreatedUser?.NickName;
+            set => _createdByName = value;
+        }
 
         /// <summary>
         /// 修改人
@@ -210,7 +242,22 @@ namespace BaseCore
         /// 修改人昵称
         /// </summary>
         [SugarColumn(IsIgnore = true)]//加IsIgnore
-        public string? UpdatedBy { get => this.UpdatedUser?.IsDeleted ?? true ? string.Empty : this.UpdatedUser?.NickName; }//?防止空引用
+        public string? UpdatedBy
+        {
+            get => !string.IsNullOrEmpty(_updatedByName)
+                ? _updatedByName
+                : this.UpdatedUser?.IsDeleted ?? true ? string.Empty : this.UpdatedUser?.NickName;
+            set => _updatedByName = value;
+        }
+
+        /// <summary>
+        /// 回填创建人/修改人昵称（由服务层分页查询后调用）
+        /// </summary>
+        public void SetAuditNames(string? createdBy, string? updatedBy)
+        {
+            _createdByName = createdBy;
+            _updatedByName = updatedBy;
+        }
     }
 
     /// <summary>
@@ -226,13 +273,13 @@ namespace BaseCore
         /// 编码
         /// </summary>
         [SugarColumn(ColumnDescription = "编码", IsNullable = false, Length = 20)]
-        public string? Code { get; set; }
+        public string? Code { get; set; } = string.Empty;
 
         /// <summary>
         /// 名称
         /// </summary>
         [SugarColumn(ColumnDescription = "名称", Length = 20, IsNullable = false)]
-        public string? Name { get; set; }
+        public string? Name { get; set; } = string.Empty;
 
     }
 

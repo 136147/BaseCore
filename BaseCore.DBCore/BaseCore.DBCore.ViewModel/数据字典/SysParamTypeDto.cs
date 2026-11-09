@@ -1,4 +1,4 @@
-﻿using BaseCore.DBCore.Model.Base;
+using BaseCore.DBCore.Model.Base;
 using System;
 using System.Collections.Generic;
 using System.Text;
@@ -19,7 +19,7 @@ namespace BaseCore.DBCore.ViewModel
 	public class SysParamTypeOutDto : SysParamType
     {
 
-	}
+    }
 
 	/// <summary>
 	/// 保存Dto

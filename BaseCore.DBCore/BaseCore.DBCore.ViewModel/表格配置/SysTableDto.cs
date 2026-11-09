@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Text;
 
@@ -12,7 +12,8 @@ namespace BaseCore.DBCore.ViewModel
 	/// </summary>
 	public class SysTableOutDto : SysTable
 	{
-	}
+
+    }
 
 	/// <summary>
 	/// 保存Dto

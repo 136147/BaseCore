@@ -1,4 +1,4 @@
-﻿using BaseCore.DBCore.Model.Base;
+using BaseCore.DBCore.Model.Base;
 using System;
 using System.Collections.Generic;
 using System.Text;
@@ -11,7 +11,8 @@ namespace BaseCore.DBCore.ViewModel
 	/// </summary>
 	public class SysRoleUserOutDto : SysRoleUser
     {
-	}
+
+    }
 
 	/// <summary>
 	/// 保存Dto

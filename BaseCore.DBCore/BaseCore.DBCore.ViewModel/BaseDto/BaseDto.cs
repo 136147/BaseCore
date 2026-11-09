@@ -1,4 +1,4 @@
-﻿using BaseCore.DBCore.Model.Base;
+using BaseCore.DBCore.Model.Base;
 using System;
 using System.Collections.Generic;
 using System.Text;

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Text;
 
@@ -11,7 +11,8 @@ namespace BaseCore.DBCore.ViewModel
 	/// </summary>
 	public class SysOnlineOutDto : SysOnline
     {
-	}
+
+    }
 
 	/// <summary>
 	/// 保存Dto

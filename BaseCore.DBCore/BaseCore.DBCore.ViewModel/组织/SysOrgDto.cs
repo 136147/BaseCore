@@ -1,4 +1,4 @@
-﻿
+
 using BaseCore.DBCore.Model.Base;
 using System;
 using System.Collections.Generic;
@@ -20,7 +20,7 @@ namespace BaseCore.DBCore.ViewModel
 	public class SysOrgOutDto : SysOrg
     {
 
-	}
+    }
 
 	/// <summary>
 	/// 保存Dto

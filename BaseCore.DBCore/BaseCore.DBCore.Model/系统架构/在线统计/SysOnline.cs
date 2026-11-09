@@ -1,4 +1,4 @@
-﻿using BaseCore.DBCore.Model.Base;
+using BaseCore.DBCore.Model.Base;
 
 using SqlSugar;
 using System;
@@ -19,12 +19,6 @@ namespace BaseCore.DBCore.Model
         /// </summary>
         [SugarColumn(ColumnDescription = "用户唯一标识", IsNullable = false)]
         public decimal? UserId { get; set; }
-
-        /// <summary>
-        /// 连接ID（如SignalR连接ID、WebSocket会话ID）
-        /// </summary>
-        [SugarColumn(ColumnDescription = "连接ID", IsNullable = true)]
-        public string ConnectionId { get; set; } = string.Empty;
 
         /// <summary>
         /// 设备类型
@@ -69,6 +63,31 @@ namespace BaseCore.DBCore.Model
         public string? SessionId { get; set; }
 
         /// <summary>
+        /// 登录设备标识（界面传上来的设备指纹 / 设备 Cookie，同一台电脑的 Chrome、Edge 指纹相同）
+        /// </summary>
+        /// <remarks>
+        /// 故意声明成可空列：老库升级时 CodeFirst 会走 ADD COLUMN，
+        /// 存量在线行没有这个值，非空会因 23502 直接失败。
+        /// </remarks>
+        [SugarColumn(ColumnDescription = "登录设备标识", IsNullable = true)]
+        public string? DeviceId { get; set; }
+
+        /// <summary>
+        /// 界面会话标识（界面工程的 <c>UiSession:{sid}</c>，不是上面的 JWT <see cref="SessionId"/>）
+        /// </summary>
+        /// <remarks>
+        /// 为什么会多一列：设备索引 <c>UiDevice:{deviceId}</c> 会被同一台电脑的下一次登录覆盖，
+        /// 昨天那条在线行去查索引时读到的是今天的活会话，于是永远判不成「已过期」。
+        /// 让每一行记下「自己那次登录的界面会话」，判定就与设备、与谁后登录无关了。
+        /// <para>
+        /// 故意声明成可空列：老库升级时 CodeFirst 会走 ADD COLUMN，存量在线行没有这个值（回落按设备索引判定）。
+        /// 纯接口登录（外部系统拿 token 调用）也没有界面会话，这一列本来就该是空的。
+        /// </para>
+        /// </remarks>
+        [SugarColumn(ColumnDescription = "界面会话标识", IsNullable = true)]
+        public string? UiSessionId { get; set; }
+
+        /// <summary>
         /// 客户端版本号
         /// </summary>
         [SugarColumn(ColumnDescription = "客户端版本号", IsNullable = true)]
@@ -95,7 +114,13 @@ namespace BaseCore.DBCore.Model
         /// <summary>
         /// 下线时间
         /// </summary>
-        [SugarColumn(ColumnDescription = "下线时间", IsNullable = true, UpdateServerTime = true)]
+        /// <remarks>
+        /// 不要加 <c>UpdateServerTime = true</c>：那会让 SqlSugar 在<b>插入</b>和<b>每次整行更新</b>时
+        /// 都把它写成服务器当前时间，结果是「在线中的行也带着下线时间」，
+        /// 而且「离线且没有下线时间」这个判断（在线用户页的自愈逻辑）永远不成立。
+        /// 下线时间只在真正下线时由业务代码显式赋值。
+        /// </remarks>
+        [SugarColumn(ColumnDescription = "下线时间", IsNullable = true)]
         public DateTime? LogoutTime { get; set; }
 
         /// <summary>

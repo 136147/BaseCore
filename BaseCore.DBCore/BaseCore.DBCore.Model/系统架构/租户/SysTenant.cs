@@ -1,4 +1,4 @@
-﻿using BaseCore.DBCore.Model.Base;
+using BaseCore.DBCore.Model.Base;
 using SqlSugar;
 using System;
 using System.Collections.Generic;
@@ -16,7 +16,7 @@ namespace BaseCore.DBCore.Model
         /// 行政区划代码
         /// </summary>
         [SugarColumn(Length = 6, IsNullable = false, ColumnDescription = "行政区划代码")]
-        public string? RegionCode { get; set; }
+        public string? RegionCode { get; set; } = string.Empty;
 
         /// <summary>
         /// 地址
@@ -45,8 +45,22 @@ namespace BaseCore.DBCore.Model
         /// <summary>
         /// 状态
         /// </summary>
-        [SugarColumn(IsNullable = false, DefaultValue = "1", ColumnDescription = "状态: 0-待审核 1-启用 2-试用中 3-已过期 4-已禁用")]
-        public SysTenantEnum Status { get; set; } = SysTenantEnum.启用;
+        /// <remarks>
+        /// 默认值是「待审核」：新增租户只是提交了开通申请，必须由平台管理员在「租户审核」页审核通过后才变成「启用」。
+        /// 早先这里的默认值是「启用」，而新增表单又不带状态字段，于是新租户不经过审核就直接启用、直接能登录。
+        /// </remarks>
+        [SugarColumn(IsNullable = false, DefaultValue = "0", ColumnDescription = "状态: 0-待审核 1-启用 2-试用中 3-已过期 4-已禁用")]
+        public SysTenantEnum Status { get; set; } = SysTenantEnum.WaitAudit;
+
+        /// <summary>
+        /// 是否系统内置租户（基础数据模板租户）
+        /// </summary>
+        /// <remarks>
+        /// 为 true 的行是平台维护“标准基础数据”的模板租户（编码 BASEDATA）：
+        /// 不出现在登录页租户下拉里、不允许删除、不允许做状态流转，只用于新租户审核通过后拷贝基础数据。
+        /// </remarks>
+        [SugarColumn(IsNullable = false, DefaultValue = "false", ColumnDescription = "是否系统内置租户")]
+        public bool IsSystem { get; set; }
 
         /// <summary>
         /// 状态变更原因
@@ -61,16 +75,31 @@ namespace BaseCore.DBCore.Model
         public DateTime? ExpireTime { get; set; }
 
         /// <summary>
-        /// 试用开始时间
+        /// 试用开始时间（已弃用）
         /// </summary>
+        /// <remarks>到期时间统一由 <see cref="ExpireTime"/> 一条线表达（试用中也是一个到期时间），
+        /// 新数据不再写入该列；保留列只为兼容历史数据，界面与接口都不再使用。</remarks>
         [SugarColumn(IsNullable = true,  ColumnDescription = "试用开始时间")]
         public DateTime? TrialStartTime { get; set; }
 
         /// <summary>
-        /// 试用结束时间
+        /// 试用结束时间（已弃用）
         /// </summary>
+        /// <remarks>同 <see cref="TrialStartTime"/>：不再写入、不再展示，试用期到期看 <see cref="ExpireTime"/>。</remarks>
         [SugarColumn(IsNullable = true, ColumnDescription = "试用结束时间")]
         public DateTime? TrialEndTime { get; set; }
+
+        /// <summary>
+        /// 是否永久有效（无限有效期）
+        /// </summary>
+        /// <remarks>
+        /// <para>为 true 时不再要求填 <see cref="ExpireTime"/>、也不会被自动补成“一年后”，
+        /// 界面把到期时间显示成「永久有效」。</para>
+        /// <para>到期只有这一条线：<see cref="ExpireTime"/>（试用中的租户同样写这里，只是默认 30 天），
+        /// 「永久有效」时该列清空。历史列 <see cref="TrialStartTime"/>/<see cref="TrialEndTime"/> 已弃用。</para>
+        /// </remarks>
+        [SugarColumn(IsNullable = false, DefaultValue = "false", ColumnDescription = "是否永久有效")]
+        public bool IsPermanent { get; set; }
 
         /// <summary>
         /// 联系人

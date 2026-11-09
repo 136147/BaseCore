@@ -1,4 +1,4 @@
-﻿using BaseCore.DBCore.Model;
+using BaseCore.DBCore.Model;
 using BaseCore.DBCore.Model.Base;
 using System;
 using System.Collections.Generic;
@@ -11,6 +11,7 @@ namespace BaseCore.DBCore.ViewModel
     /// </summary>
     public class SysRoleOutDto : SysRole
     {
+
     }
 
     /// <summary>

@@ -12,13 +12,13 @@ namespace BaseCore.DBCore.Model
         /// 角色名称
         /// </summary>
         [SugarColumn(ColumnDescription = "角色名称", IsNullable = false, Length = 20)]
-        public string? Name { get; set; }
+        public string? Name { get; set; } = string.Empty;
 
         /// <summary>
         /// 角色编码（SuperAdmin, Auditor, Operator）
         /// </summary>
         [SugarColumn(ColumnDescription = "角色编码", IsNullable = false, Length = 30)]
-        public string? Code { get; set; }
+        public string? Code { get; set; } = string.Empty;
 
         /// <summary>
         /// 是否系统内置角色，内置角色不允许删除

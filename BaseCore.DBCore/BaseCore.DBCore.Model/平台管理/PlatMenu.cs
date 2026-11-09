@@ -18,13 +18,13 @@ namespace BaseCore.DBCore.Model
         /// 菜单编码
         /// </summary>
         [SugarColumn(ColumnDescription = "菜单编码", IsNullable = false, Length = 30)]
-        public string? Code { get; set; }
+        public string? Code { get; set; } = string.Empty;
 
         /// <summary>
         /// 菜单名称
         /// </summary>
         [SugarColumn(ColumnDescription = "菜单名称", IsNullable = false, Length = 20)]
-        public string? Name { get; set; }
+        public string? Name { get; set; } = string.Empty;
 
         /// <summary>
         /// 权限标识（如 "plat:tenant:list"）
@@ -54,7 +54,7 @@ namespace BaseCore.DBCore.Model
         /// 类型：菜单/页签/按钮
         /// </summary>
         [SugarColumn(ColumnDescription = "类型", IsNullable = false)]
-        public SysMenuEnum Type { get; set; } = SysMenuEnum.菜单;
+        public SysMenuEnum Type { get; set; } = SysMenuEnum.Menu;
 
         /// <summary>
         /// 是否显示
@@ -63,9 +63,27 @@ namespace BaseCore.DBCore.Model
         public bool IsVisible { get; set; } = true;
 
         /// <summary>
+        /// 切换页签 / 刷新页面时是否重建查询条件（默认 false = 保留上次的查询条件）
+        /// </summary>
+        [SugarColumn(ColumnDescription = "切换时刷新界面", IsNullable = false)]
+        public bool IsRefreshOnSwitch { get; set; }
+
+        /// <summary>
         /// 排序号
         /// </summary>
         [SugarColumn(ColumnDescription = "排序号", IsNullable = false)]
         public decimal OrderNo { get; set; }
+
+        /// <summary>
+        /// 所属应用编码（SYS_APP.Code）；为空表示当前前端界面（内置 local 应用）
+        /// </summary>
+        [SugarColumn(ColumnDescription = "所属应用", IsNullable = true, Length = 20)]
+        public string? AppCode { get; set; }
+
+        /// <summary>
+        /// 打开方式：页签内打开（默认）/ 新窗口打开
+        /// </summary>
+        [SugarColumn(ColumnDescription = "打开方式", IsNullable = false)]
+        public SysMenuOpenModeEnum OpenMode { get; set; } = SysMenuOpenModeEnum.Tab;
     }
 }

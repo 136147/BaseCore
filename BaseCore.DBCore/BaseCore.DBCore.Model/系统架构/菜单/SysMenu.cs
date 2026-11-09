@@ -1,4 +1,4 @@
-﻿using BaseCore.DBCore.Model.Base;
+using BaseCore.DBCore.Model.Base;
 
 using SqlSugar;
 using System;
@@ -23,13 +23,13 @@ namespace BaseCore.DBCore.Model
         /// 菜单编号-自动生成，唯一，不能修改
         /// </summary>
         [SugarColumn(ColumnDescription = "菜单编号", IsNullable = false, Length = 20)]
-        public string? Code { get; set; }
+        public string? Code { get; set; } = string.Empty;
 
         /// <summary>
         /// 菜单名称
         /// </summary>
         [SugarColumn(ColumnDescription = "菜单名称", IsNullable = false, Length = 20)]
-        public string? Name { get; set; }
+        public string? Name { get; set; } = string.Empty;
 
         /// <summary>
         /// 权限编号
@@ -41,7 +41,7 @@ namespace BaseCore.DBCore.Model
         /// 描述
         /// </summary>
         [SugarColumn(ColumnDescription = "菜单描述", IsNullable = false, Length = 100)]
-        public string? Description { get; set; }
+        public string? Description { get; set; } = string.Empty;
 
         /// <summary>
         /// 路由路径，如 /user/list
@@ -59,7 +59,7 @@ namespace BaseCore.DBCore.Model
         /// 类型
         /// </summary>
         [SugarColumn(ColumnDescription= "类型", IsNullable = false)]
-        public SysMenuEnum Type { get; set; } = SysMenuEnum.菜单;
+        public SysMenuEnum Type { get; set; } = SysMenuEnum.Menu;
 
         /// <summary>
         /// 是否自定义，默认 false，true 则表示该菜单项为用户自定义添加的，不受系统预设菜单的增删改影响，通常用于用户个性化定制菜单或高度定制的页面
@@ -74,10 +74,36 @@ namespace BaseCore.DBCore.Model
         public bool IsVisible { get; set; }
 
         /// <summary>
+        /// 切换页签 / 刷新页面时是否重建查询条件（默认 false = 保留上次的查询条件）
+        /// </summary>
+        [SugarColumn(ColumnDescription = "切换时刷新界面", IsNullable = false)]
+        public bool IsRefreshOnSwitch { get; set; }
+
+        /// <summary>
         /// 排序
         /// </summary>
         [SugarColumn(ColumnDescription = "排序", IsNullable = false)]
         public decimal OrderNo { get; set; }
+
+        /// <summary>
+        /// 所属应用编码（SYS_APP.Code）；为空表示当前前端界面（内置 local 应用）
+        /// </summary>
+        /// <remarks>
+        /// 只有「页签」类型真正参与页面打开：打开地址 = 应用地址 + Path（+ ?Token=xxx）；
+        /// 外部前端页面会被后台用 iframe 承载，Token 以查询参数传给外部服务。
+        /// </remarks>
+        [SugarColumn(ColumnDescription = "所属应用", IsNullable = true, Length = 20)]
+        public string? AppCode { get; set; }
+
+        /// <summary>
+        /// 打开方式：页签内打开（默认）/ 新窗口打开
+        /// </summary>
+        /// <remarks>
+        /// 新窗口不占后台页签：前端导航直接渲染成 <c>target="_blank"</c> 链接，
+        /// 目标是外部应用时同样开新窗口（承载页里仍是 iframe，Token 拼接逻辑只有一份）。
+        /// </remarks>
+        [SugarColumn(ColumnDescription = "打开方式", IsNullable = false)]
+        public SysMenuOpenModeEnum OpenMode { get; set; } = SysMenuOpenModeEnum.Tab;
 
     }
 }

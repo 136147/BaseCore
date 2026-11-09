@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Text;
 
@@ -19,7 +19,7 @@ namespace BaseCore.DBCore.ViewModel
 	public class SysUserPermissionOutDto : SysUserPermission
 	{
 
-	}
+    }
 
 	/// <summary>
 	/// 保存Dto

@@ -1,4 +1,4 @@
-﻿using BaseCore.DBCore.Model.Base;
+using BaseCore.DBCore.Model.Base;
 using System;
 using System.Collections.Generic;
 using System.Text;
@@ -12,7 +12,8 @@ namespace BaseCore.DBCore.ViewModel
 	/// </summary>
 	public class SysConfigOutDto : SysConfig
     {
-	}
+
+    }
 
 	/// <summary>
 	/// 保存Dto

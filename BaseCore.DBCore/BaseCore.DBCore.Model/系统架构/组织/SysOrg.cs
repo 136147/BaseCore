@@ -28,7 +28,7 @@ namespace BaseCore.DBCore.Model
         /// 组织路径-如：/1/3/5，表示该组织在树中的位置，方便查询和展示
         /// </summary>
         [SugarColumn(ColumnDescription = "组织路径", IsNullable = false, Length = 200)]
-        public string? OrgPath { get; set; }
+        public string? OrgPath { get; set; } = string.Empty;
 
         /// <summary>
         /// 描述

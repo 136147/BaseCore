@@ -28,13 +28,13 @@ namespace BaseCore
         /// 编码
         /// </summary>
         [SugarColumn(ColumnDescription = "编码", IsNullable = false, Length = 20)]
-        public string? Code { get; set; }
+        public string? Code { get; set; } = string.Empty;
 
         /// <summary>
         /// 名称
         /// </summary>
         [SugarColumn(ColumnDescription = "名称", Length = 20, IsNullable = false)]
-        public string? Name { get; set; }
+        public string? Name { get; set; } = string.Empty;
 
     }
 

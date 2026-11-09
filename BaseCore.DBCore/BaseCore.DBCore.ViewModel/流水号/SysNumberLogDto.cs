@@ -11,6 +11,7 @@ namespace BaseCore.DBCore.ViewModel
     /// </summary>
     public class SysNumberLogOutDto : SysNumberLog
     {
+
     }
 
     /// <summary>

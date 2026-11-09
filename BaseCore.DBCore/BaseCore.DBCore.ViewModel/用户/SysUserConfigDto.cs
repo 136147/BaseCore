@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Text;
 
@@ -20,7 +20,7 @@ namespace BaseCore.DBCore.ViewModel
 	public class SysUserConfigOutDto : SysUserConfig
 	{
 
-	}
+    }
 
 	/// <summary>
 	/// 保存Dto

@@ -1,4 +1,4 @@
-﻿using BaseCore.DBCore.Domain;
+using BaseCore.DBCore.Domain;
 using Furion.DependencyInjection;
 
 namespace BaseCore

@@ -12,13 +12,13 @@ namespace BaseCore.DBCore.Model
         /// 配置编码
         /// </summary>
         [SugarColumn(ColumnDescription = "配置编码", IsNullable = false, Length = 50)]
-        public string? Code { get; set; }
+        public string? Code { get; set; } = string.Empty;
 
         /// <summary>
         /// 配置名称
         /// </summary>
         [SugarColumn(ColumnDescription = "配置名称", IsNullable = false, Length = 50)]
-        public string? Name { get; set; }
+        public string? Name { get; set; } = string.Empty;
 
         /// <summary>
         /// 配置值

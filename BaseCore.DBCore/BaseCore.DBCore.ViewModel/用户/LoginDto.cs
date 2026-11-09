@@ -1,4 +1,4 @@
-﻿
+
 using System;
 using System.Collections.Generic;
 using System.ComponentModel.DataAnnotations;
@@ -20,18 +20,26 @@ namespace BaseCore.DBCore.ViewModel
         [Required(ErrorMessage = "密码不能为空！")]
         public string Password { get; set; }
 
-        [Required(ErrorMessage = "请选择登录家族！")]
+        [Required(ErrorMessage = "请选择登录租户！")]
         public string TenantId { get; set; }
-
-        /// <summary>
-        /// 验证码，可以根据实际需求添加，例如图形验证码、短信验证码等
-        /// </summary>
-        public string Captcha { get; set; }
 
         /// <summary>
         /// 登录设备类型
         /// </summary>
         public DeviceTypeEnum DeviceType { get; set; }
+
+        /// <summary>
+        /// 设备标识（可选）：同一台设备（浏览器 / App 安装实例）上的多次登录共用同一个标识，
+        /// 后端据此保证「一台设备同时只允许登录一个账户」。为空则不启用该约束。
+        /// </summary>
+        public string? DeviceId { get; set; }
+
+        /// <summary>
+        /// 界面会话标识（可选）：管理界面登录时先生成 <c>UiSession:{sid}</c> 的 sid 再调登录接口，
+        /// 后端把它写进在线行，之后判定「这条在线记录对应的界面会话还在不在」就只看这一列。
+        /// 为空表示不通过管理界面登录（纯接口调用），在线行没有界面会话可查。
+        /// </summary>
+        public string? UiSessionId { get; set; }
 
         /// <summary>
         /// 当前访问的时间戳，后端比较系统时间，如果相差过大，直接报错
@@ -62,12 +70,12 @@ namespace BaseCore.DBCore.ViewModel
         public int ExpiredTime { get; set; }
 
         /// <summary>
-        /// 家族信息
+        /// 租户信息
         /// </summary>
         public SysTenantOutDto? Tenant { get; set; }
 
         /// <summary>
-        /// 家庭信息(暂时不用)
+        /// 组织信息(暂时不用)
         /// </summary>
         public SysOrgOutDto? Org { get; set; }
 
@@ -116,6 +124,11 @@ namespace BaseCore.DBCore.ViewModel
         /// </summary>
         public DeviceTypeEnum DeviceType { get; set; }
 
+        /// <summary>
+        /// 是否超级管理员（由角色信息计算，界面据此决定是否跳过按钮级权限码判断）
+        /// </summary>
+        public bool IsSuperAdmin { get; set; }
+
     }
 
     /// <summary>
@@ -134,11 +147,6 @@ namespace BaseCore.DBCore.ViewModel
         /// </summary>
         public string DeviceTypeStr { get { return DeviceType.ToString(); } }
 
-        /// <summary>
-        /// 是否超级管理员身份
-        /// </summary>
-        public bool IsSuperAdmin { get; set; }
-
     }
 
     /// <summary>
@@ -155,12 +163,8 @@ namespace BaseCore.DBCore.ViewModel
         [Required(ErrorMessage = "密码不能为空！")]
         public string Password { get; set; }
 
-        [Required(ErrorMessage = "请选择注册家族！")]
+        [Required(ErrorMessage = "请选择注册租户！")]
         public string TenantId { get; set; }
-        /// <summary>
-        /// 验证码，可以根据实际需求添加，例如图形验证码
-        /// </summary>
-        public string Captcha { get; set; }
 
         /// <summary>
         /// 请求时间戳

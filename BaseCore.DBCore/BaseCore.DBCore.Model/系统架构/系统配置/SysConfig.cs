@@ -16,7 +16,7 @@ namespace BaseCore.DBCore.Model
         /// 值
         /// </summary>
         [SugarColumn(ColumnDescription = "值", IsNullable = false, Length = 100)]
-        public string? Value { get; set; }
+        public string? Value { get; set; } = string.Empty;
 
     }
 }

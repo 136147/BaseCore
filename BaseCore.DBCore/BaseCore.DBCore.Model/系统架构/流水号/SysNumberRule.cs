@@ -20,19 +20,19 @@ namespace BaseCore.DBCore.Model
         /// 前缀
         /// </summary>
         [SugarColumn(ColumnDescription = "前缀", IsNullable = false, Length = 50)]
-        public string? Prefix { get; set; }
+        public string? Prefix { get; set; } = string.Empty;
 
         /// <summary>
         /// 后缀
         /// </summary>
         [SugarColumn(ColumnDescription = "后缀", IsNullable = false, Length = 50)]
-        public string? Suffix { get; set; }
+        public string? Suffix { get; set; } = string.Empty;
 
         /// <summary>
         /// 日期格式-yyyyMMdd、yyyyMM、yyyy等
         /// </summary>
         [SugarColumn(ColumnDescription = "日期格式", IsNullable = false, Length = 20)]
-        public string? DateFormat{ get; set; }
+        public string? DateFormat{ get; set; } = string.Empty;
 
         /// <summary>
         /// 流水号位数
@@ -56,7 +56,7 @@ namespace BaseCore.DBCore.Model
         /// 描述
         /// </summary>
         [SugarColumn(ColumnDescription = "描述", IsNullable = false)]
-        public string? Description { get; set; }
+        public string? Description { get; set; } = string.Empty;
 
         /// <summary>
         /// 最后一个流水号，用于记录当前流水号的值，配合重置类型进行重置和续增

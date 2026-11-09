@@ -2,6 +2,7 @@ namespace BaseCore.DBCore.ViewModel
 {
     public class PlatConfigOutDto : PlatConfig
     {
+
     }
 
     public class PlatConfigSaveDto : PlatConfig

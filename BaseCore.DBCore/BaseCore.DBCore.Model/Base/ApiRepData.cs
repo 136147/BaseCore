@@ -1,4 +1,4 @@
-﻿using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc;
 using System;
 using System.Collections.Generic;
 using System.Text;
@@ -41,6 +41,20 @@ namespace BaseCore
         /// 时间戳
         /// </summary>
         public long Timestamp { get; set; }
+
+        /// <summary>
+        /// 机器可读的业务码（仅业务异常时返回，如 <c>MATERIAL_CODE_DUPLICATE</c>）。
+        /// 为空时不出现在 JSON 里，保持老响应的字节不变。
+        /// </summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? BizCode { get; set; }
+
+        /// <summary>
+        /// 链路追踪 ID（当前 <see cref="System.Diagnostics.Activity"/> 的 Id）；
+        /// 报错时把它贴给运维就能直接定位到那次请求。为空时不出现在 JSON 里。
+        /// </summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? TraceId { get; set; }
 
         /// <summary>
         /// 正常结果

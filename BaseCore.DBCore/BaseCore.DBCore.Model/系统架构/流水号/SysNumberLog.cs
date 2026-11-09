@@ -6,7 +6,7 @@ using System.Text;
 namespace BaseCore.DBCore.Model
 {
     /// <summary>
-    /// 流水号生成规则
+    /// 流水号生成日志
     /// </summary>
     [SugarTable("SYS_NUMBER_LOG", IsCreateTableFiledSort = true)]
     public class SysNumberLog : BaseEntity

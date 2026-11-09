@@ -1,4 +1,4 @@
-﻿using BaseCore.DBCore.Model.Base;
+using BaseCore.DBCore.Model.Base;
 using System;
 using System.Collections.Generic;
 using System.Text;
@@ -32,7 +32,7 @@ namespace BaseCore
     public class BaseMstOutDto : BaseMst
     {
 
-	}
+    }
 
 	/// <summary>
 	/// 查询参数DTO类

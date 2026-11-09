@@ -1,4 +1,4 @@
-﻿
+
 
 using BaseCore.DBCore.Model.Base;
 using Furion.FriendlyException;
@@ -67,7 +67,7 @@ namespace BaseCore
             var batchs = GetBatch(mstIds);
             foreach (var item in batchs)
             {
-                var datas = await Db.Queryable<TDb>().NotDel().WithTenant().Where(x=> item.Contains(x.MstId)).ToListAsync();
+                var datas = await ApplyTenantScope(Db.Queryable<TDb>().NotDel(), true).Where(x=> item.Contains(x.MstId)).ToListAsync();
                 if (datas.Any())
                 {
                     result.AddRange(datas.Adapt<List<TOut>>());
