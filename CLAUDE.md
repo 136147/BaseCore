@@ -340,6 +340,9 @@ nuget.config                 # 包源：nuget.org + 本地迁出分支源（Furi
   加列时同时改：实体、`DBInit.cs` 自愈块、
   `sql/schema/postgresql/` 里新增脚本（**不改历史脚本**，SchemaMigrator 比对 SHA256；本次是 `0007_job_log_request.sql`）、
   JobHost 的 `Data/JobEntities.cs` POCO。
+  > `.gitignore` 有一条 `Data/`（运行时日志/上传目录），会连带忽略 `BaseCore.JobHost/Data/` 这个**源码目录**；
+  > 已用 `!BaseCore.JobHost/Data/` 开例外。新增其它名为 `Data` 的源码目录时同样要开例外，否则本机编译正常、
+  > 干净检出（Linux CI）报 `CS0234/CS0246`。
 - 授权：`SysJobAuthType`（0 无 / 1 Bearer / 2 自定义请求头 / 3 Basic）。令牌**不由平台统一发**：租户管理员在
   「系统管理 → 接口令牌」自己签发，范围勾「定时任务 · 全部业务接口」（即 `Scopes` 含 `job:*`），再把明文填进任务配置。
   `SysJobService` 会校验授权组合，列表/详情接口的 `AuthToken` 一律回掩码 `******`，编辑时留空或回掩码 = 沿用库里原值

@@ -1076,12 +1076,25 @@ app.MapGet("/.well-known/jwks.json", (IKeyRing ring) => Results.Json(ring.Public
 | 6 | `feat(biz)` | 管理面 35 控制器 + 27 服务迁入 BaseCore.Biz、文件服务模块 |
 | 7 | `feat(admin)` | EntityCrud 拆分与后台页面能力（垃圾站、保留期卡片、令牌范围、品牌/登录设置、侧栏与弹窗） |
 | 8 | `test/docs/ci` | 契约测试、SelfTest 163 项、docs 回写、readme、CLAUDE.md、CI 工作流 |
+| 9 | `docs` | 回写 P0–P4 落地结果与框架包入仓说明 |
+| 10 | `fix(ci)` | 本地源映射改逐个包 ID，避免 `SqlSugarCore*` 被钉到本地源（`bb0e789`） |
+| 11 | `fix(ci)` | 补提交 `BaseCore.JobHost/Data/` 源码（`7caac06`） |
 
-验证：`dotnet build` 0 错误（1 个既有 CS8892 双入口警告，来自测试工程生成代码）、`dotnet test` 21/21、`SelfTest` 163/163；发布到 `Test/demo` 后 RS256 登录链路、JWKS、垃圾站、令牌、JobHost 均实测通过。
+验证：`dotnet build` 0 错误（1 个既有 CS8892 双入口警告，来自测试工程生成代码）、`dotnet test` 21/21、`SelfTest` 163/163；发布到 `Test/demo` 后 RS256 登录链路、JWKS、垃圾站、令牌、JobHost 均实测通过；GitHub Actions run #3（`7caac06`）全链路通过。
 
 ### P0 —— 锁住现有成果（已完成）
 
 **落地（2026-11-10）**：工作树 2412 项变更已按上述 8 个 commit 全部提交（`git status` 干净）；CI 采用「把 8 个 `.nupkg` 提交到仓库 `nuget-framework/`」方案（合计 2.3MB，比预估 10–20MB 小），`nuget.config` 用相对路径引用，CI 与本机同源；工作流除 build/SelfTest 外增加了契约测试步骤。
+
+**CI 转绿经过（3 次 run，2 个只有 Linux 冷环境才暴露的问题）**：
+
+| run | head | 结果 | 原因与修复 |
+| --- | --- | --- | --- |
+| #1 | `aa8e727` | 失败（还原） | `nuget.config` 的 `packageSourceMapping` 写了 `SqlSugar*` 通配，把 `SqlSugar` 的运行时依赖 `SqlSugarCore`/`SqlSugarCore.Dm`/`SqlSugarCore.Kdbndp`（来自 nuget.org）一并钉到本地源 → `NU1101`。本机因全局包缓存已有这些包而不报。修复：本地源只登记 8 个真正 vendored 的包 ID（`bb0e789`） |
+| #2 | `bb0e789` | 失败（编译） | `.gitignore` 的 `Data/` 规则把 `BaseCore.JobHost/Data/`（`JobStore`/`JobEntities` 等源码）当成运行时产物排除，提交里没有这 4 个文件 → Linux 上 `CS0234`/`CS0246`。Windows 本地因文件一直在磁盘上而不报。修复：加 `!BaseCore.JobHost/Data/` 例外并补提交（`7caac06`） |
+| #3 | `7caac06` | **成功**（2m23s） | 还原 → 编译 → 契约测试 21 项 → SelfTest 163 项 → 打包 → 上传 nupkg，全链路通过 |
+
+> 两个坑的共性：**本机全绿不等于 CI 全绿**——全局 NuGet 缓存与 Windows 大小写不敏感、忽略规则只在「干净检出」时才暴露。CI 接上之后的第一次运行就抓到了这两类问题，说明门禁值得保留。
 
 **为什么先做**：工作树里有 **2410 项未提交变更**，全部优化都只存在于本地。任何一次误操作/磁盘问题都会让这轮工作归零；同时 CI 门禁没接，回归全靠手动。
 
