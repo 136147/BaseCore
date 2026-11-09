@@ -95,7 +95,9 @@ nuget.config                 # 包源：nuget.org + 本地迁出分支源（Furi
 
 > **Furion / SqlSugar 源码已不在本仓库**（2026-11 迁出）。它们现在在独立项目
 > `F:\136147\Furion.SqlSugar`（GitHub `136147/Furion.SqlSugar`，私有），版本固定 **`10.1.1.1`**，
-> 包产物在其 `nupkgs/`，本仓库通过根目录 `nuget.config` 的本地源 `furion-sqlsugar-local` 引用。
+> 包产物在其 `nupkgs/`。本仓库把其中 **8 个 `.nupkg`（约 2.3MB）直接放在 `nuget-framework/`**，
+> 根目录 `nuget.config` 用**相对路径**引用它（`furion-sqlsugar-local`），所以本机与 CI 同源、不依赖 F: 绝对路径。
+> 升级框架版本时：新 nupkg 复制进 `nuget-framework/` → 改 `Directory.Packages.props` 版本号 → `dotnet restore`。
 > 详见下方「框架源码（Furion / SqlSugar）」章节。
 
 ### 模块分层约定
@@ -753,22 +755,24 @@ nuget.config                 # 包源：nuget.org + 本地迁出分支源（Furi
 
 ### 框架源码（Furion / SqlSugar）
 
-2026-11 起，Furion 与 SqlSugar 的源码**不再放在本仓库**，改为独立项目 + 本地 NuGet 包引用：
+2026-11 起，Furion 与 SqlSugar 的源码**不再放在本仓库**，改为独立项目 + 本地 NuGet 包引用；
+**包产物本身已 vendored 进本仓库**（`nuget-framework/`），本机与 CI 走同一个相对路径源：
 
-- 仓库位置：`F:\136147\Furion.SqlSugar`（GitHub `136147/Furion.SqlSugar`，私有），内含 `Furion/` 7 个项目
+- 源码仓库位置：`F:\136147\Furion.SqlSugar`（GitHub `136147/Furion.SqlSugar`，私有），内含 `Furion/` 7 个项目
   与 `SqlSugarCore/` 19 个项目；README 明确「迁出分支、本地改过、慎用」。
 - 版本：统一固定 **`10.1.1.1`**（`Directory.Build.props` / `Furion/Directory.Build.props` / `SqlSugarCore/SqlSugar/SqlSugar.csproj`），
   与上游 `5.0.0.2` / `5.1.4.211` 刻意区分；改源码后**递增最后一段**（`10.1.1.2` …）。
 - 包：`dotnet pack .\Furion.SqlSugar.slnx -c Release --no-build` → 迁出仓库 `nupkgs/` 下 8 个包
   （`Furion`、`Furion.Extras.Authentication.JwtBearer`、`.DatabaseAccessor.MongoDB`、`.DatabaseAccessor.SqlSugar`、
-  `.DependencyModel.CodeAnalysis`、`.ObjectMapper.Mapster`、`SqlSugar`）。
-- 本仓库引用：根目录 `nuget.config` 的本地源 `furion-sqlsugar-local = F:\136147\Furion.SqlSugar\nupkgs`；
-  `BaseCore.Dependencies.csproj` 用 `PackageReference`；`Directory.Packages.props` 版本 `10.1.1.1`；
+  `.DependencyModel.CodeAnalysis`、`.ObjectMapper.Mapster`、`SqlSugar`），每个约 0.3MB、合计约 2.3MB。
+- **本仓库自己的副本**：`nuget-framework/`（8 个 `.nupkg`，`*.nupkg` 被忽略但这里有 `!nuget-framework/*.nupkg` 例外，**要跟着改一起提交**）；
+  根目录 `nuget.config` 的本地源是**相对路径** `furion-sqlsugar-local = nuget-framework`，所以 CI（linux）也能还原，不依赖 F: 盘。
+- `BaseCore.Dependencies.csproj` 用 `PackageReference`；`Directory.Packages.props` 版本 `10.1.1.1`；
   `BaseCore.nuspec` 的 `<dependencies>` 同步为 `10.1.1.1`。
 - **本机全局 NuGet.Config 启用了 `packageSourceMapping`**：新增包源必须在 `nuget.config` 里同时登记映射
   （`Furion*` / `SqlSugar*` → 本地源），否则 restore 报 `NU1100: 无法解析 …`。
-- 升级流程：迁出仓库改源码 → 递增版本 → `dotnet pack` → 改本仓库 `Directory.Packages.props` →
-  清 `~/.nuget/packages/furion*`、`sqlsugar` 对应版本缓存 → `dotnet restore`。
+- 升级流程：迁出仓库改源码 → 递增版本 → `dotnet pack` → **把新 nupkg 复制进本仓库 `nuget-framework/`（删旧包）** →
+  改 `Directory.Packages.props` → 清 `~/.nuget/packages/furion*`、`sqlsugar` 对应版本缓存 → `dotnet restore`。
 
 ### 演示账号
 

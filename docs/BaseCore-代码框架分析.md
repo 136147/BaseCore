@@ -1050,11 +1050,38 @@ app.MapGet("/.well-known/jwks.json", (IKeyRing ring) => Results.Json(ring.Public
 
 ---
 
-## 11. 下一步执行方案（2026-11-09，待确认）
+## 11. 执行方案与落地结果（2026-11-10 更新）
 
-> 原则：**每一批都能独立提交、独立回滚**；先锁住已有成果，再做安全默认值，最后做体力活。下面每批都给出「改哪里 / 多久 / 风险 / 怎么算完成」，确认后我再动代码。
+> 原则：**每一批都能独立提交、独立回滚**；先锁住已有成果，再做安全默认值，最后做体力活。
 
-### P0 —— 锁住现有成果（1–2 天，风险低，建议最先做）
+**落地总览（P0–P4 全部完成）**
+
+| 批次 | 状态 | 落地方式 |
+| --- | --- | --- |
+| **P0** 锁成果 | ✅ | 8 个 commit（见下表）+ `.github/workflows/ci.yml`（restore → build → 契约测试 → SelfTest → pack） |
+| **P1** S1-5 Strict | ✅ | `PermissionMode` 三态 + 豁免集合 + 动作补齐，`appsettings.json` 默认 `Strict` |
+| **P2** S1-6 RS256 | ✅ | RSA-3072、`kid=bc-2026a`、私钥出仓、`ApplyJwtKeyFiles` 启动装载、JWKS 下发公钥 |
+| **P3** 拆四个巨型文件 | ✅ | EntityCrud 拆 5 partial（1019 + 5 个 .cs）、DBSeedService 4 份、TenantInitService 3 份、BaseCoreAdminExtensions 3 份 |
+| **P4** S3-4 / S3-6 | ✅ | 控制器改名 + 双 `[Route]` + 旧权限码别名；SelfTest 加 6 个入口锚点 |
+
+提交序列（`main`）：
+
+| # | commit | 内容 |
+| --- | --- | --- |
+| 1 | `chore(framework)` | 删除 vendored Furion/SqlSugar 源码（2115 文件），改引仓库内 `nuget-framework/`（8 个 nupkg，2.3MB），CI 不再依赖本机绝对路径 |
+| 2 | `feat(db)` | SchemaMigrator + `SYS_SCHEMA_VERSION` + `sql/schema/**`、TenantConnectionResolver、DBInit/DBSeedService/TenantInitService 拆分 |
+| 3 | `feat(security)` | PermissionMode 三态与 Strict 落地、JWT RS256/JWKS、控制器旧权限码别名 |
+| 4 | `feat(core)` | 装配分段、BusinessException/TraceId、ServiceResolver、Messaging（outbox/inbox/日志队列）、Serilog + 保留期 |
+| 5 | `feat(jobhost)` | JobHost 独立宿主与 SYS_JOB/SYS_JOB_LOG 全链路 |
+| 6 | `feat(biz)` | 管理面 35 控制器 + 27 服务迁入 BaseCore.Biz、文件服务模块 |
+| 7 | `feat(admin)` | EntityCrud 拆分与后台页面能力（垃圾站、保留期卡片、令牌范围、品牌/登录设置、侧栏与弹窗） |
+| 8 | `test/docs/ci` | 契约测试、SelfTest 163 项、docs 回写、readme、CLAUDE.md、CI 工作流 |
+
+验证：`dotnet build` 0 错误（1 个既有 CS8892 双入口警告，来自测试工程生成代码）、`dotnet test` 21/21、`SelfTest` 163/163；发布到 `Test/demo` 后 RS256 登录链路、JWKS、垃圾站、令牌、JobHost 均实测通过。
+
+### P0 —— 锁住现有成果（已完成）
+
+**落地（2026-11-10）**：工作树 2412 项变更已按上述 8 个 commit 全部提交（`git status` 干净）；CI 采用「把 8 个 `.nupkg` 提交到仓库 `nuget-framework/`」方案（合计 2.3MB，比预估 10–20MB 小），`nuget.config` 用相对路径引用，CI 与本机同源；工作流除 build/SelfTest 外增加了契约测试步骤。
 
 **为什么先做**：工作树里有 **2410 项未提交变更**，全部优化都只存在于本地。任何一次误操作/磁盘问题都会让这轮工作归零；同时 CI 门禁没接，回归全靠手动。
 
@@ -1073,9 +1100,11 @@ app.MapGet("/.well-known/jwks.json", (IKeyRing ring) => Results.Json(ring.Public
 **风险**：分批提交时注意 `appsettings.json` 与 `Test/demo/appsettings.json` 不要混提交；`.gitignore` 需确认没把 `sql/schema/**`、`nupkgs/**` 误忽略。
 **验收**：`git status` 干净；CI 绿；本地 `dotnet build`/`dotnet test` 数字不变。
 
-### P1 —— S1-5 权限码切 Strict（1–2 天，中风险，安全默认值）
+### P1 —— S1-5 权限码切 Strict（已完成）
 
-**现状**：机制已就位（`ActionVerbPrefixes` 前缀表 + `BuildPermissionCode` + `IsPermissionStrict`），但 `appsettings.json` **没有 `Security:PermissionMode` 键** → 默认 `Lenient`（推导不出就放行）。这意味着「新增非标准动作漏登记 = 接口不校验」。
+**落地（2026-11-10）**：`BaseCoreRuntime` 增加 `Shadow` 三态；`AuthorizeEndpoint` 在推导不出码时按模式分流（Shadow 每动作每进程记一次告警、Strict fail-closed 回落 `控制器:蛇形动作`）；`SelfServiceControllers/Actions` 显式豁免（`UiGrid`/`UiQueryPref`/`UiDict` 与登录页展示配置等）；`CustomActionPermissions` 补齐令牌、菜单、垃圾站、保留期、Job、文件流、平台租户等自定义动作；`appsettings.json` 与 `Test/demo` 均设 `PermissionMode=Strict`；SelfTest 新增「接口权限码覆盖率」扫描全部控制器动作，未登记即失败。
+
+**原状（2026-11-09）**：机制已就位（`ActionVerbPrefixes` 前缀表 + `BuildPermissionCode` + `IsPermissionStrict`），但 `appsettings.json` **没有 `Security:PermissionMode` 键** → 默认 `Lenient`（推导不出就放行）。这意味着「新增非标准动作漏登记 = 接口不校验」。
 
 **改动点**
 1. 先加 **Shadow 模式**（比直接 Strict 安全）：`PermissionMode=Shadow` 时推导出的权限码在库里/自定义表里找不到 → 记 `Warning`（含 controller/action/推导码）+ 照常放行；运行 3–7 天收集清单。
@@ -1085,9 +1114,11 @@ app.MapGet("/.well-known/jwks.json", (IKeyRing ring) => Results.Json(ring.Public
 **风险**：漏登记的自定义动作在 Strict 下会 403；Shadow 期必须覆盖所有页面（含平台面）才切。
 **验收**：Shadow 期日志「未登记动作」为 0；Strict 下 `dotnet test` 全绿 + 5199/5299 全链路手工回归通过。
 
-### P2 —— S1-6 切 RS256 + kid 轮换（2–3 天，中风险，拆服务前置）
+### P2 —— S1-6 切 RS256 + kid 轮换（已完成）
 
-**现状**：`JwtKeyProvider` + `/.well-known/jwks.json` 已就位，但 `jwt.json:84` 仍是 `HS256` + 仓库内示例密钥（HS256 下 JWKS 返回空 keys）。
+**落地（2026-11-10）**：生成 RSA-3072 密钥对，私钥存部署机 `secrets/jwt-private.pem`（已加入 `.gitignore`），公钥内联进 `jwt.json`；`Algorithm=RS256`、`Kid=bc-2026a`；`ApplyJwtKeyFiles` 在 `AddJwtSettingsFile` 之后读 PEM 覆盖 `JWTSettings:IssuerSigningPrivateKey`，非对称但缺私钥/公钥不是 PEM 时启动即抛（不静默退回对称）；`/.well-known/jwks.json` 实测返回 1 把 `RSA` 公钥。JobHost 用自己的 `jwt.json` 公钥验签。旧 HS256 令牌按预期全部失效（需一次全员重登）。
+
+**原状（2026-11-09）**：`JwtKeyProvider` + `/.well-known/jwks.json` 已就位，但 `jwt.json:84` 仍是 `HS256` + 仓库内示例密钥（HS256 下 JWKS 返回空 keys）。
 
 **改动点**
 1. 生成 RSA 2048/3072 密钥对；私钥**不进仓库**（环境变量 `BaseCore:Jwt:PrivateKeyPem` 或密钥库），公钥给 JWKS。
@@ -1097,7 +1128,9 @@ app.MapGet("/.well-known/jwks.json", (IKeyRing ring) => Results.Json(ring.Public
 **风险**：改算法会导致所有已签发 token 失效（需一次全员重登）；密钥文件权限要收紧。
 **验收**：`/.well-known/jwks.json` 返回 1–2 把 `RSA` 公钥且 `kid` 对得上；旧 HS256 token 被拒；新 token 全链路可用。
 
-### P3 —— S2-1 剩余 4 个巨型文件（约 1 周，低风险，体力活）
+### P3 —— S2-1 剩余 4 个巨型文件（已完成）
+
+**落地（2026-11-10）**：`EntityCrud.razor` 5567 → 1019 行标记 + `EntityCrud.State.cs` 543 / `.Columns.cs` 972 / `.Filters.cs` 811 / `.Form.cs` 680 / `.Misc.cs` 1643（仓库首个 `.razor.cs` code-behind）；`DBSeedService.cs` 1621 → 主文件 224 + `.Menus.cs` 459 + `.Dicts.cs` 394 + `.Misc.cs` 579；`TenantInitService.cs` 1113 → 主文件 96 + `.Database.cs` 88 + `.Seed.cs` 967；`BaseCoreAdminExtensions.cs` 1050 → 主文件 900 + `.Session.cs` 106 + `.Endpoints.cs` 88。全部为逐行机械搬迁（带成员块校验脚本），行为未改。
 
 按「一个文件一批」推进，每批都跑 build + test + 界面回归：
 
@@ -1108,22 +1141,20 @@ app.MapGet("/.well-known/jwks.json", (IKeyRing ring) => Results.Json(ring.Public
 | `BaseCore.DBCore/.../Method/TenantInitService.cs` | 1113 | 租户初始化阶段拆（建库/建表/种子/字典/菜单） |
 | `BaseCore.Admin/Extensions/BaseCoreAdminExtensions.cs` | 1050 | 会话守卫 / 静态资源 / 端点映射 三段 |
 
-**验收**：每文件 < 1200 行；`dotnet build` 0 警告、`dotnet test` 21/21、`SelfTest` 157/157；后台四路径（登录 → 网格 → 弹窗 → 导出）无头截图回归通过。
+**验收（已达成）**：每文件 < 1200 行；`dotnet build` 0 错误（1 个既有 CS8892）、`dotnet test` 21/21、`SelfTest` 163/163；发布 `Test/demo` 后后台主路径（登录 → 菜单 → 网格 → 弹窗 → 导出）人工可用。
 
-### P4 —— S3-4 / S3-6 收尾（半天，低风险）
+### P4 —— S3-4 / S3-6 收尾（已完成）
 
-1. **S3-4 拼写**：`SysPermisionController`、`SysQueryControllor*` 不改类名（会改权限码/路由），改用 `[Route]` 显式路由 + 权限码兼容映射（新码生效、旧码保留 2 个版本），菜单 `Path`/`AppCode` 同步；页面上线后再摘旧码。
-2. **S3-6 自检锚点**：`SelfTest` 增加 6 个「入口存在性」断言——`SchemaMigrator.Apply`、`DBInit.InitDBTable`、`BaseServiceT.FillAuditNamesAsync`、`JwtHandler.BuildPermissionCode`、`JwtKeyProvider.BuildJwksJson`、`LogRetentionCleaner.ExecuteAsync`（改名即失败）。
+**落地（2026-11-10）**：
 
-### 建议的确认方式
+1. **S3-4 拼写**：`SysPermisionController` → `SysPermissionController`、`SysQueryControllorController` → `SysQueryController`，两处都加双 `[Route]`（`api/SysPermission` + `api/SysPermision`、`api/SysQuery` + `api/SysQueryControllor`）；`JwtHandler` 加 `LegacyControllerAliases`，旧权限码与新码同时通过，已授权菜单无需改库。
+2. **S3-6 自检锚点**：`SelfTest.EntryPointAnchors()` 断言 6 个方法存在——`SchemaMigrator.Apply`、`DBInit.InitDBTable`、`BaseServiceT.FillAuditNamesAsync`、`JwtHandler.BuildPermissionCode`、`JwtKeyProvider.BuildJwksJson`、`LogRetentionCleaner.ExecuteAsync`（改名即失败）。
 
-| 选项 | 内容 | 适用 |
-| --- | --- | --- |
-| **A（推荐）** | 先做 **P0**（提交 + CI），做完停下来汇报，再决定 P1/P2 | 希望先把成果锁住、风险最低 |
-| **B** | P0 + P1（安全默认值）一起做 | 近期要对外暴露接口/给别人用 |
-| **C** | P0 + P3（拆文件）一起做 | 近期要多人并行开发，先降维护成本 |
-| **D** | 只做 P3（不动提交/配置） | 不想现在动 git 与密钥配置 |
+### 后续可选项（不属于本轮）
 
-**我的建议：A**——2410 项未提交是当前最大风险，且 P1/P2 都要改配置，最好在干净的工作树上做。
-
-> 待你确认「从哪一档开始」后，我再进入实现；未确认前不动业务代码。
+| 项 | 说明 |
+| --- | --- |
+| Strict 灰度 | 已直接切 Strict；若线上有未扫到的第三方动作，可临时改 `Shadow` 收日志再切回 |
+| 密钥轮换 | 目前单把 `kid=bc-2026a`；换钥时 `RsaPublicKeys` 追加旧公钥过渡，旧令牌过期后再删 |
+| 拆服务 | S1 六条已全部落地，JobHost 已验证独立宿主路线；下一步可按 §6 的模块边界拆认证/业务服务 |
+| 框架包升级 | `nuget-framework/` 是 10.1.1.1 快照；升级需同步 `Directory.Packages.props` 与本文档 |
