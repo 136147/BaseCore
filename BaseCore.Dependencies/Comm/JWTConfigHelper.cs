@@ -17,7 +17,7 @@ namespace BaseCore
         {
             get
             {
-                var value = App.GetConfig<int?>("JWTSettings:ExpiredTime");
+                var value = ConfigAccessor.Get<int?>("JWTSettings:ExpiredTime");
                 return value is > 0 ? value.Value : 20;
             }
         }
@@ -29,7 +29,7 @@ namespace BaseCore
         {
             get
             {
-                var value = App.GetConfig<int?>("JWTSettings:RfExpiredDay");
+                var value = ConfigAccessor.Get<int?>("JWTSettings:RfExpiredDay");
                 return value is > 0 ? value.Value : 7;
             }
         }

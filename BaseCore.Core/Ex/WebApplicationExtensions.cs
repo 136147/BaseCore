@@ -1,16 +1,12 @@
 using AspNetCoreRateLimit;
-using BaseCore.Core.Middle;
-using BaseCore.DBCore.Method;
-
+using BaseCore.Core.Security;
 using Furion;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.OpenApi;
-using StackExchange.Redis;
-using System;
-using System.Collections.Generic;
-using System.Security.Claims;
-using System.Text;
+using BaseCore.DBCore.Method;
 
 namespace BaseCore.Core.Ex
 {
@@ -19,15 +15,42 @@ namespace BaseCore.Core.Ex
     /// </summary>
     public static class WebApplicationExtensions
     {
+        /// <summary>
+        /// 自定义初始化（历史入口，等价于 <see cref="UseBaseCore"/>）
+        /// </summary>
+        public static WebApplication AddCustomInit(this WebApplication app)
+            => app.UseBaseCore();
 
         /// <summary>
-        /// 自定义初始化
+        /// BaseCore 请求管道：转发头 → CORS → 路由 → 认证/授权 → 限流 → 建表 → 控制器
         /// </summary>
-        /// <param name="builder"></param>
-        /// <returns></returns>
-        public static WebApplication AddCustomInit(this WebApplication app)
+        /// <param name="app"></param>
+        /// <param name="configure">代码级定制开关（不传则复用 <c>AddBaseCore</c> 注册的那份，再回退到配置）</param>
+        /// <remarks>
+        /// 每一段都用 <see cref="BaseCoreOptions"/> 的开关控制，消费方可只取需要的中间件：
+        /// 只要 JWT（不建表）时把 <c>BaseCore:Schema:Mode</c> 设 None，或代码里 <c>o.EnableSchema = false</c>。
+        /// </remarks>
+        public static WebApplication UseBaseCore(this WebApplication app, Action<BaseCoreOptions>? configure = null)
         {
+            var options = app.Services.GetService<BaseCoreOptions>() ?? BaseCoreOptions.FromConfiguration(app.Configuration);
+            configure?.Invoke(options);
+
+            // S2-6：把 LogSaveHelper 接到结构化日志上（幂等）。
+            // 在这里而不是 AddBaseCoreLogging 里接，是因为要等容器构建完才能拿到 ILoggerFactory；
+            // 放在管道最前面，后面 DBInit 建表/补种子的日志也都走结构化通道。
+            if (options.EnableLogging)
+            {
+                Logging.BaseCoreLoggingExtensions.BindLogSink(app.Services);
+            }
+
             // app.UseMiddleware<ExceptionHandlingMiddleware>(); // 必须在 app.UseRouting() 之前
+
+            // 错误响应模型：选 ProblemDetails 时用标准异常管线（RFC 7807），否则仍由统一结果提供器接管。
+            // 必须放在最前面，才能包住后续所有中间件里抛出的异常。
+            if (BaseCoreRuntime.IsProblemDetails)
+            {
+                app.UseExceptionHandler();
+            }
 
             // 重要：这个中间件必须在 UseAuthentication 或其他需要真实 IP 的中间件之前调用
             app.UseForwardedHeaders();
@@ -39,20 +62,41 @@ namespace BaseCore.Core.Ex
 
             SnowflakeIdConfigurator.Init();
 
-            app.UseAuthentication();
-            app.UseAuthorization();
+            if (options.EnableJwt)
+            {
+                app.UseAuthentication();
+                app.UseAuthorization();
+            }
 
             app.UseInject();
 
-            app.AddIpRateLimit();
+            if (options.EnableRateLimit)
+            {
+                app.AddIpRateLimit();
+            }
 
-            DBInit.InitDBTable();
+            // 不碰库的形态（消费方自己管表结构）把 Schema:Mode 设 None 或这里关掉，等价于旧版禁 DBInit
+            if (options.EnableSchema)
+            {
+                DBInit.InitDBTable();
+            }
 
             app.MapControllers();
 
+            // S1-6：对外发布公钥（匿名），下游服务自行校验令牌，不必再分发对称密钥。
+            // HS256 形态下返回 {"keys":[]}（对称密钥不能发布）。
+            if (options.EnableJwt)
+            {
+                app.MapGet(JwtKeyProvider.JwksPath, (HttpContext context) =>
+                {
+                    var configuration = context.RequestServices.GetRequiredService<IConfiguration>();
+                    context.Response.Headers.CacheControl = "public, max-age=300";
+                    return Results.Text(JwtKeyProvider.BuildJwksJson(configuration), "application/json");
+                }).AllowAnonymous();
+            }
+
             return app;
         }
-
 
         /// <summary>
         ///  启用限流

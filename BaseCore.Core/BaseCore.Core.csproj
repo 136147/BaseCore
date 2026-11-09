@@ -1,10 +1,10 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <GeneratePackageOnBuild>True</GeneratePackageOnBuild>
+    <IsPackable>false</IsPackable>
     <PackageReadmeFile>readme.md</PackageReadmeFile>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
     <!--<GenerateDocumentationFile>True</GenerateDocumentationFile>-->
@@ -23,6 +23,7 @@
   <ItemGroup>
     <PackageReference Include="AspNetCoreRateLimit" />
     <PackageReference Include="AspNetCoreRateLimit.Redis" />
+    <PackageReference Include="Serilog.AspNetCore" />
   </ItemGroup>
 
   <ItemGroup>
@@ -31,6 +32,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\BaseCore.DBCore\BaseCore.DBCore.Domain\BaseCore.DBCore.Domain.csproj" />
+    <ProjectReference Include="..\BaseCore.Biz\BaseCore.Biz.Domain\BaseCore.Biz.Domain.csproj" />
   </ItemGroup>
 
   <ItemGroup>

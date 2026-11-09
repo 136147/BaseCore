@@ -1,7 +1,6 @@
-﻿using Furion;
+using Furion;
 using Furion.DependencyInjection;
 using Furion.JsonSerialization;
-using Microsoft.EntityFrameworkCore.Metadata.Internal;
 using StackExchange.Redis;
 using System;
 using System.Collections.Generic;

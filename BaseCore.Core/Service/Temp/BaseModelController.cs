@@ -34,23 +34,23 @@ namespace BaseCore.Core.Service.Temp
         /// <summary>
         /// 删除批量
         /// </summary>
-        /// <param name="ids"></param>
+        /// <param name="request">request body</param>
         /// <returns></returns>
         [HttpPost]
-        public async Task<bool> Dels(List<decimal> ids)
+        public async Task<bool> Dels(IdsRequest request)
         {
-            return await BaseModelService.DelByIdsAsync(ids);
+            return await BaseModelService.DelByIdsAsync(request.Ids);
         }
 
         /// <summary>
         /// 获取单个
         /// </summary>
-        /// <param name="id"></param>
+        /// <param name="request">request body</param>
         /// <returns></returns>
-        [HttpGet]
-        public async Task<BaseModelOutDto> Get(decimal id)
+        [HttpPost]
+        public async Task<BaseModelOutDto> Get(IdRequest request)
         {
-            return await BaseModelService.GetByIdAsync(id);
+            return await BaseModelService.GetByIdAsync(request.Id);
         }
 
         /// <summary>
@@ -81,9 +81,9 @@ namespace BaseCore.Core.Service.Temp
         /// <param name="data"></param>
         /// <returns></returns>
         [HttpPost]
-        public async Task<bool> Upds(List<BaseModelSaveDto> data)
+        public async Task<bool> Upds(UpdsRequest<BaseModelSaveDto> data)
         {
-            return await BaseModelService.UpdsAsync(data);
+            return await BaseModelService.UpdsAsync(data.Datas);
         }
     }
 }

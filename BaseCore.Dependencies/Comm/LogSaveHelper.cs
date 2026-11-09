@@ -1,6 +1,5 @@
-﻿using System;
+using System;
 using System.Collections.Concurrent;
-using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
@@ -11,11 +10,23 @@ using System.Threading.Tasks;
 namespace LogHelper
 {
     /// <summary>
-    /// 日志帮助
+    /// 日志帮助（文件队列 = 兜底落点）
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// 只在<b>没有</b>接入结构化日志时才会真正写文件。宿主调了
+    /// <c>AddBaseCoreLogging()</c>（Serilog）之后，<see cref="LogSink.Handler"/> 有值，
+    /// 所有 <c>LogSave*</c> 调用都会转成一个带级别、带异常、带分类的结构化事件，
+    /// 不再产生 <c>Data/**/*.txt</c>。
+    /// </para>
+    /// <para>
+    /// 保留文件队列的理由：只引用 <c>BaseCore.Dependencies</c> 的控制台工具、自检程序、
+    /// 或没装 Serilog 的消费方仍然要能落日志；另外结构化日志自身写失败时（<see cref="LogSink.TryWrite"/>
+    /// 返回 <c>false</c>）这里仍是最后一道兜底。两类日志的内容模板一致，老日志文件可以照着读。
+    /// </para>
+    /// </remarks>
     public abstract class LogSaveHelper
     {
-
         private static bool isStart = false;
 
         #region 方法
@@ -27,12 +38,7 @@ namespace LogHelper
         /// <param name="times"></param>
         public static async Task LogSaveRecordPerformanceAsync(string mathodName, long times)
         {
-            Logs logs = new Logs();
-            logs.FileName = GetFileName(LogType.RecordPerformance);
-            var template = GetTxtTemplate(LogType.RecordPerformance);
-            var txt = string.Format(template, mathodName, times + "毫秒");
-            logs.Msg = txt;
-            LogSave(logs);
+            Write(LogType.RecordPerformance, mathodName, times + "毫秒");
             await Task.Delay(1);
         }
 
@@ -42,14 +48,7 @@ namespace LogHelper
         /// <param name="mathodName"></param>
         /// <param name="times"></param>
         public static void LogSaveRecordPerformance(string mathodName, long times)
-        {
-            Logs logs = new Logs();
-            logs.FileName = GetFileName(LogType.RecordPerformance);
-            var template = GetTxtTemplate(LogType.RecordPerformance);
-            var txt = string.Format(template, mathodName, times + "毫秒");
-            logs.Msg = txt;
-            LogSave(logs);
-        }
+            => Write(LogType.RecordPerformance, mathodName, times + "毫秒");
 
         /// <summary>
         /// DEBUG记录
@@ -58,12 +57,7 @@ namespace LogHelper
         /// <param name="msg"></param>
         public static async Task LogSaveDebugAsync(string debugMathod, string msg = "")
         {
-            Logs logs = new Logs();
-            logs.FileName = GetFileName(LogType.DEBUGLog);
-            var template = GetTxtTemplate(LogType.DEBUGLog);
-            var txt = string.Format(template, debugMathod, msg);
-            logs.Msg = txt;
-            LogSave(logs);
+            Write(LogType.DEBUGLog, debugMathod, msg);
             await Task.Delay(1);
         }
 
@@ -73,45 +67,26 @@ namespace LogHelper
         /// <param name="debugMathod"></param>
         /// <param name="msg"></param>
         public static void LogSaveDebug(string debugMathod, string msg = "")
-        {
-            Logs logs = new Logs();
-            logs.FileName = GetFileName(LogType.DEBUGLog);
-            var template = GetTxtTemplate(LogType.DEBUGLog);
-            var txt = string.Format(template, debugMathod, msg);
-            logs.Msg = txt;
-            LogSave(logs);
-        }
+            => Write(LogType.DEBUGLog, debugMathod, msg);
 
         /// <summary>
-        /// DEBUG记录
+        /// JS记录
         /// </summary>
         /// <param name="debugMathod"></param>
         /// <param name="msg"></param>
         public static async Task LogSaveJSLogAsync(string debugMathod, string msg = "")
         {
-            Logs logs = new Logs();
-            logs.FileName = GetFileName(LogType.JSLog);
-            var template = GetTxtTemplate(LogType.JSLog);
-            var txt = string.Format(template, debugMathod, msg);
-            logs.Msg = txt;
-            LogSave(logs);
+            Write(LogType.JSLog, debugMathod, msg);
             await Task.Delay(1);
         }
 
         /// <summary>
-        /// DEBUG记录
+        /// JS记录
         /// </summary>
         /// <param name="debugMathod"></param>
         /// <param name="msg"></param>
         public static void LogSaveJSLog(string debugMathod, string msg = "")
-        {
-            Logs logs = new Logs();
-            logs.FileName = GetFileName(LogType.JSLog);
-            var template = GetTxtTemplate(LogType.JSLog);
-            var txt = string.Format(template, debugMathod, msg);
-            logs.Msg = txt;
-            LogSave(logs);
-        }
+            => Write(LogType.JSLog, debugMathod, msg);
 
         /// <summary>
         /// 错误记录
@@ -120,12 +95,7 @@ namespace LogHelper
         /// <param name="msg2"></param>
         public static async Task LogSaveErrorAsync(Exception ex, string msg2 = "")
         {
-            Logs logs = new Logs();
-            logs.FileName = GetFileName(LogType.ErrorLog);
-            var template = GetTxtTemplate(LogType.ErrorLog);
-            var txt = string.Format(template, ex.Message + msg2, ex.ToString());
-            logs.Msg = txt;
-            LogSave(logs);
+            Write(LogType.ErrorLog, ex.Message + msg2, ex.ToString(), ex);
             await Task.Delay(1);
         }
 
@@ -135,14 +105,7 @@ namespace LogHelper
         /// <param name="ex"></param>
         /// <param name="msg2"></param>
         public static void LogSaveError(Exception ex, string msg2 = "")
-        {
-            Logs logs = new Logs();
-            logs.FileName = GetFileName(LogType.ErrorLog);
-            var template = GetTxtTemplate(LogType.ErrorLog);
-            var txt = string.Format(template, ex.Message + msg2, ex.ToString());
-            logs.Msg = txt;
-            LogSave(logs);
-        }
+            => Write(LogType.ErrorLog, ex.Message + msg2, ex.ToString(), ex);
 
         /// <summary>
         /// 错误记录
@@ -152,12 +115,7 @@ namespace LogHelper
         /// <returns></returns>
         public static async Task LogSaveErrorAsync(string msg1, string msg2 = "")
         {
-            Logs logs = new Logs();
-            logs.FileName = GetFileName(LogType.ErrorLog);
-            var template = GetTxtTemplate(LogType.ErrorLog);
-            var txt = string.Format(template, msg1, msg2);
-            logs.Msg = txt;
-            LogSave(logs);
+            Write(LogType.ErrorLog, msg1, msg2);
             await Task.Delay(1);
         }
 
@@ -167,29 +125,16 @@ namespace LogHelper
         /// <param name="msg1"></param>
         /// <param name="msg2"></param>
         public static void LogSaveError(string msg1, string msg2 = "")
-        {
-            Logs logs = new Logs();
-            logs.FileName = GetFileName(LogType.ErrorLog);
-            var template = GetTxtTemplate(LogType.ErrorLog);
-            var txt = string.Format(template, msg1, msg2);
-            logs.Msg = txt;
-            LogSave(logs);
-        }
+            => Write(LogType.ErrorLog, msg1, msg2);
 
         /// <summary>
         /// 超时记录
         /// </summary>
         /// <param name="msg1"></param>
         /// <param name="msg2"></param>
-        /// <returns></returns>
         public static async Task LogSaveTimeOutAsync(string msg1, string msg2 = "")
         {
-            Logs logs = new Logs();
-            logs.FileName = GetFileName(LogType.TimeOutLog);
-            var template = GetTxtTemplate(LogType.TimeOutLog);
-            var txt = string.Format(template, msg1, msg2);
-            logs.Msg = txt;
-            LogSave(logs);
+            Write(LogType.TimeOutLog, msg1, msg2);
             await Task.Delay(1);
         }
 
@@ -199,14 +144,7 @@ namespace LogHelper
         /// <param name="msg1"></param>
         /// <param name="msg2"></param>
         public static void LogSaveTimeOut(string msg1, string msg2 = "")
-        {
-            Logs logs = new Logs();
-            logs.FileName = GetFileName(LogType.TimeOutLog);
-            var template = GetTxtTemplate(LogType.TimeOutLog);
-            var txt = string.Format(template, msg1, msg2);
-            logs.Msg = txt;
-            LogSave(logs);
-        }
+            => Write(LogType.TimeOutLog, msg1, msg2);
 
         /// <summary>
         /// 数据记录
@@ -215,12 +153,7 @@ namespace LogHelper
         /// <param name="value"></param>
         public static async Task LogSysDataAsync(string fiedName, string value)
         {
-            Logs logs = new Logs();
-            logs.FileName = GetFileName(LogType.SysData);
-            var template = GetTxtTemplate(LogType.SysData);
-            var txt = string.Format(template, fiedName, value);
-            logs.Msg = txt;
-            LogSave(logs);
+            Write(LogType.SysData, fiedName, value);
             await Task.Delay(1);
         }
 
@@ -230,14 +163,7 @@ namespace LogHelper
         /// <param name="fiedName"></param>
         /// <param name="value"></param>
         public static void LogSysData(string fiedName, string value)
-        {
-            Logs logs = new Logs();
-            logs.FileName = GetFileName(LogType.SysData);
-            var template = GetTxtTemplate(LogType.SysData);
-            var txt = string.Format(template, fiedName, value);
-            logs.Msg = txt;
-            LogSave(logs);
-        }
+            => Write(LogType.SysData, fiedName, value);
 
         /// <summary>
         /// 定时检测记录
@@ -246,12 +172,7 @@ namespace LogHelper
         /// <param name="msg"></param>
         public static async Task LogSaveTestNetAsync(string debugMathod, string msg = "")
         {
-            Logs logs = new Logs();
-            logs.FileName = GetFileName(LogType.TestNetLog);
-            var template = GetTxtTemplate(LogType.TestNetLog);
-            var txt = string.Format(template, debugMathod, msg);
-            logs.Msg = txt;
-            LogSave(logs);
+            Write(LogType.TestNetLog, debugMathod, msg);
             await Task.Delay(1);
         }
 
@@ -261,29 +182,16 @@ namespace LogHelper
         /// <param name="debugMathod"></param>
         /// <param name="msg"></param>
         public static void LogSaveTestNet(string debugMathod, string msg = "")
-        {
-            Logs logs = new Logs();
-            logs.FileName = GetFileName(LogType.TestNetLog);
-            var template = GetTxtTemplate(LogType.TestNetLog);
-            var txt = string.Format(template, debugMathod, msg);
-            logs.Msg = txt;
-            LogSave(logs);
-        }
+            => Write(LogType.TestNetLog, debugMathod, msg);
 
         /// <summary>
         /// 离线日志保存不删除的
         /// </summary>
         /// <param name="msg1"></param>
         /// <param name="msg2"></param>
-        /// <returns></returns>
         public static async Task LogSaveOfflineDataAsync(string msg1, string msg2 = "")
         {
-            Logs logs = new Logs();
-            logs.FileName = GetFileName(LogType.OfflineLog);
-            var template = GetTxtTemplate(LogType.OfflineLog);
-            var txt = string.Format(template, msg1, msg2);
-            logs.Msg = txt;
-            LogSave(logs);
+            Write(LogType.OfflineLog, msg1, msg2);
             await Task.Delay(1);
         }
 
@@ -293,17 +201,34 @@ namespace LogHelper
         /// <param name="msg1"></param>
         /// <param name="msg2"></param>
         public static void LogSaveOfflineData(string msg1, string msg2 = "")
+            => Write(LogType.OfflineLog, msg1, msg2);
+
+        /// <summary>
+        /// 统一落点：先交结构化日志，没接管才进文件队列
+        /// </summary>
+        private static void Write(LogType type, string arg0, string arg1, Exception? exception = null)
         {
-            Logs logs = new Logs();
-            logs.FileName = GetFileName(LogType.OfflineLog);
-            var template = GetTxtTemplate(LogType.OfflineLog);
-            var txt = string.Format(template, msg1, msg2);
-            logs.Msg = txt;
+            var logs = new Logs
+            {
+                FileName = GetFileName(type),
+                Msg = string.Format(GetTxtTemplate(type), arg0, arg1),
+                Category = GetCategory(type),
+                Level = GetLevel(type),
+                Exception = exception
+            };
+
             LogSave(logs);
         }
 
         private static void LogSave(Logs logs)
         {
+            // 1) 接了结构化日志（AddBaseCoreLogging）→ 只下发，不写文件
+            if (LogSink.TryWrite(logs.Category, logs.Level, logs.Msg, logs.Exception))
+            {
+                return;
+            }
+
+            // 2) 兜底：原来的文件队列
             InsertQueueLog(logs);
 
             if (!isStart)
@@ -311,6 +236,28 @@ namespace LogHelper
                 StartWriteLog();
             }
         }
+
+        private static string GetCategory(LogType logType) => logType switch
+        {
+            LogType.RecordPerformance => "性能",
+            LogType.ErrorLog => "错误",
+            LogType.DEBUGLog => "调试",
+            LogType.SysData => "系统数据",
+            LogType.TimeOutLog => "超时",
+            LogType.JSLog => "JS",
+            LogType.TestNetLog => "网络检测",
+            LogType.OfflineLog => "离线",
+            _ => "默认"
+        };
+
+        private static LogSinkLevel GetLevel(LogType logType) => logType switch
+        {
+            LogType.ErrorLog => LogSinkLevel.Error,
+            LogType.TimeOutLog => LogSinkLevel.Warning,
+            LogType.DEBUGLog => LogSinkLevel.Debug,
+            LogType.RecordPerformance => LogSinkLevel.Information,
+            _ => LogSinkLevel.Information
+        };
 
         private static string GetFileName(LogType logType)
         {
@@ -483,7 +430,7 @@ namespace LogHelper
                 catch (Exception)
                 {
                 }
-             
+
             }, _cancellationTokenSource.Token);
         }
 
@@ -542,6 +489,14 @@ namespace LogHelper
 
             public string FileName { get; set; } = string.Empty;
 
+            /// <summary>结构化日志的分类（中文，同时作为文件目录名语义）</summary>
+            public string Category { get; set; } = string.Empty;
+
+            /// <summary>结构化日志的级别</summary>
+            public LogSinkLevel Level { get; set; } = LogSinkLevel.Information;
+
+            /// <summary>原始异常（错误日志才有，交给结构化日志保留堆栈）</summary>
+            public Exception? Exception { get; set; }
         }
 
         private enum LogType

@@ -1,14 +1,10 @@
-﻿using Furion;
 using Furion.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using StackExchange.Redis;
 using System;
-using System;
-using System.Collections.Generic;
 using System.Collections.Generic;
 using System.Linq;
-using System.Text;
-using System.Text.Json;
 using System.Threading.Tasks;
 
 namespace BaseCore.Redis
@@ -17,7 +13,16 @@ namespace BaseCore.Redis
     /// Redis缓存服务，提供常用的Redis操作方法
     /// </summary>
     /// <remarks>
-    /// 使用示例：
+    /// 本类是调用方唯一入口（<see cref="IScoped"/> / <see cref="IRedisService"/>），
+    /// 负责连接会话（库号、<see cref="RedisDb"/>、<see cref="Server"/>）的获取，
+    /// 并把具体实现按职责委托给专注的子服务：
+    /// <see cref="RedisStringService"/>、<see cref="RedisKeyService"/>、<see cref="RedisBatchService"/>、
+    /// <see cref="RedisHashService"/>、<see cref="RedisListService"/>、<see cref="RedisSetService"/>、
+    /// <see cref="RedisSortedSetService"/>、<see cref="RedisLockService"/>、<see cref="RedisPubSubService"/>、
+    /// <see cref="RedisServerService"/>。
+    /// 所有子服务都复用同一个 <see cref="IDatabase"/>（和 <see cref="IConnectionMultiplexer"/>），
+    /// 因此库号、序列化方式、异常处理、TTL 语义与拆分前完全一致。
+    /// <para>使用示例：</para>
     /// <code>
     /// public class UserService
     /// {
@@ -30,16 +35,11 @@ namespace BaseCore.Redis
     /// }
     /// </code>
     /// </remarks>
-    public class RedisService : IScoped
+    public abstract class RedisService : IScoped, IRedisService
     {
         private readonly ILogger<RedisService> _logger;
         private readonly IConnectionMultiplexer _connectionMultiplexer;
         private readonly int _dbIndex;
-
-        private static readonly JsonSerializerOptions _jsonOptions = new()
-        {
-            PropertyNameCaseInsensitive = true
-        };
 
         /// <summary>
         /// 获取Redis数据库操作实例，用于执行原生Redis命令
@@ -55,19 +55,84 @@ namespace BaseCore.Redis
         public IServer Server { get; private set; }
 
         /// <summary>
+        /// 字符串 / 对象序列化操作服务
+        /// </summary>
+        public RedisStringService Strings { get; }
+
+        /// <summary>
+        /// 键管理（存在性、删除、过期、扫描、重命名）与计数器操作服务
+        /// </summary>
+        public RedisKeyService Keys { get; }
+
+        /// <summary>
+        /// 批量操作（批量 set/get/delete）与管道、事务服务
+        /// </summary>
+        public RedisBatchService Batches { get; }
+
+        /// <summary>
+        /// Hash（哈希）操作服务
+        /// </summary>
+        public RedisHashService Hashes { get; }
+
+        /// <summary>
+        /// List（列表）操作服务
+        /// </summary>
+        public RedisListService Lists { get; }
+
+        /// <summary>
+        /// Set（无序集合）操作服务
+        /// </summary>
+        public RedisSetService Sets { get; }
+
+        /// <summary>
+        /// SortedSet（有序集合）操作服务
+        /// </summary>
+        public RedisSortedSetService SortedSets { get; }
+
+        /// <summary>
+        /// 分布式锁操作服务
+        /// </summary>
+        public RedisLockService Locks { get; }
+
+        /// <summary>
+        /// 发布/订阅操作服务
+        /// </summary>
+        public RedisPubSubService PubSub { get; }
+
+        /// <summary>
+        /// 服务器级操作服务（清空数据库、统计键数量等）
+        /// </summary>
+        public RedisServerService ServerOps { get; }
+
+        /// <summary>
         /// 初始化Redis服务实例
         /// </summary>
         /// <param name="dbIndex">数据库索引，默认使用0号数据库，传入-1或null时使用默认值0</param>
+        /// <param name="connectionMultiplexer">Redis 连接；为空时从容器定位（<see cref="ServiceResolver"/>）</param>
+        /// <param name="logger">日志；为空时从容器定位</param>
         /// <exception cref="InvalidOperationException">当Redis连接未注册时抛出</exception>
-        public RedisService(int dbIndex = -1)
+        public RedisService(int dbIndex = -1, IConnectionMultiplexer? connectionMultiplexer = null, ILogger<RedisService>? logger = null)
         {
-            _connectionMultiplexer = App.GetService<IConnectionMultiplexer>()
+            _connectionMultiplexer = connectionMultiplexer
+                ?? ServiceResolver.Get<IConnectionMultiplexer>()
                 ?? throw new InvalidOperationException("Redis连接未注册，请在Startup中注册Redis服务");
 
             _dbIndex = dbIndex >= 0 ? dbIndex : 0;
             RedisDb = _connectionMultiplexer.GetDatabase(_dbIndex);
             Server = _connectionMultiplexer.GetServer(_connectionMultiplexer.GetEndPoints().First());
-            _logger = App.GetService<ILogger<RedisService>>();
+            _logger = logger ?? ServiceResolver.Get<ILogger<RedisService>>() ?? NullLogger<RedisService>.Instance;
+
+            // 所有子服务复用同一个数据库实例与连接，库号语义保持一致
+            Strings = new RedisStringService(RedisDb, _logger);
+            Keys = new RedisKeyService(RedisDb, _connectionMultiplexer, _logger);
+            Batches = new RedisBatchService(RedisDb, _logger);
+            Hashes = new RedisHashService(RedisDb, _logger);
+            Lists = new RedisListService(RedisDb, _logger);
+            Sets = new RedisSetService(RedisDb, _logger);
+            SortedSets = new RedisSortedSetService(RedisDb, _logger);
+            Locks = new RedisLockService(RedisDb, _logger);
+            PubSub = new RedisPubSubService(RedisDb, _connectionMultiplexer, _logger);
+            ServerOps = new RedisServerService(Server, _dbIndex, _logger);
         }
 
         #region 基础键值对操作 (String类型)
@@ -77,19 +142,7 @@ namespace BaseCore.Redis
         /// </summary>
         /// <param name="key">要获取的键名</param>
         /// <returns>返回键对应的字符串值，如果键不存在则返回null</returns>
-        public async Task<string?> GetStringAsync(string key)
-        {
-            try
-            {
-                var redisValue = await RedisDb.StringGetAsync(key);
-                return redisValue.IsNull ? null : redisValue.ToString();
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis GET操作失败，Key: {Key}", key);
-                return null;
-            }
-        }
+        public async Task<string?> GetStringAsync(string key) => await Strings.GetStringAsync(key);
 
         /// <summary>
         /// 设置键值对（永不过期）
@@ -97,18 +150,7 @@ namespace BaseCore.Redis
         /// <param name="key">要设置的键名</param>
         /// <param name="value">要设置的字符串值</param>
         /// <returns>如果设置成功返回true，否则返回false</returns>
-        public async Task<bool> SetStringAsync(string key, string value)
-        {
-            try
-            {
-                return await RedisDb.StringSetAsync(key, value);
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis SET操作失败，Key: {Key}", key);
-                return false;
-            }
-        }
+        public async Task<bool> SetStringAsync(string key, string value) => await Strings.SetStringAsync(key, value);
 
         /// <summary>
         /// 设置键值对并指定过期时间
@@ -118,21 +160,7 @@ namespace BaseCore.Redis
         /// <param name="expirySeconds">过期时间（秒），必须大于0</param>
         /// <returns>如果设置成功返回true，否则返回false</returns>
         /// <exception cref="ArgumentException">当expirySeconds小于等于0时抛出</exception>
-        public bool SetTTL(string key, string value, int expirySeconds, bool keepTtl = true)
-        {
-            if (expirySeconds <= 0)
-                throw new ArgumentException("过期时间必须大于0", nameof(expirySeconds));
-
-            try
-            {
-                return RedisDb.StringSet(key, value, TimeSpan.FromSeconds(expirySeconds));
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis SETEX操作失败，Key: {Key}, Expiry: {Expiry}", key, expirySeconds);
-                return false;
-            }
-        }
+        public bool SetTTL(string key, string value, int expirySeconds, bool keepTtl = true) => Strings.SetTTL(key, value, expirySeconds, keepTtl);
 
         /// <summary>
         /// 设置键值对并指定过期时间
@@ -142,21 +170,7 @@ namespace BaseCore.Redis
         /// <param name="expirySeconds">过期时间（秒），必须大于0</param>
         /// <returns>如果设置成功返回true，否则返回false</returns>
         /// <exception cref="ArgumentException">当expirySeconds小于等于0时抛出</exception>
-        public async Task<bool> SetTTLAsync(string key, string value, int expirySeconds, bool keepTtl = true)
-        {
-            if (expirySeconds <= 0)
-                throw new ArgumentException("过期时间必须大于0", nameof(expirySeconds));
-
-            try
-            {
-                return await RedisDb.StringSetAsync(key, value, TimeSpan.FromSeconds(expirySeconds));
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis SETEX操作失败，Key: {Key}, Expiry: {Expiry}", key, expirySeconds);
-                return false;
-            }
-        }
+        public async Task<bool> SetTTLAsync(string key, string value, int expirySeconds, bool keepTtl = true) => await Strings.SetTTLAsync(key, value, expirySeconds, keepTtl);
 
         /// <summary>
         /// 设置键值对（仅在键不存在时）
@@ -165,19 +179,7 @@ namespace BaseCore.Redis
         /// <param name="value">要设置的字符串值</param>
         /// <param name="expirySeconds">可选的过期时间（秒）</param>
         /// <returns>如果设置成功返回true（键不存在），如果键已存在返回false</returns>
-        public async Task<bool> SetIfNotExistsAsync(string key, string value, int? expirySeconds = null)
-        {
-            try
-            {
-                var expiry = expirySeconds.HasValue ? TimeSpan.FromSeconds(expirySeconds.Value) : (TimeSpan?)null;
-                return await RedisDb.StringSetAsync(key, value, expiry, When.NotExists);
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis SETNX操作失败，Key: {Key}", key);
-                return false;
-            }
-        }
+        public async Task<bool> SetIfNotExistsAsync(string key, string value, int? expirySeconds = null) => await Strings.SetIfNotExistsAsync(key, value, expirySeconds);
 
         /// <summary>
         /// 为键追加字符串值
@@ -185,37 +187,14 @@ namespace BaseCore.Redis
         /// <param name="key">要追加的键名</param>
         /// <param name="value">要追加的字符串</param>
         /// <returns>返回追加后字符串的长度</returns>
-        public async Task<long> AppendStringAsync(string key, string value)
-        {
-            try
-            {
-                return await RedisDb.StringAppendAsync(key, value);
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis APPEND操作失败，Key: {Key}", key);
-                return -1;
-            }
-        }
+        public async Task<long> AppendStringAsync(string key, string value) => await Strings.AppendStringAsync(key, value);
 
         /// <summary>
         /// 获取字符串值的长度
         /// </summary>
         /// <param name="key">要查询的键名</param>
         /// <returns>返回字符串的长度，如果键不存在返回0</returns>
-        public async Task<long> GetStringLengthAsync(string key)
-        {
-            try
-            {
-                return await RedisDb.StringLengthAsync(key);
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis STRLEN操作失败，Key: {Key}", key);
-                return -1;
-            }
-        }
-
+        public async Task<long> GetStringLengthAsync(string key) => await Strings.GetStringLengthAsync(key);
 
         #endregion
 
@@ -229,27 +208,7 @@ namespace BaseCore.Redis
         /// <param name="value">要存储的对象</param>
         /// <param name="expirySeconds">可选的过期时间（秒），不指定则永不过期</param>
         /// <returns>如果存储成功返回true，否则返回false</returns>
-        /// <example>
-        /// <code>
-        /// var user = new User { Id = 1, Name = "张三" };
-        /// await _redisService.SetObjectAsync("user:1", user, 3600);
-        /// </code>
-        /// </example>
-        public async Task<bool> SetObjectAsync<T>(string key, T value, int? expirySeconds = null)
-        {
-            try
-            {
-                var json = JsonSerializer.Serialize(value);
-                if (expirySeconds.HasValue)
-                    return await RedisDb.StringSetAsync(key, json, TimeSpan.FromSeconds(expirySeconds.Value));
-                return await RedisDb.StringSetAsync(key, json);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Redis对象序列化存储失败，Key: {Key}, Type: {Type}", key, typeof(T).Name);
-                return false;
-            }
-        }
+        public async Task<bool> SetObjectAsync<T>(string key, T value, int? expirySeconds = null) => await Strings.SetObjectAsync(key, value, expirySeconds);
 
         /// <summary>
         /// 获取对象（自动JSON反序列化）
@@ -257,28 +216,7 @@ namespace BaseCore.Redis
         /// <typeparam name="T">对象类型</typeparam>
         /// <param name="key">要获取的键名</param>
         /// <returns>返回反序列化的对象，如果键不存在或反序列化失败则返回default(T)</returns>
-        /// <example>
-        /// <code>
-        /// var user = await _redisService.GetObjectAsync&lt;User&gt;("user:1");
-        /// if (user != null) { /* 处理用户对象 */ }
-        /// </code>
-        /// </example>
-        public async Task<T?> GetObjectAsync<T>(string key)
-        {
-            try
-            {
-                var json = await RedisDb.StringGetAsync(key);
-                if (json.IsNull)
-                    return default;
-
-                return JsonSerializer.Deserialize<T>(json.ToString(), _jsonOptions);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Redis对象反序列化失败，Key: {Key}, Type: {Type}", key, typeof(T).Name);
-                return default;
-            }
-        }
+        public async Task<T?> GetObjectAsync<T>(string key) => await Strings.GetObjectAsync<T>(key);
 
         /// <summary>
         /// 获取对象（自动JSON反序列化）
@@ -286,28 +224,7 @@ namespace BaseCore.Redis
         /// <typeparam name="T">对象类型</typeparam>
         /// <param name="key">要获取的键名</param>
         /// <returns>返回反序列化的对象，如果键不存在或反序列化失败则返回default(T)</returns>
-        /// <example>
-        /// <code>
-        /// var user = await _redisService.GetObjectAsync&lt;User&gt;("user:1");
-        /// if (user != null) { /* 处理用户对象 */ }
-        /// </code>
-        /// </example>
-        public T? GetObject<T>(string key)
-        {
-            try
-            {
-                var json = RedisDb.StringGet(key);
-                if (json.IsNull)
-                    return default;
-
-                return JsonSerializer.Deserialize<T>(json.ToString(), _jsonOptions);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Redis对象反序列化失败，Key: {Key}, Type: {Type}", key, typeof(T).Name);
-                return default;
-            }
-        }
+        public T? GetObject<T>(string key) => Strings.GetObject<T>(key);
 
         #endregion
 
@@ -318,73 +235,21 @@ namespace BaseCore.Redis
         /// </summary>
         /// <param name="keys">要获取的键名数组</param>
         /// <returns>返回与键顺序对应的字符串数组，不存在的键对应null</returns>
-        /// <example>
-        /// <code>
-        /// var values = await _redisService.GetStringsAsync("user:1", "user:2", "user:3");
-        /// // values[0] 对应 "user:1"，不存在的键返回null
-        /// </code>
-        /// </example>
-        public async Task<string?[]> GetStringsAsync(params string[] keys)
-        {
-            if (keys == null || keys.Length == 0)
-                return Array.Empty<string>();
-
-            try
-            {
-                var redisKeys = keys.Select(k => (RedisKey)k).ToArray();
-                var redisValues = await RedisDb.StringGetAsync(redisKeys);
-                return redisValues.Select(v => v.IsNull ? null : v.ToString()).ToArray();
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis批量GET操作失败，Keys: {Keys}", string.Join(",", keys));
-                return keys.Select(_ => (string?)null).ToArray();
-            }
-        }
+        public async Task<string?[]> GetStringsAsync(params string[] keys) => await Batches.GetStringsAsync(keys);
 
         /// <summary>
         /// 批量设置多个键值对
         /// </summary>
         /// <param name="keyValues">键值对字典</param>
         /// <returns>如果所有键都设置成功返回true，否则返回false</returns>
-        public async Task<bool> SetStringsAsync(Dictionary<string, string> keyValues)
-        {
-            if (keyValues == null || keyValues.Count == 0)
-                return true;
-
-            try
-            {
-                var entries = keyValues.Select(kv => new KeyValuePair<RedisKey, RedisValue>(kv.Key, kv.Value)).ToArray();
-                return await RedisDb.StringSetAsync(entries);
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis批量SET操作失败，Count: {Count}", keyValues.Count);
-                return false;
-            }
-        }
+        public async Task<bool> SetStringsAsync(Dictionary<string, string> keyValues) => await Batches.SetStringsAsync(keyValues);
 
         /// <summary>
         /// 批量删除多个键
         /// </summary>
         /// <param name="keys">要删除的键名数组</param>
         /// <returns>返回成功删除的键数量</returns>
-        public async Task<long> DeleteKeysAsync(params string[] keys)
-        {
-            if (keys == null || keys.Length == 0)
-                return 0;
-
-            try
-            {
-                var redisKeys = keys.Select(k => (RedisKey)k).ToArray();
-                return await RedisDb.KeyDeleteAsync(redisKeys);
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis批量DELETE操作失败，Keys: {Keys}", string.Join(",", keys));
-                return 0;
-            }
-        }
+        public async Task<long> DeleteKeysAsync(params string[] keys) => await Batches.DeleteKeysAsync(keys);
 
         #endregion
 
@@ -395,54 +260,21 @@ namespace BaseCore.Redis
         /// </summary>
         /// <param name="key">要检查的键名</param>
         /// <returns>如果键存在返回true，否则返回false</returns>
-        public bool KeyExists(string key)
-        {
-            try
-            {
-                return RedisDb.KeyExists(key);
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis EXISTS操作失败，Key: {Key}", key);
-                return false;
-            }
-        }
+        public bool KeyExists(string key) => Keys.KeyExists(key);
 
         /// <summary>
         /// 检查键是否存在
         /// </summary>
         /// <param name="key">要检查的键名</param>
         /// <returns>如果键存在返回true，否则返回false</returns>
-        public async Task<bool> KeyExistsAsync(string key)
-        {
-            try
-            {
-                return await RedisDb.KeyExistsAsync(key);
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis EXISTS操作失败，Key: {Key}", key);
-                return false;
-            }
-        }
+        public async Task<bool> KeyExistsAsync(string key) => await Keys.KeyExistsAsync(key);
 
         /// <summary>
         /// 删除指定键
         /// </summary>
         /// <param name="key">要删除的键名</param>
         /// <returns>如果删除成功返回true，如果键不存在返回false</returns>
-        public async Task<bool> DeleteKeyAsync(string key)
-        {
-            try
-            {
-                return await RedisDb.KeyDeleteAsync(key);
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis DEL操作失败，Key: {Key}", key);
-                return false;
-            }
-        }
+        public async Task<bool> DeleteKeyAsync(string key) => await Keys.DeleteKeyAsync(key);
 
         /// <summary>
         /// 获取指定键的剩余过期时间
@@ -454,18 +286,7 @@ namespace BaseCore.Redis
         /// - TimeSpan.MaxValue: 键存在但没有设置过期时间
         /// - 其他: 具体的剩余时间
         /// </returns>
-        public async Task<TimeSpan?> GetKeyTTLAsync(string key)
-        {
-            try
-            {
-                return await RedisDb.KeyTimeToLiveAsync(key);
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis TTL操作失败，Key: {Key}", key);
-                return null;
-            }
-        }
+        public async Task<TimeSpan?> GetKeyTTLAsync(string key) => await Keys.GetKeyTTLAsync(key);
 
         /// <summary>
         /// 设置键的过期时间
@@ -474,21 +295,7 @@ namespace BaseCore.Redis
         /// <param name="expirySeconds">过期时间（秒），必须大于0</param>
         /// <returns>如果设置成功返回true，如果键不存在返回false</returns>
         /// <exception cref="ArgumentException">当expirySeconds小于等于0时抛出</exception>
-        public bool SetKeyExpiry(string key, int expirySeconds)
-        {
-            if (expirySeconds <= 0)
-                throw new ArgumentException("过期时间必须大于0", nameof(expirySeconds));
-
-            try
-            {
-                return RedisDb.KeyExpire(key, TimeSpan.FromSeconds(expirySeconds));
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis EXPIRE操作失败，Key: {Key}, Expiry: {Expiry}", key, expirySeconds);
-                return false;
-            }
-        }
+        public bool SetKeyExpiry(string key, int expirySeconds) => Keys.SetKeyExpiry(key, expirySeconds);
 
         /// <summary>
         /// 设置键的过期时间
@@ -497,39 +304,14 @@ namespace BaseCore.Redis
         /// <param name="expirySeconds">过期时间（秒），必须大于0</param>
         /// <returns>如果设置成功返回true，如果键不存在返回false</returns>
         /// <exception cref="ArgumentException">当expirySeconds小于等于0时抛出</exception>
-        public async Task<bool> SetKeyExpiryAsync(string key, int expirySeconds)
-        {
-            if (expirySeconds <= 0)
-                throw new ArgumentException("过期时间必须大于0", nameof(expirySeconds));
-
-            try
-            {
-                return await RedisDb.KeyExpireAsync(key, TimeSpan.FromSeconds(expirySeconds));
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis EXPIRE操作失败，Key: {Key}, Expiry: {Expiry}", key, expirySeconds);
-                return false;
-            }
-        }
+        public async Task<bool> SetKeyExpiryAsync(string key, int expirySeconds) => await Keys.SetKeyExpiryAsync(key, expirySeconds);
 
         /// <summary>
         /// 移除键的过期时间，使其永不过期
         /// </summary>
         /// <param name="key">要移除过期时间的键名</param>
         /// <returns>如果移除成功返回true，如果键不存在或没有过期时间返回false</returns>
-        public async Task<bool> RemoveKeyExpiryAsync(string key)
-        {
-            try
-            {
-                return await RedisDb.KeyPersistAsync(key);
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis PERSIST操作失败，Key: {Key}", key);
-                return false;
-            }
-        }
+        public async Task<bool> RemoveKeyExpiryAsync(string key) => await Keys.RemoveKeyExpiryAsync(key);
 
         /// <summary>
         /// 重命名键
@@ -537,47 +319,15 @@ namespace BaseCore.Redis
         /// <param name="oldKey">原键名</param>
         /// <param name="newKey">新键名</param>
         /// <returns>如果重命名成功返回true，否则返回false</returns>
-        public async Task<bool> RenameKeyAsync(string oldKey, string newKey)
-        {
-            try
-            {
-                await RedisDb.KeyRenameAsync(oldKey, newKey);
-                return true;
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis RENAME操作失败，OldKey: {OldKey}, NewKey: {NewKey}", oldKey, newKey);
-                return false;
-            }
-        }
+        public async Task<bool> RenameKeyAsync(string oldKey, string newKey) => await Keys.RenameKeyAsync(oldKey, newKey);
 
         /// <summary>
         /// 获取匹配指定模式的键列表
         /// </summary>
         /// <param name="pattern">匹配模式，支持通配符 *（任意字符）和 ?（单个字符）</param>
         /// <returns>返回匹配的键名列表</returns>
-        /// <example>
-        /// <code>
-        /// // 获取所有以"user:"开头的键
-        /// var keys = await _redisService.GetKeysAsync("user:*");
-        /// </code>
-        /// </example>
         /// <remarks>注意：在生产环境中慎用，keys命令可能会阻塞Redis</remarks>
-        public async Task<string[]> GetKeysAsync(string pattern)
-        {
-            try
-            {
-                var endpoints = _connectionMultiplexer.GetEndPoints();
-                var server = _connectionMultiplexer.GetServer(endpoints.First());
-                var keys = server.Keys(pattern: pattern).Select(k => k.ToString()).ToArray();
-                return await Task.FromResult(keys);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Redis KEYS操作失败，Pattern: {Pattern}", pattern);
-                return Array.Empty<string>();
-            }
-        }
+        public async Task<string[]> GetKeysAsync(string pattern) => await Keys.GetKeysAsync(pattern);
 
         #endregion
 
@@ -588,18 +338,7 @@ namespace BaseCore.Redis
         /// </summary>
         /// <param name="key">要递增的键名</param>
         /// <returns>返回递增后的值</returns>
-        public async Task<long> IncrementAsync(string key)
-        {
-            try
-            {
-                return await RedisDb.StringIncrementAsync(key);
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis INCR操作失败，Key: {Key}", key);
-                return -1;
-            }
-        }
+        public async Task<long> IncrementAsync(string key) => await Keys.IncrementAsync(key);
 
         /// <summary>
         /// 将键对应的数值增加指定的步长
@@ -607,18 +346,7 @@ namespace BaseCore.Redis
         /// <param name="key">要递增的键名</param>
         /// <param name="incrementValue">增加的步长值</param>
         /// <returns>返回递增后的值</returns>
-        public async Task<long> IncrementByAsync(string key, long incrementValue)
-        {
-            try
-            {
-                return await RedisDb.StringIncrementAsync(key, incrementValue);
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis INCRBY操作失败，Key: {Key}, Value: {Value}", key, incrementValue);
-                return -1;
-            }
-        }
+        public async Task<long> IncrementByAsync(string key, long incrementValue) => await Keys.IncrementByAsync(key, incrementValue);
 
         /// <summary>
         /// 将键对应的浮点数值增加指定的步长
@@ -626,36 +354,14 @@ namespace BaseCore.Redis
         /// <param name="key">要递增的键名</param>
         /// <param name="incrementValue">增加的步长值（浮点数）</param>
         /// <returns>返回递增后的值</returns>
-        public async Task<double> IncrementByFloatAsync(string key, double incrementValue)
-        {
-            try
-            {
-                return await RedisDb.StringIncrementAsync(key, incrementValue);
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis INCRBYFLOAT操作失败，Key: {Key}, Value: {Value}", key, incrementValue);
-                return -1;
-            }
-        }
+        public async Task<double> IncrementByFloatAsync(string key, double incrementValue) => await Keys.IncrementByFloatAsync(key, incrementValue);
 
         /// <summary>
         /// 将键对应的数值减少1
         /// </summary>
         /// <param name="key">要递减的键名</param>
         /// <returns>返回递减后的值</returns>
-        public async Task<long> DecrementAsync(string key)
-        {
-            try
-            {
-                return await RedisDb.StringDecrementAsync(key);
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis DECR操作失败，Key: {Key}", key);
-                return -1;
-            }
-        }
+        public async Task<long> DecrementAsync(string key) => await Keys.DecrementAsync(key);
 
         /// <summary>
         /// 将键对应的数值减少指定的步长
@@ -663,18 +369,7 @@ namespace BaseCore.Redis
         /// <param name="key">要递减的键名</param>
         /// <param name="decrementValue">减少的步长值</param>
         /// <returns>返回递减后的值</returns>
-        public async Task<long> DecrementByAsync(string key, long decrementValue)
-        {
-            try
-            {
-                return await RedisDb.StringDecrementAsync(key, decrementValue);
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis DECRBY操作失败，Key: {Key}, Value: {Value}", key, decrementValue);
-                return -1;
-            }
-        }
+        public async Task<long> DecrementByAsync(string key, long decrementValue) => await Keys.DecrementByAsync(key, decrementValue);
 
         #endregion
 
@@ -687,62 +382,21 @@ namespace BaseCore.Redis
         /// <param name="field">字段名</param>
         /// <param name="value">字段值</param>
         /// <returns>如果是新字段返回true，更新现有字段返回false</returns>
-        public async Task<bool> HashSetAsync(string hashKey, string field, string value)
-        {
-            try
-            {
-                return await RedisDb.HashSetAsync(hashKey, field, value);
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis HSET操作失败，HashKey: {HashKey}, Field: {Field}", hashKey, field);
-                return false;
-            }
-        }
+        public async Task<bool> HashSetAsync(string hashKey, string field, string value) => await Hashes.HashSetAsync(hashKey, field, value);
 
         /// <summary>
         /// 批量设置Hash字段
         /// </summary>
         /// <param name="hashKey">Hash的键名</param>
         /// <param name="entries">字段和值的键值对</param>
-        public async Task HashSetBatchAsync(string hashKey, Dictionary<string, string> entries)
-        {
-            if (entries == null || entries.Count == 0)
-                return;
-
-            try
-            {
-                var hashEntries = entries.Select(kv => new HashEntry(kv.Key, kv.Value)).ToArray();
-                await RedisDb.HashSetAsync(hashKey, hashEntries);
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis HMSET操作失败，HashKey: {HashKey}, Count: {Count}", hashKey, entries.Count);
-            }
-        }
+        public async Task HashSetBatchAsync(string hashKey, Dictionary<string, string> entries) => await Hashes.HashSetBatchAsync(hashKey, entries);
 
         /// <summary>
         /// 批量设置Hash字段
         /// </summary>
         /// <param name="hashKey">Hash的键名</param>
         /// <param name="entries">字段和值的键值对</param>
-        public bool HashSetBatch(string hashKey, Dictionary<string, string> entries)
-        {
-            if (entries == null || entries.Count == 0)
-                return false;
-
-            try
-            {
-                var hashEntries = entries.Select(kv => new HashEntry(kv.Key, kv.Value)).ToArray();
-                RedisDb.HashSet(hashKey, hashEntries);
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis HMSET操作失败，HashKey: {HashKey}, Count: {Count}", hashKey, entries.Count);
-            }
-
-            return true;
-        }
+        public bool HashSetBatch(string hashKey, Dictionary<string, string> entries) => Hashes.HashSetBatch(hashKey, entries);
 
         /// <summary>
         /// 获取Hash字段的值
@@ -750,22 +404,7 @@ namespace BaseCore.Redis
         /// <param name="hashKey">Hash的键名</param>
         /// <param name="field">字段名</param>
         /// <returns>返回字段值，如果字段不存在返回null</returns>
-        public string HashGet(string hashKey, string field)
-        {
-            var result = string.Empty;
-            try
-            {
-                var value = RedisDb.HashGet(hashKey, field);
-                result = value.IsNull ? string.Empty : value.ToString();
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis HGET操作失败，HashKey: {HashKey}, Field: {Field}", hashKey, field);
-                return result;
-            }
-
-            return result;
-        }
+        public string HashGet(string hashKey, string field) => Hashes.HashGet(hashKey, field);
 
         /// <summary>
         /// 获取Hash字段的值
@@ -773,22 +412,7 @@ namespace BaseCore.Redis
         /// <param name="hashKey">Hash的键名</param>
         /// <param name="field">字段名</param>
         /// <returns>返回字段值，如果字段不存在返回null</returns>
-        public async Task<string> HashGetAsync(string hashKey, string field)
-        {
-            var result = string.Empty;
-            try
-            {
-                var value = await RedisDb.HashGetAsync(hashKey, field);
-                result = value.IsNull ? string.Empty : value.ToString();
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis HGET操作失败，HashKey: {HashKey}, Field: {Field}", hashKey, field);
-                return result;
-            }
-
-            return result;
-        }
+        public async Task<string> HashGetAsync(string hashKey, string field) => await Hashes.HashGetAsync(hashKey, field);
 
         /// <summary>
         /// 获取Hash字段的值
@@ -796,41 +420,14 @@ namespace BaseCore.Redis
         /// <param name="hashKey">Hash的键名</param>
         /// <param name="field">字段名</param>
         /// <returns>返回字段值，如果字段不存在返回null</returns>
-        public async Task<T> HashGetAsync<T>(string hashKey, string field)
-        {
-            T result = default!;
-            try
-            {
-                var value = await RedisDb.HashGetFieldAsync<T>(hashKey, field);
-                result = value;
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis HGET操作失败，HashKey: {HashKey}, Field: {Field}", hashKey, field);
-                return result;
-            }
-
-            return result;
-        }
+        public async Task<T> HashGetAsync<T>(string hashKey, string field) => await Hashes.HashGetAsync<T>(hashKey, field);
 
         /// <summary>
         /// 获取Hash的所有字段和值
         /// </summary>
         /// <param name="hashKey">Hash的键名</param>
         /// <returns>返回字典，如果Hash不存在返回空字典</returns>
-        public async Task<Dictionary<string, string>> HashGetAllAsync(string hashKey)
-        {
-            try
-            {
-                var entries = await RedisDb.HashGetAllAsync(hashKey);
-                return entries.ToDictionary(e => e.Name.ToString(), e => e.Value.ToString());
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis HGETALL操作失败，HashKey: {HashKey}", hashKey);
-                return new Dictionary<string, string>();
-            }
-        }
+        public async Task<Dictionary<string, string>> HashGetAllAsync(string hashKey) => await Hashes.HashGetAllAsync(hashKey);
 
         /// <summary>
         /// 删除Hash的一个或多个字段
@@ -838,22 +435,7 @@ namespace BaseCore.Redis
         /// <param name="hashKey">Hash的键名</param>
         /// <param name="fields">要删除的字段名数组</param>
         /// <returns>返回成功删除的字段数量</returns>
-        public async Task<long> HashDeleteAsync(string hashKey, params string[] fields)
-        {
-            if (fields == null || fields.Length == 0)
-                return 0;
-
-            try
-            {
-                var hashFields = fields.Select(f => (RedisValue)f).ToArray();
-                return await RedisDb.HashDeleteAsync(hashKey, hashFields);
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis HDEL操作失败，HashKey: {HashKey}, Fields: {Fields}", hashKey, string.Join(",", fields));
-                return 0;
-            }
-        }
+        public async Task<long> HashDeleteAsync(string hashKey, params string[] fields) => await Hashes.HashDeleteAsync(hashKey, fields);
 
         /// <summary>
         /// 判断Hash字段是否存在
@@ -861,18 +443,7 @@ namespace BaseCore.Redis
         /// <param name="hashKey">Hash的键名</param>
         /// <param name="field">字段名</param>
         /// <returns>如果字段存在返回true，否则返回false</returns>
-        public async Task<bool> HashExistsAsync(string hashKey, string field)
-        {
-            try
-            {
-                return await RedisDb.HashExistsAsync(hashKey, field);
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis HEXISTS操作失败，HashKey: {HashKey}, Field: {Field}", hashKey, field);
-                return false;
-            }
-        }
+        public async Task<bool> HashExistsAsync(string hashKey, string field) => await Hashes.HashExistsAsync(hashKey, field);
 
         /// <summary>
         /// 为Hash字段值增加指定数值
@@ -881,18 +452,7 @@ namespace BaseCore.Redis
         /// <param name="field">字段名</param>
         /// <param name="incrementValue">增加的值</param>
         /// <returns>返回增加后的值</returns>
-        public async Task<long> HashIncrementAsync(string hashKey, string field, long incrementValue = 1)
-        {
-            try
-            {
-                return await RedisDb.HashIncrementAsync(hashKey, field, incrementValue);
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis HINCRBY操作失败，HashKey: {HashKey}, Field: {Field}", hashKey, field);
-                return -1;
-            }
-        }
+        public async Task<long> HashIncrementAsync(string hashKey, string field, long incrementValue = 1) => await Hashes.HashIncrementAsync(hashKey, field, incrementValue);
 
         #endregion
 
@@ -904,18 +464,7 @@ namespace BaseCore.Redis
         /// <param name="listKey">列表的键名</param>
         /// <param name="value">要推入的值</param>
         /// <returns>返回推入后列表的长度</returns>
-        public async Task<long> ListLeftPushAsync(string listKey, string value)
-        {
-            try
-            {
-                return await RedisDb.ListLeftPushAsync(listKey, value);
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis LPUSH操作失败，ListKey: {ListKey}", listKey);
-                return -1;
-            }
-        }
+        public async Task<long> ListLeftPushAsync(string listKey, string value) => await Lists.ListLeftPushAsync(listKey, value);
 
         /// <summary>
         /// 从列表右侧推入元素
@@ -923,56 +472,21 @@ namespace BaseCore.Redis
         /// <param name="listKey">列表的键名</param>
         /// <param name="value">要推入的值</param>
         /// <returns>返回推入后列表的长度</returns>
-        public async Task<long> ListRightPushAsync(string listKey, string value)
-        {
-            try
-            {
-                return await RedisDb.ListRightPushAsync(listKey, value);
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis RPUSH操作失败，ListKey: {ListKey}", listKey);
-                return -1;
-            }
-        }
+        public async Task<long> ListRightPushAsync(string listKey, string value) => await Lists.ListRightPushAsync(listKey, value);
 
         /// <summary>
         /// 从列表左侧弹出元素
         /// </summary>
         /// <param name="listKey">列表的键名</param>
         /// <returns>返回弹出的值，如果列表为空返回null</returns>
-        public async Task<string?> ListLeftPopAsync(string listKey)
-        {
-            try
-            {
-                var value = await RedisDb.ListLeftPopAsync(listKey);
-                return value.IsNull ? null : value.ToString();
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis LPOP操作失败，ListKey: {ListKey}", listKey);
-                return null;
-            }
-        }
+        public async Task<string?> ListLeftPopAsync(string listKey) => await Lists.ListLeftPopAsync(listKey);
 
         /// <summary>
         /// 从列表右侧弹出元素
         /// </summary>
         /// <param name="listKey">列表的键名</param>
         /// <returns>返回弹出的值，如果列表为空返回null</returns>
-        public async Task<string?> ListRightPopAsync(string listKey)
-        {
-            try
-            {
-                var value = await RedisDb.ListRightPopAsync(listKey);
-                return value.IsNull ? null : value.ToString();
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis RPOP操作失败，ListKey: {ListKey}", listKey);
-                return null;
-            }
-        }
+        public async Task<string?> ListRightPopAsync(string listKey) => await Lists.ListRightPopAsync(listKey);
 
         /// <summary>
         /// 获取列表指定范围的元素
@@ -981,37 +495,14 @@ namespace BaseCore.Redis
         /// <param name="start">起始索引（从0开始）</param>
         /// <param name="stop">结束索引（-1表示到列表末尾）</param>
         /// <returns>返回元素列表</returns>
-        public async Task<string[]> ListRangeAsync(string listKey, int start = 0, int stop = -1)
-        {
-            try
-            {
-                var values = await RedisDb.ListRangeAsync(listKey, start, stop);
-                return values.Select(v => v.ToString()).ToArray();
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis LRANGE操作失败，ListKey: {ListKey}", listKey);
-                return Array.Empty<string>();
-            }
-        }
+        public async Task<string[]> ListRangeAsync(string listKey, int start = 0, int stop = -1) => await Lists.ListRangeAsync(listKey, start, stop);
 
         /// <summary>
         /// 获取列表长度
         /// </summary>
         /// <param name="listKey">列表的键名</param>
         /// <returns>返回列表长度，如果列表不存在返回0</returns>
-        public async Task<long> ListLengthAsync(string listKey)
-        {
-            try
-            {
-                return await RedisDb.ListLengthAsync(listKey);
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis LLEN操作失败，ListKey: {ListKey}", listKey);
-                return -1;
-            }
-        }
+        public async Task<long> ListLengthAsync(string listKey) => await Lists.ListLengthAsync(listKey);
 
         /// <summary>
         /// 修剪列表，只保留指定范围内的元素
@@ -1019,17 +510,7 @@ namespace BaseCore.Redis
         /// <param name="listKey">列表的键名</param>
         /// <param name="start">起始索引</param>
         /// <param name="stop">结束索引</param>
-        public async Task ListTrimAsync(string listKey, int start, int stop)
-        {
-            try
-            {
-                await RedisDb.ListTrimAsync(listKey, start, stop);
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis LTRIM操作失败，ListKey: {ListKey}, Start: {Start}, Stop: {Stop}", listKey, start, stop);
-            }
-        }
+        public async Task ListTrimAsync(string listKey, int start, int stop) => await Lists.ListTrimAsync(listKey, start, stop);
 
         #endregion
 
@@ -1041,18 +522,7 @@ namespace BaseCore.Redis
         /// <param name="setKey">集合的键名</param>
         /// <param name="value">要添加的值</param>
         /// <returns>如果是新元素返回true，如果元素已存在返回false</returns>
-        public async Task<bool> SetAddAsync(string setKey, string value)
-        {
-            try
-            {
-                return await RedisDb.SetAddAsync(setKey, value);
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis SADD操作失败，SetKey: {SetKey}", setKey);
-                return false;
-            }
-        }
+        public async Task<bool> SetAddAsync(string setKey, string value) => await Sets.SetAddAsync(setKey, value);
 
         /// <summary>
         /// 批量向集合添加元素
@@ -1060,41 +530,14 @@ namespace BaseCore.Redis
         /// <param name="setKey">集合的键名</param>
         /// <param name="values">要添加的值数组</param>
         /// <returns>返回成功添加的元素数量</returns>
-        public async Task<long> SetAddBatchAsync(string setKey, params string[] values)
-        {
-            if (values == null || values.Length == 0)
-                return 0;
-
-            try
-            {
-                var redisValues = values.Select(v => (RedisValue)v).ToArray();
-                return await RedisDb.SetAddAsync(setKey, redisValues);
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis SADD批量操作失败，SetKey: {SetKey}, Count: {Count}", setKey, values.Length);
-                return 0;
-            }
-        }
+        public async Task<long> SetAddBatchAsync(string setKey, params string[] values) => await Sets.SetAddBatchAsync(setKey, values);
 
         /// <summary>
         /// 获取集合中的所有元素
         /// </summary>
         /// <param name="setKey">集合的键名</param>
         /// <returns>返回元素数组</returns>
-        public async Task<string[]> SetMembersAsync(string setKey)
-        {
-            try
-            {
-                var values = await RedisDb.SetMembersAsync(setKey);
-                return values.Select(v => v.ToString()).ToArray();
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis SMEMBERS操作失败，SetKey: {SetKey}", setKey);
-                return Array.Empty<string>();
-            }
-        }
+        public async Task<string[]> SetMembersAsync(string setKey) => await Sets.SetMembersAsync(setKey);
 
         /// <summary>
         /// 判断元素是否在集合中
@@ -1102,18 +545,7 @@ namespace BaseCore.Redis
         /// <param name="setKey">集合的键名</param>
         /// <param name="value">要检查的值</param>
         /// <returns>如果存在返回true，否则返回false</returns>
-        public async Task<bool> SetContainsAsync(string setKey, string value)
-        {
-            try
-            {
-                return await RedisDb.SetContainsAsync(setKey, value);
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis SISMEMBER操作失败，SetKey: {SetKey}", setKey);
-                return false;
-            }
-        }
+        public async Task<bool> SetContainsAsync(string setKey, string value) => await Sets.SetContainsAsync(setKey, value);
 
         /// <summary>
         /// 从集合中移除元素
@@ -1121,55 +553,21 @@ namespace BaseCore.Redis
         /// <param name="setKey">集合的键名</param>
         /// <param name="value">要移除的值</param>
         /// <returns>如果移除成功返回true，如果元素不存在返回false</returns>
-        public async Task<bool> SetRemoveAsync(string setKey, string value)
-        {
-            try
-            {
-                return await RedisDb.SetRemoveAsync(setKey, value);
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis SREM操作失败，SetKey: {SetKey}", setKey);
-                return false;
-            }
-        }
+        public async Task<bool> SetRemoveAsync(string setKey, string value) => await Sets.SetRemoveAsync(setKey, value);
 
         /// <summary>
         /// 获取集合的元素数量
         /// </summary>
         /// <param name="setKey">集合的键名</param>
         /// <returns>返回集合的大小</returns>
-        public async Task<long> SetLengthAsync(string setKey)
-        {
-            try
-            {
-                return await RedisDb.SetLengthAsync(setKey);
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis SCARD操作失败，SetKey: {SetKey}", setKey);
-                return -1;
-            }
-        }
+        public async Task<long> SetLengthAsync(string setKey) => await Sets.SetLengthAsync(setKey);
 
         /// <summary>
         /// 随机获取集合中的一个元素
         /// </summary>
         /// <param name="setKey">集合的键名</param>
         /// <returns>返回随机元素，如果集合为空返回null</returns>
-        public async Task<string?> SetRandomMemberAsync(string setKey)
-        {
-            try
-            {
-                var value = await RedisDb.SetRandomMemberAsync(setKey);
-                return value.IsNull ? null : value.ToString();
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis SRANDMEMBER操作失败，SetKey: {SetKey}", setKey);
-                return null;
-            }
-        }
+        public async Task<string?> SetRandomMemberAsync(string setKey) => await Sets.SetRandomMemberAsync(setKey);
 
         #endregion
 
@@ -1182,18 +580,7 @@ namespace BaseCore.Redis
         /// <param name="value">元素值</param>
         /// <param name="score">分数（用于排序）</param>
         /// <returns>如果是新元素返回true，更新已有元素返回false</returns>
-        public async Task<bool> SortedSetAddAsync(string sortedSetKey, string value, double score)
-        {
-            try
-            {
-                return await RedisDb.SortedSetAddAsync(sortedSetKey, value, score);
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis ZADD操作失败，SortedSetKey: {SortedSetKey}", sortedSetKey);
-                return false;
-            }
-        }
+        public async Task<bool> SortedSetAddAsync(string sortedSetKey, string value, double score) => await SortedSets.SortedSetAddAsync(sortedSetKey, value, score);
 
         /// <summary>
         /// 批量向有序集合添加元素
@@ -1201,22 +588,7 @@ namespace BaseCore.Redis
         /// <param name="sortedSetKey">有序集合的键名</param>
         /// <param name="entries">元素和分数的键值对</param>
         /// <returns>返回成功添加的元素数量</returns>
-        public async Task<long> SortedSetAddBatchAsync(string sortedSetKey, Dictionary<string, double> entries)
-        {
-            if (entries == null || entries.Count == 0)
-                return 0;
-
-            try
-            {
-                var sortedEntries = entries.Select(kv => new SortedSetEntry(kv.Key, kv.Value)).ToArray();
-                return await RedisDb.SortedSetAddAsync(sortedSetKey, sortedEntries);
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis ZADD批量操作失败，SortedSetKey: {SortedSetKey}, Count: {Count}", sortedSetKey, entries.Count);
-                return 0;
-            }
-        }
+        public async Task<long> SortedSetAddBatchAsync(string sortedSetKey, Dictionary<string, double> entries) => await SortedSets.SortedSetAddBatchAsync(sortedSetKey, entries);
 
         /// <summary>
         /// 获取有序集合中指定分数范围的元素
@@ -1226,19 +598,7 @@ namespace BaseCore.Redis
         /// <param name="stopScore">结束分数（包含）</param>
         /// <param name="order">排序方式（默认升序）</param>
         /// <returns>返回元素数组</returns>
-        public async Task<string[]> SortedSetRangeByScoreAsync(string sortedSetKey, double startScore, double stopScore, Order order = Order.Ascending)
-        {
-            try
-            {
-                var values = await RedisDb.SortedSetRangeByScoreAsync(sortedSetKey, startScore, stopScore, order: order);
-                return values.Select(v => v.ToString()).ToArray();
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis ZRANGEBYSCORE操作失败，SortedSetKey: {SortedSetKey}", sortedSetKey);
-                return Array.Empty<string>();
-            }
-        }
+        public async Task<string[]> SortedSetRangeByScoreAsync(string sortedSetKey, double startScore, double stopScore, Order order = Order.Ascending) => await SortedSets.SortedSetRangeByScoreAsync(sortedSetKey, startScore, stopScore, order);
 
         /// <summary>
         /// 获取有序集合中指定排名范围的元素
@@ -1248,19 +608,7 @@ namespace BaseCore.Redis
         /// <param name="stopRank">结束排名</param>
         /// <param name="order">排序方式（默认升序）</param>
         /// <returns>返回元素数组</returns>
-        public async Task<string[]> SortedSetRangeByRankAsync(string sortedSetKey, long startRank, long stopRank, Order order = Order.Ascending)
-        {
-            try
-            {
-                var values = await RedisDb.SortedSetRangeByRankAsync(sortedSetKey, startRank, stopRank, order: order);
-                return values.Select(v => v.ToString()).ToArray();
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis ZRANGE操作失败，SortedSetKey: {SortedSetKey}", sortedSetKey);
-                return Array.Empty<string>();
-            }
-        }
+        public async Task<string[]> SortedSetRangeByRankAsync(string sortedSetKey, long startRank, long stopRank, Order order = Order.Ascending) => await SortedSets.SortedSetRangeByRankAsync(sortedSetKey, startRank, stopRank, order);
 
         /// <summary>
         /// 获取元素的分数
@@ -1268,19 +616,7 @@ namespace BaseCore.Redis
         /// <param name="sortedSetKey">有序集合的键名</param>
         /// <param name="value">元素值</param>
         /// <returns>返回分数，如果元素不存在返回null</returns>
-        public async Task<double?> SortedSetScoreAsync(string sortedSetKey, string value)
-        {
-            try
-            {
-                var score = await RedisDb.SortedSetScoreAsync(sortedSetKey, value);
-                return score;
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis ZSCORE操作失败，SortedSetKey: {SortedSetKey}", sortedSetKey);
-                return null;
-            }
-        }
+        public async Task<double?> SortedSetScoreAsync(string sortedSetKey, string value) => await SortedSets.SortedSetScoreAsync(sortedSetKey, value);
 
         /// <summary>
         /// 增加元素的分数
@@ -1289,18 +625,7 @@ namespace BaseCore.Redis
         /// <param name="value">元素值</param>
         /// <param name="increment">增加的分数</param>
         /// <returns>返回增加后的分数</returns>
-        public async Task<double> SortedSetIncrementAsync(string sortedSetKey, string value, double increment = 1)
-        {
-            try
-            {
-                return await RedisDb.SortedSetIncrementAsync(sortedSetKey, value, increment);
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis ZINCRBY操作失败，SortedSetKey: {SortedSetKey}", sortedSetKey);
-                return -1;
-            }
-        }
+        public async Task<double> SortedSetIncrementAsync(string sortedSetKey, string value, double increment = 1) => await SortedSets.SortedSetIncrementAsync(sortedSetKey, value, increment);
 
         /// <summary>
         /// 从有序集合中移除元素
@@ -1308,36 +633,14 @@ namespace BaseCore.Redis
         /// <param name="sortedSetKey">有序集合的键名</param>
         /// <param name="value">要移除的元素值</param>
         /// <returns>如果移除成功返回true，否则返回false</returns>
-        public async Task<bool> SortedSetRemoveAsync(string sortedSetKey, string value)
-        {
-            try
-            {
-                return await RedisDb.SortedSetRemoveAsync(sortedSetKey, value);
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis ZREM操作失败，SortedSetKey: {SortedSetKey}", sortedSetKey);
-                return false;
-            }
-        }
+        public async Task<bool> SortedSetRemoveAsync(string sortedSetKey, string value) => await SortedSets.SortedSetRemoveAsync(sortedSetKey, value);
 
         /// <summary>
         /// 获取有序集合的元素数量
         /// </summary>
         /// <param name="sortedSetKey">有序集合的键名</param>
         /// <returns>返回有序集合的大小</returns>
-        public async Task<long> SortedSetLengthAsync(string sortedSetKey)
-        {
-            try
-            {
-                return await RedisDb.SortedSetLengthAsync(sortedSetKey);
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis ZCARD操作失败，SortedSetKey: {SortedSetKey}", sortedSetKey);
-                return -1;
-            }
-        }
+        public async Task<long> SortedSetLengthAsync(string sortedSetKey) => await SortedSets.SortedSetLengthAsync(sortedSetKey);
 
         #endregion
 
@@ -1350,35 +653,7 @@ namespace BaseCore.Redis
         /// <param name="lockValue">锁的唯一标识（建议使用GUID）</param>
         /// <param name="expiryMilliseconds">锁的过期时间（毫秒），防止死锁</param>
         /// <returns>如果获取锁成功返回true，否则返回false</returns>
-        /// <example>
-        /// <code>
-        /// var lockKey = "order:123:lock";
-        /// var lockValue = Guid.NewGuid().ToString();
-        /// if (await _redisService.AcquireLockAsync(lockKey, lockValue, 5000))
-        /// {
-        ///     try
-        ///     {
-        ///         // 执行业务逻辑
-        ///     }
-        ///     finally
-        ///     {
-        ///         await _redisService.ReleaseLockAsync(lockKey, lockValue);
-        ///     }
-        /// }
-        /// </code>
-        /// </example>
-        public async Task<bool> AcquireLockAsync(string lockKey, string lockValue, int expiryMilliseconds = 30000)
-        {
-            try
-            {
-                return await RedisDb.LockTakeAsync(lockKey, lockValue, TimeSpan.FromMilliseconds(expiryMilliseconds));
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis获取锁失败，LockKey: {LockKey}", lockKey);
-                return false;
-            }
-        }
+        public async Task<bool> AcquireLockAsync(string lockKey, string lockValue, int expiryMilliseconds = 30000) => await Locks.AcquireLockAsync(lockKey, lockValue, expiryMilliseconds);
 
         /// <summary>
         /// 释放分布式锁（需要匹配锁的值，防止误删其他客户端的锁）
@@ -1389,18 +664,7 @@ namespace BaseCore.Redis
         /// <remarks>
         /// LockReleaseAsync 方法内部保证原子性：只有当key存在且值匹配时才会释放
         /// </remarks>
-        public async Task<bool> ReleaseLockAsync(string lockKey, string lockValue)
-        {
-            try
-            {
-                return await RedisDb.LockReleaseAsync(lockKey, lockValue);
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis释放锁失败，LockKey: {LockKey}", lockKey);
-                return false;
-            }
-        }
+        public async Task<bool> ReleaseLockAsync(string lockKey, string lockValue) => await Locks.ReleaseLockAsync(lockKey, lockValue);
 
         /// <summary>
         /// 延长分布式锁的过期时间
@@ -1412,43 +676,14 @@ namespace BaseCore.Redis
         /// <remarks>
         /// 用于长时间操作，防止锁在执行过程中过期
         /// </remarks>
-        public async Task<bool> ExtendLockAsync(string lockKey, string lockValue, int additionalMilliseconds = 30000)
-        {
-            try
-            {
-                // 先查询当前剩余时间
-                var currentLockValue = await RedisDb.LockQueryAsync(lockKey);
-                if (currentLockValue != lockValue)
-                    return false; // 锁已被其他客户端持有或不存在
-
-                // 延长锁时间（需要重新设置过期时间）
-                return await RedisDb.LockExtendAsync(lockKey, lockValue, TimeSpan.FromMilliseconds(additionalMilliseconds));
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis延长锁失败，LockKey: {LockKey}", lockKey);
-                return false;
-            }
-        }
+        public async Task<bool> ExtendLockAsync(string lockKey, string lockValue, int additionalMilliseconds = 30000) => await Locks.ExtendLockAsync(lockKey, lockValue, additionalMilliseconds);
 
         /// <summary>
         /// 查询锁的当前持有者
         /// </summary>
         /// <param name="lockKey">锁的键名</param>
         /// <returns>返回持有者的标识，如果没有锁则返回RedisValue.Null</returns>
-        public async Task<string?> QueryLockAsync(string lockKey)
-        {
-            try
-            {
-                var value = await RedisDb.LockQueryAsync(lockKey);
-                return value.IsNull ? null : value.ToString();
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis查询锁失败，LockKey: {LockKey}", lockKey);
-                return null;
-            }
-        }
+        public async Task<string?> QueryLockAsync(string lockKey) => await Locks.QueryLockAsync(lockKey);
 
         /// <summary>
         /// 尝试获取锁并自动释放（推荐使用方式）
@@ -1457,31 +692,7 @@ namespace BaseCore.Redis
         /// <param name="expiryMilliseconds">锁的过期时间（毫秒）</param>
         /// <param name="action">获取锁成功后要执行的业务逻辑</param>
         /// <returns>如果成功获取锁并执行了action返回true，否则返回false</returns>
-        /// <example>
-        /// <code>
-        /// await _redisService.TryLockAsync("order:123:lock", 5000, async () =>
-        /// {
-        ///     // 处理订单业务逻辑
-        /// });
-        /// </code>
-        /// </example>
-        public async Task<bool> TryLockAsync(string lockKey, int expiryMilliseconds, Func<Task> action)
-        {
-            var lockValue = Guid.NewGuid().ToString();
-            if (await AcquireLockAsync(lockKey, lockValue, expiryMilliseconds))
-            {
-                try
-                {
-                    await action();
-                    return true;
-                }
-                finally
-                {
-                    await ReleaseLockAsync(lockKey, lockValue);
-                }
-            }
-            return false;
-        }
+        public async Task<bool> TryLockAsync(string lockKey, int expiryMilliseconds, Func<Task> action) => await Locks.TryLockAsync(lockKey, expiryMilliseconds, action);
 
         /// <summary>
         /// 尝试获取锁（带重试机制）
@@ -1491,24 +702,7 @@ namespace BaseCore.Redis
         /// <param name="retryCount">重试次数</param>
         /// <param name="retryDelayMilliseconds">重试间隔（毫秒）</param>
         /// <returns>返回锁的值，如果获取失败返回null</returns>
-        public async Task<string?> AcquireLockWithRetryAsync(string lockKey, int expiryMilliseconds = 30000, int retryCount = 3, int retryDelayMilliseconds = 100)
-        {
-            for (int i = 0; i < retryCount; i++)
-            {
-                var lockValue = Guid.NewGuid().ToString();
-                if (await AcquireLockAsync(lockKey, lockValue, expiryMilliseconds))
-                {
-                    return lockValue;
-                }
-
-                if (i < retryCount - 1)
-                {
-                    await Task.Delay(retryDelayMilliseconds);
-                }
-            }
-
-            return null; // 获取锁失败
-        }
+        public async Task<string?> AcquireLockWithRetryAsync(string lockKey, int expiryMilliseconds = 30000, int retryCount = 3, int retryDelayMilliseconds = 100) => await Locks.AcquireLockWithRetryAsync(lockKey, expiryMilliseconds, retryCount, retryDelayMilliseconds);
 
         /// <summary>
         /// 释放锁（带锁值验证的重载）
@@ -1516,19 +710,7 @@ namespace BaseCore.Redis
         /// <param name="lockKey">锁的键名</param>
         /// <param name="lockValue">锁的唯一标识</param>
         /// <returns>如果释放成功返回true，否则返回false</returns>
-        public async Task<bool> ReleaseLockWithValueAsync(string lockKey, string lockValue)
-        {
-            // 验证锁是否还是自己的
-            var currentValue = await RedisDb.LockQueryAsync(lockKey);
-            if (currentValue != lockValue)
-            {
-                _logger.LogWarning("尝试释放不属于自己的锁，LockKey: {LockKey}, CurrentValue: {CurrentValue}, ExpectedValue: {ExpectedValue}",
-                    lockKey, currentValue, lockValue);
-                return false;
-            }
-
-            return await RedisDb.LockReleaseAsync(lockKey, lockValue);
-        }
+        public async Task<bool> ReleaseLockWithValueAsync(string lockKey, string lockValue) => await Locks.ReleaseLockWithValueAsync(lockKey, lockValue);
 
         #endregion
 
@@ -1540,28 +722,7 @@ namespace BaseCore.Redis
         /// <param name="channel">频道名称（支持字符串或RedisChannel类型）</param>
         /// <param name="message">消息内容</param>
         /// <returns>返回接收到消息的订阅者数量</returns>
-        /// <example>
-        /// <code>
-        /// // 方式1：使用字符串
-        /// await _redisService.PublishAsync("user:notifications", "新用户注册");
-        /// 
-        /// // 方式2：使用RedisChannel（支持模式匹配）
-        /// var channel = new RedisChannel("user:*", RedisChannel.PatternMode.Pattern);
-        /// await _redisService.PublishAsync(channel, "用户事件");
-        /// </code>
-        /// </example>
-        public async Task<long> PublishAsync(RedisChannel channel, string message)
-        {
-            try
-            {
-                return await RedisDb.PublishAsync(channel, message);
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis PUBLISH操作失败，Channel: {Channel}", channel);
-                return -1;
-            }
-        }
+        public async Task<long> PublishAsync(RedisChannel channel, string message) => await PubSub.PublishAsync(channel, message);
 
         /// <summary>
         /// 发布消息到频道（字符串方式）
@@ -1569,20 +730,7 @@ namespace BaseCore.Redis
         /// <param name="channel">频道名称</param>
         /// <param name="message">消息内容</param>
         /// <returns>返回接收到消息的订阅者数量</returns>
-        public async Task<long> PublishAsync(string channel, string message)
-        {
-            try
-            {
-                var channelRedis = RedisChannelHelper.Literal(channel);
-
-                return await PublishAsync(channelRedis, message);
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis PUBLISH操作失败，Channel: {Channel}", channel);
-                return -1;
-            }
-        }
+        public async Task<long> PublishAsync(string channel, string message) => await PubSub.PublishAsync(channel, message);
 
         /// <summary>
         /// 订阅频道
@@ -1590,36 +738,7 @@ namespace BaseCore.Redis
         /// <param name="channel">频道名称（支持字符串或RedisChannel类型）</param>
         /// <param name="handler">消息处理委托，参数：频道、消息</param>
         /// <returns>订阅者对象，可用于取消订阅</returns>
-        /// <example>
-        /// <code>
-        /// // 订阅单个频道
-        /// var subscriber = await _redisService.SubscribeAsync("user:notifications", (channel, message) =>
-        /// {
-        ///     Console.WriteLine($"收到消息：{message}");
-        /// });
-        /// 
-        /// // 订阅模式匹配频道（需要先启用Redis的psubscribe功能）
-        /// var patternChannel = new RedisChannel("user:*", RedisChannel.PatternMode.Pattern);
-        /// var patternSubscriber = await _redisService.SubscribeAsync(patternChannel, (channel, message) =>
-        /// {
-        ///     Console.WriteLine($"模式匹配频道 {channel} 收到消息：{message}");
-        /// });
-        /// </code>
-        /// </example>
-        public async Task<IEnumerable<RedisChannel>> SubscribeAsync(RedisChannel channel, Action<RedisChannel, RedisValue> handler)
-        {
-            try
-            {
-                var subscriber = _connectionMultiplexer.GetSubscriber();
-                await subscriber.SubscribeAsync(channel, handler);
-                return new[] { channel };
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis SUBSCRIBE操作失败，Channel: {Channel}", channel);
-                throw;
-            }
-        }
+        public async Task<IEnumerable<RedisChannel>> SubscribeAsync(RedisChannel channel, Action<RedisChannel, RedisValue> handler) => await PubSub.SubscribeAsync(channel, handler);
 
         /// <summary>
         /// 订阅频道（字符串方式）
@@ -1627,20 +746,7 @@ namespace BaseCore.Redis
         /// <param name="channel">频道名称</param>
         /// <param name="handler">消息处理委托</param>
         /// <returns>订阅者对象</returns>
-        public async Task SubscribeAsync(string channel, Action<RedisChannel, RedisValue> handler)
-        {
-            try
-            {
-                var subscriber = _connectionMultiplexer.GetSubscriber();
-                var channelRedis = RedisChannelHelper.Literal(channel);
-                await subscriber.SubscribeAsync(channelRedis, handler);
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis SUBSCRIBE操作失败，Channel: {Channel}", channel);
-                throw;
-            }
-        }
+        public async Task SubscribeAsync(string channel, Action<RedisChannel, RedisValue> handler) => await PubSub.SubscribeAsync(channel, handler);
 
         /// <summary>
         /// 订阅频道（支持通配符模式）
@@ -1651,107 +757,38 @@ namespace BaseCore.Redis
         /// <remarks>
         /// 注意：使用模式订阅需要使用 PSubscribe 命令
         /// </remarks>
-        public async Task SubscribePatternAsync(string pattern, Action<RedisChannel, RedisValue> handler)
-        {
-            try
-            {
-                var subscriber = _connectionMultiplexer.GetSubscriber();
-                var channel = new RedisChannel(pattern, RedisChannel.PatternMode.Pattern);
-                await subscriber.SubscribeAsync(channel, handler);
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis PSUBSCRIBE操作失败，Pattern: {Pattern}", pattern);
-                throw;
-            }
-        }
+        public async Task SubscribePatternAsync(string pattern, Action<RedisChannel, RedisValue> handler) => await PubSub.SubscribePatternAsync(pattern, handler);
 
         /// <summary>
         /// 取消订阅
         /// </summary>
         /// <param name="channel">频道名称</param>
         /// <param name="handler">可选：要取消的特定处理委托</param>
-        public async Task UnsubscribeAsync(RedisChannel channel, Action<RedisChannel, RedisValue>? handler = null)
-        {
-            try
-            {
-                var subscriber = _connectionMultiplexer.GetSubscriber();
-                await subscriber.UnsubscribeAsync(channel, handler);
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis UNSUBSCRIBE操作失败，Channel: {Channel}", channel);
-                throw;
-            }
-        }
+        public async Task UnsubscribeAsync(RedisChannel channel, Action<RedisChannel, RedisValue>? handler = null) => await PubSub.UnsubscribeAsync(channel, handler);
 
         /// <summary>
         /// 取消订阅（字符串方式）
         /// </summary>
         /// <param name="channel">频道名称</param>
-        public async Task UnsubscribeAsync(string channel, Action<RedisChannel, RedisValue>? handler = null)
-        {
-            try
-            {
-                var subscriber = _connectionMultiplexer.GetSubscriber();
-                var channelRedis = RedisChannelHelper.Literal(channel);
-                await UnsubscribeAsync(channelRedis, handler);
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis UNSUBSCRIBE操作失败，Channel: {Channel}", channel);
-                throw;
-            }
-        }
+        public async Task UnsubscribeAsync(string channel, Action<RedisChannel, RedisValue>? handler = null) => await PubSub.UnsubscribeAsync(channel, handler);
 
         /// <summary>
         /// 取消所有订阅
         /// </summary>
-        public async Task UnsubscribeAllAsync()
-        {
-            try
-            {
-                var subscriber = _connectionMultiplexer.GetSubscriber();
-                await subscriber.UnsubscribeAllAsync();
-            }
-            catch (RedisException ex)
-            {
-                _logger.LogError(ex, "Redis UNSUBSCRIBE ALL操作失败");
-                throw;
-            }
-        }
+        public async Task UnsubscribeAllAsync() => await PubSub.UnsubscribeAllAsync();
 
         /// <summary>
         /// 获取订阅者实例（用于高级订阅操作）
         /// </summary>
         /// <returns>返回ISubscriber实例，可用于批量订阅等高级操作</returns>
-        public ISubscriber GetSubscriber()
-        {
-            return _connectionMultiplexer.GetSubscriber();
-        }
+        public ISubscriber GetSubscriber() => PubSub.GetSubscriber();
 
         /// <summary>
         /// 创建可等待的订阅者（支持异步枚举）
         /// </summary>
         /// <param name="channel">频道名称</param>
         /// <returns>返回ChannelMessageQueue，可以用await foreach消费消息</returns>
-        /// <example>
-        /// <code>
-        /// var queue = await _redisService.CreateSubscriberQueueAsync("notifications");
-        /// await foreach (var message in queue)
-        /// {
-        ///     Console.WriteLine($"收到消息：{message.Message}");
-        /// }
-        /// </code>
-        /// </example>
-        public async Task<ChannelMessageQueue> CreateSubscriberQueueAsync(string channel)
-        {
-            var subscriber = _connectionMultiplexer.GetSubscriber();
-            var channelRedis = RedisChannelHelper.Literal(channel);
-
-            var queue = await subscriber.SubscribeAsync(channelRedis);
-            return queue;
-        }
+        public async Task<ChannelMessageQueue> CreateSubscriberQueueAsync(string channel) => await PubSub.CreateSubscriberQueueAsync(channel);
 
         #endregion
 
@@ -1761,38 +798,13 @@ namespace BaseCore.Redis
         /// 创建批处理操作（管道）
         /// </summary>
         /// <returns>返回IBatch对象，用于批量执行命令</returns>
-        /// <example>
-        /// <code>
-        /// var batch = _redisService.CreateBatch();
-        /// var task1 = batch.StringSetAsync("key1", "value1");
-        /// var task2 = batch.StringSetAsync("key2", "value2");
-        /// batch.Execute();
-        /// await Task.WhenAll(task1, task2);
-        /// </code>
-        /// </example>
-        public IBatch CreateBatch()
-        {
-            return RedisDb.CreateBatch();
-        }
+        public IBatch CreateBatch() => Batches.CreateBatch();
 
         /// <summary>
         /// 创建事务操作
         /// </summary>
         /// <returns>返回ITransaction对象，用于执行事务命令</returns>
-        /// <example>
-        /// <code>
-        /// var trans = _redisService.CreateTransaction();
-        /// trans.AddCondition(Condition.KeyExists("key1"));
-        /// var task1 = trans.StringSetAsync("key2", "value2");
-        /// var task2 = trans.HashSetAsync("hash1", "field1", "value1");
-        /// bool committed = await trans.ExecuteAsync();
-        /// if (committed) await Task.WhenAll(task1, task2);
-        /// </code>
-        /// </example>
-        public ITransaction CreateTransaction()
-        {
-            return RedisDb.CreateTransaction();
-        }
+        public ITransaction CreateTransaction() => Batches.CreateTransaction();
 
         #endregion
 
@@ -1805,7 +817,7 @@ namespace BaseCore.Redis
         /// <returns>返回用冒号连接的缓存键</returns>
         /// <example>
         /// <code>
-        /// var key = _redisService.GenerateKey("user", "profile", userId);
+        /// var key = RedisService.GenerateKey("user", "profile", userId);
         /// // 返回 "user:profile:123"
         /// </code>
         /// </example>
@@ -1818,36 +830,13 @@ namespace BaseCore.Redis
         /// 清空当前数据库（慎用）
         /// </summary>
         /// <returns>是否清空成功</returns>
-        public async Task<bool> FlushDatabaseAsync()
-        {
-            try
-            {
-                await Server.FlushDatabaseAsync(_dbIndex);
-                return true;
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Redis FLUSHDB操作失败，DbIndex: {DbIndex}", _dbIndex);
-                return false;
-            }
-        }
+        public async Task<bool> FlushDatabaseAsync() => await ServerOps.FlushDatabaseAsync();
 
         /// <summary>
         /// 获取当前数据库的键数量
         /// </summary>
         /// <returns>返回键的总数</returns>
-        public async Task<long> GetDatabaseSizeAsync()
-        {
-            try
-            {
-                return await Server.DatabaseSizeAsync(_dbIndex);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Redis DBSIZE操作失败，DbIndex: {DbIndex}", _dbIndex);
-                return -1;
-            }
-        }
+        public async Task<long> GetDatabaseSizeAsync() => await ServerOps.GetDatabaseSizeAsync();
 
         #endregion
 

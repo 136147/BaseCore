@@ -1,4 +1,4 @@
-﻿using Furion;
+using Furion;
 using Furion.DependencyInjection;
 using System;
 using System.Collections.Generic;
@@ -11,8 +11,9 @@ namespace BaseCore.Redis
     /// </summary>
     public class DistributedLockService : RedisService
     {
-        private static int dbIndex = App.GetConfig<int>("Redis:DlsDb");
-
+        /// <summary>
+        /// 分布式锁使用独立的 Redis 库（Redis:DlsDb，默认 3），锁 Key 与业务缓存隔离
+        /// </summary>
         public DistributedLockService() : base(AppSettingsConfigHelper.DlsDb)
         {
 

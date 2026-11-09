@@ -9,18 +9,74 @@
     <IsPackable>true</IsPackable>
     <GenerateDocumentationFile>True</GenerateDocumentationFile>
     <PackageId>BaseCore</PackageId>
+    <!--
+      聚合包不产出 .snupkg：nuspec 模式下 SDK 不会自动收集源文件/符号，
+      打开 IncludeSymbols 会让 pack 直接失败（NU5005：请确保 nuspec 包含源文件和符号文件）。
+      全局 Directory.Packages.props 里的 IncludeSymbols=true 只对普通 SDK 打包的项目生效。
+    -->
+    <IncludeSymbols>false</IncludeSymbols>
   </PropertyGroup>
 
   <!--
-    打包规范说明：
-    本包只输出自己的程序集（lib/net10.0/BaseCore.dll），
-    其余依赖一律通过 NuGet 依赖元数据（ProjectReference / PackageReference）传递，
-    不再把依赖 DLL 塞进 lib 目录 —— 否则使用方会出现重复程序集、版本覆盖、框架程序集冲突等问题。
+    打包规范说明（单包策略）：
+    整个 BaseCore.* 模块树只产出【一个】NuGet 包（本包 BaseCore）。
+    - 19 个模块项目（BaseCore.Base/Biz/Core/DBCore/Dependencies/File/Messaging/Redis）全部 IsPackable=false；
+    - 本包用自定义 nuspec（BaseCore.nuspec）打包，lib/net10.0 下一次性包含 20 个自有程序集
+      （BaseCore.dll + 19 个 BaseCore.*.dll），使用方只需引用 BaseCore 一个包；
+    - Furion / SqlSugar 已迁出为独立仓库（F:\136147\Furion.SqlSugar，版本固定 10.1.1.1），
+      通过 nuspec 的 <dependencies> 声明，安装本包时自动带入，不塞进 lib。
+
+    为什么用自定义 nuspec 而不是让 SDK 自动生成：
+    1) SDK 自动把每个 ProjectReference 写进 nuspec 依赖，即使对端 IsPackable=false
+       （_ProjectReferenceVersions 不看 IsPackable），会产出指向不存在包的坏依赖；
+    2) 依赖清单要精确控制（模块 dll 已塞进 lib，依赖只保留真正的第三方包），自动生成的依赖会随项目结构漂移。
   -->
+  <PropertyGroup>
+    <NuspecFile>$(MSBuildProjectDirectory)\BaseCore.nuspec</NuspecFile>
+    <NuspecBasePath>$(MSBuildProjectDirectory)</NuspecBasePath>
+    <!--
+      让宿主带上 ASP.NET Core 的框架静态资源包（Microsoft.AspNetCore.App.Internal.Assets），
+      否则 /_framework/blazor.web.js 会 404：页面只是静态 SSR 渲染，@onclick 按钮全部没反应。
+      这个属性本该由 Web SDK 在「项目里存在 .razor 内容」时自动置 true，而本项目的界面全在
+      BaseCore.Admin（RCL）里，宿主自己没有 .razor 文件，所以要显式打开。
+    -->
+    <RequiresAspNetWebAssets>true</RequiresAspNetWebAssets>
+  </PropertyGroup>
+
+  <!--
+    nuspec 里的 $version$ / $configuration$ 占位符需要在这里替换。
+    注意：不能在项目体的 PropertyGroup 里写 NuspecProperties，
+    因为 $(PackageVersion) 由 NuGet.Build.Tasks.Pack.targets（在项目体之后导入）设置，
+    那时取值恒为空，会导致 pack 抛 "值不能为 null 或空字符串"。
+  -->
+  <Target Name="SetNuspecProperties" BeforeTargets="GenerateNuspec">
+    <PropertyGroup>
+      <NuspecProperties>version=$(PackageVersion);configuration=$(Configuration)</NuspecProperties>
+    </PropertyGroup>
+  </Target>
+
+  <!--
+    发布时把定时任务调度服务整体落到输出目录的 Job\ 子目录：
+    单机部署只发布 BaseCore 一个目录，把 JobHost:Launch 打开（appsettings）宿主就会拉起 Job\BaseCore.JobHost.exe，
+    停止宿主时一并结束；不想一起跑就保持 Launch=false，Job 目录留着不影响启动。
+  -->
+  <Target Name="PublishJobHostIntoJobFolder" AfterTargets="Publish">
+    <MSBuild Projects="$(MSBuildProjectDirectory)\..\BaseCore.JobHost\BaseCore.JobHost.csproj"
+             Targets="Publish"
+             Properties="Configuration=$(Configuration);TargetFramework=$(TargetFramework);PublishDir=$(PublishDir)Job\;SelfContained=false;PublishSingleFile=false" />
+  </Target>
+
   <ItemGroup>
     <ProjectReference Include="..\BaseCore.Base\BaseCore.Base.Application\BaseCore.Base.Application.csproj" />
     <ProjectReference Include="..\BaseCore.Core\BaseCore.Core.csproj" />
     <ProjectReference Include="..\BaseCore.File\BaseCore.File.Application\BaseCore.File.Application.csproj" />
+    <ProjectReference Include="..\BaseCore.Biz\BaseCore.Biz.Application\BaseCore.Biz.Application.csproj" />
+    <!-- 消息模块（可选）：事务性发件箱 + Maomi.MQ(RabbitMQ)；不接入时删掉这一行与 Program.cs 的 AddBaseCoreMessaging() -->
+    <ProjectReference Include="..\BaseCore.Messaging\BaseCore.Messaging.Application\BaseCore.Messaging.Application.csproj" />
+    <!-- 后台界面（可选包 BaseCore.Admin）；不接入界面时删掉这一行与 Program.cs 的 AddBaseCoreAdmin/MapBaseCoreAdmin 即可 -->
+    <ProjectReference Include="..\BaseCore.Admin\BaseCore.Admin.csproj" />
+    <!-- 定时任务调度宿主（可选）：只在 JobHost:AutoStart=true 时被 Program.cs 用到；也可完全独立部署它自己的 exe -->
+    <ProjectReference Include="..\BaseCore.JobHost\BaseCore.JobHost.csproj" />
   </ItemGroup>
 
   <ItemGroup>
@@ -32,6 +88,9 @@
   <ItemGroup>
     <Content Update="appsettings.json" Pack="false" />
     <Content Update="appsettings.Development.json" Pack="false" />
+    <!-- MinIO 自启动配置：站点启动时由 BaseCore.File 的 MinioServerLauncher 读取并拉起 minio.exe。
+         不带时按“找不到配置文件”处理（跳过自启动），所以对没装 MinIO 的使用方没有副作用。 -->
+    <Content Update="minio.json" Pack="false" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

@@ -1,0 +1,94 @@
+<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://schemas.microsoft.com/packaging/2013/05/nuspec.xsd">
+  <metadata>
+    <id>BaseCore</id>
+    <version>$version$</version>
+    <authors>136147</authors>
+    <copyright>136147</copyright>
+    <readme>readme.md</readme>
+    <description>基于 Furion + SqlSugar 的 .NET 10 多租户 SaaS 基础框架（单包聚合版）。
+
+本包一次性包含全部 BaseCore 模块程序集（宿主的 BaseCore.dll 不在包内，见 files 注释）：
+  BaseCore.Base.*：认证与业务外壳（AuthController、PlatAuthController、CaptchaController 等控制器）；
+  BaseCore.Core：JWT 授权处理器、统一返回、分布式锁事务过滤器、登录缓存；
+  BaseCore.DBCore.*：实体 / DTO / 业务服务 / CodeFirst 初始化（DBInit）；
+  BaseCore.Dependencies：Aspire 默认配置、雪花 ID、日志、配置助手、令牌枚举；
+  BaseCore.File.*：可插拔文件存储（本地磁盘 / MinIO）；
+  BaseCore.Messaging.*：事务性发件箱（SYS_OUTBOX）+ 消费幂等屏障（SYS_MQ_INBOX），传输层用 Maomi.MQ（RabbitMQ）；
+  BaseCore.Redis.*：Redis 封装、分布式锁、登录缓存、流水号。
+
+后台界面是**独立的可选包 BaseCore.Admin**（Razor 类库），未引用它时框架行为完全不变。
+
+Furion 与 SqlSugar 以独立 NuGet 包形式依赖（见 dependencies），版本固定 10.1.1.1；
+其源码已迁出到独立仓库 F:\136147\Furion.SqlSugar（GitHub 136147/Furion.SqlSugar），本仓库不再包含这两个源码目录。
+
+多租户为逻辑隔离（共用数据库 + TenantId 全局查询过滤器），
+SysTenant.DbConnectionString 仅是预留字段，不参与连接切换。</description>
+    <dependencies>
+      <group targetFramework="net10.0">
+        <dependency id="Furion" version="10.1.1.1" />
+        <dependency id="Furion.Extras.Authentication.JwtBearer" version="10.1.1.1" />
+        <dependency id="Furion.Extras.DatabaseAccessor.MongoDB" version="10.1.1.1" />
+        <dependency id="Furion.Extras.DatabaseAccessor.SqlSugar" version="10.1.1.1" />
+        <dependency id="Furion.Extras.ObjectMapper.Mapster" version="10.1.1.1" />
+        <dependency id="SqlSugar" version="10.1.1.1" />
+        <dependency id="Microsoft.AspNetCore.Authentication.JwtBearer" version="10.0.5" />
+        <dependency id="Microsoft.AspNetCore.OpenApi" version="10.0.1" />
+        <!--
+          以下依赖来自模块项目的 PackageReference（Dependencies / Core / Redis / File）。
+          漏写会在下游表现为运行期 FileNotFoundException，例如
+          Could not load file or assembly 'Microsoft.Extensions.ServiceDiscovery'：
+          包内 dll 已引用这些程序集，而 NuGet 只按依赖清单还原。
+        -->
+        <dependency id="AspNetCoreRateLimit" version="5.0.0" />
+        <dependency id="AspNetCoreRateLimit.Redis" version="2.0.0" />
+        <dependency id="Microsoft.Extensions.Caching.StackExchangeRedis" version="10.0.5" />
+        <dependency id="StackExchange.Redis" version="2.12.14" />
+        <dependency id="Minio" version="6.0.5" />
+        <dependency id="Maomi.MQ.RabbitMQ" version="2.3.0" />
+        <dependency id="Yitter.IdGenerator" version="1.0.14" />
+        <dependency id="Microsoft.Extensions.Http.Resilience" version="10.1.0" />
+        <dependency id="Microsoft.Extensions.ServiceDiscovery" version="10.1.0" />
+        <dependency id="OpenTelemetry.Exporter.OpenTelemetryProtocol" version="1.14.0" />
+        <dependency id="OpenTelemetry.Extensions.Hosting" version="1.14.0" />
+        <dependency id="OpenTelemetry.Instrumentation.AspNetCore" version="1.14.0" />
+        <dependency id="OpenTelemetry.Instrumentation.Http" version="1.14.0" />
+        <dependency id="OpenTelemetry.Instrumentation.Runtime" version="1.14.0" />
+      </group>
+    </dependencies>
+    <frameworkReferences>
+      <group targetFramework="net10.0">
+        <frameworkReference name="Microsoft.AspNetCore.App" />
+      </group>
+    </frameworkReferences>
+  </metadata>
+  <files>
+    <!--
+      只收集“可被下游复用”的模块程序集，刻意排除宿主 BaseCore.dll：
+      宿主带 Program.cs（入口点）与 appsettings.json，下游引用它只会引入一个不能运行、
+      又可能被误当作 Web 入口的 dll；同时避免下游把 BaseCore.dll 当依赖加载时
+      触发 Furion 的 reference 扫描连坐（一个程序集类型枚举失败会整体丢弃其类型）。
+      这里用显式通配而不是 BaseCore*.dll，就是为了让 BaseCore.dll 天然落在范围外；
+      新增模块时把前缀补进来即可（BaseCore.Admin 是可选包，不在本包内）。
+    -->
+    <file src="bin\$configuration$\net10.0\BaseCore.Base*.dll" target="lib/net10.0" />
+    <file src="bin\$configuration$\net10.0\BaseCore.Biz*.dll" target="lib/net10.0" />
+    <file src="bin\$configuration$\net10.0\BaseCore.Core.dll" target="lib/net10.0" />
+    <file src="bin\$configuration$\net10.0\BaseCore.DBCore*.dll" target="lib/net10.0" />
+    <file src="bin\$configuration$\net10.0\BaseCore.Dependencies.dll" target="lib/net10.0" />
+    <file src="bin\$configuration$\net10.0\BaseCore.File*.dll" target="lib/net10.0" />
+    <file src="bin\$configuration$\net10.0\BaseCore.Messaging*.dll" target="lib/net10.0" />
+    <file src="bin\$configuration$\net10.0\BaseCore.Redis*.dll" target="lib/net10.0" />
+
+    <!-- 包自述文件（Directory.Packages.props 里 PackageReadmeFile=readme.md，必须落在包根） -->
+    <file src="..\readme.md" target="" />
+
+    <!-- 只有开启 GenerateDocumentationFile 的项目才有 xml；BaseCore.Core 与 BaseCore.Dependencies 没有 -->
+    <file src="bin\$configuration$\net10.0\BaseCore.Base*.xml" target="lib/net10.0" />
+    <file src="bin\$configuration$\net10.0\BaseCore.Biz*.xml" target="lib/net10.0" />
+    <file src="bin\$configuration$\net10.0\BaseCore.DBCore*.xml" target="lib/net10.0" />
+    <file src="bin\$configuration$\net10.0\BaseCore.File*.xml" target="lib/net10.0" />
+    <file src="bin\$configuration$\net10.0\BaseCore.Messaging*.xml" target="lib/net10.0" />
+    <file src="bin\$configuration$\net10.0\BaseCore.Redis*.xml" target="lib/net10.0" />
+  </files>
+</package>

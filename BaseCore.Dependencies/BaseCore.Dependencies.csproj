@@ -1,14 +1,14 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
     <IsAspireSharedProject>true</IsAspireSharedProject>
   </PropertyGroup>
   
   <ItemGroup>
-    <PackageReference Include="System.Drawing.Common" />
     <PackageReference Include="Yitter.IdGenerator" />
 	<FrameworkReference Include="Microsoft.AspNetCore.App" />
 
@@ -23,11 +23,17 @@
   </ItemGroup>
   
   <ItemGroup>
-    <ProjectReference Include="..\Furion\Furion.Extras.Authentication.JwtBearer\Furion.Extras.Authentication.JwtBearer.csproj" />
-    <ProjectReference Include="..\Furion\Furion.Extras.DatabaseAccessor.MongoDB\Furion.Extras.DatabaseAccessor.MongoDB.csproj" />
-    <ProjectReference Include="..\Furion\Furion.Extras.DatabaseAccessor.SqlSugar\Furion.Extras.DatabaseAccessor.SqlSugar.csproj" />
-    <ProjectReference Include="..\Furion\Furion.Extras.ObjectMapper.Mapster\Furion.Extras.ObjectMapper.Mapster.csproj" />
-    <ProjectReference Include="..\Furion\Furion\Furion.csproj" />
+    <!--
+      Furion / SqlSugar 已迁出为独立仓库 F:\136147\Furion.SqlSugar（版本固定 10.1.1.1），
+      通过本地 NuGet 源（见仓库根 nuget.config）引用，本仓库不再保留它们的源码项目。
+      升级方式：在迁出仓库改源码 → 递增版本 → dotnet pack → 改 Directory.Packages.props 的版本号 →
+      清理 ~/.nuget/packages 下对应版本缓存 → dotnet restore。
+    -->
+    <PackageReference Include="Furion" />
+    <PackageReference Include="Furion.Extras.Authentication.JwtBearer" />
+    <PackageReference Include="Furion.Extras.DatabaseAccessor.MongoDB" />
+    <PackageReference Include="Furion.Extras.DatabaseAccessor.SqlSugar" />
+    <PackageReference Include="Furion.Extras.ObjectMapper.Mapster" />
 
   </ItemGroup>
   

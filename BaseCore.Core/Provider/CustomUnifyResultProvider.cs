@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Text;
 
 namespace BaseCore.Core.Provider
@@ -47,6 +48,17 @@ namespace BaseCore.Core.Provider
         /// <returns></returns>
         public IActionResult OnException(ExceptionContext context, ExceptionMetadata metadata)
         {
+            // 业务异常（BusinessException）是「预期内的失败」：按约定返回 HTTP 200 + 业务码，
+            // 不写错误日志（否则告警规则会被正常的业务拒绝刷屏），前端据 bizCode 精准分支。
+            if (context.Exception is BusinessException business)
+            {
+                return new JsonResult(ApiResponse(StatusCodes.Status200OK, false, data: business.Payload, errors: business.Message, bizCode: business.BizCode)
+                    , UnifyContext.GetSerializerSettings(context))
+                {
+                    StatusCode = StatusCodes.Status200OK
+                };
+            }
+
             // 记录日志
             LogSaveHelper.LogSaveError(context.Exception, metadata.Errors.ToStringN());
 
@@ -134,7 +146,7 @@ namespace BaseCore.Core.Provider
         /// <param name="data"></param>
         /// <param name="errors"></param>
         /// <returns></returns>
-        public static ApiRepData<object> ApiResponse(int statusCode, bool succeeded = default, object? data = default, object? errors = default)
+        public static ApiRepData<object> ApiResponse(int statusCode, bool succeeded = default, object? data = default, object? errors = default, string? bizCode = null)
         {
             return new ApiRepData<object>
             {
@@ -143,7 +155,10 @@ namespace BaseCore.Core.Provider
                 Data = data,
                 Message = errors,
                 Extras = UnifyContext.Take(),
-                Timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+                Timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                BizCode = bizCode,
+                // 让前端报错时能直接贴出一个可 grep 的链路号；未启用 OTel 时退回 HttpContext.TraceIdentifier
+                TraceId = Activity.Current?.Id
             };
         }
     }

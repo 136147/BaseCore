@@ -1,5 +1,10 @@
-﻿using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Hosting.StaticWebAssets;
 using System.Security.Claims;
+using BaseCore.Admin.Extensions;
+using BaseCore.Files.Application.Extensions;
+using BaseCore.JobHost;
+using BaseCore.Messaging;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -14,7 +19,47 @@ builder.Services.AddOpenApi();
 
 builder.AddCustomInit();
 
+// MinIO 随站点启动：读取站点根目录的 minio.json（不存在或 Enabled=false 时跳过），
+// 站点启动时拉起 minio.exe，站点停止时一并结束（StopWithSite=true 时）。
+// 说明：本项目走 WebApplicationBuilder + Furion 的 builder.Inject()（IWebHostBuilder 重载），
+// 那条路径不会自动登记 IHostedService，所以由模块扩展方法显式 AddHostedService。
+builder.Services.AddFileStorageModule();
+
+// 后台界面（可选包 BaseCore.Admin）：BootstrapBlazor + Cookie 认证 + 会话桥。
+// 不接入时删掉这一行与下面的 MapBaseCoreAdmin() 即可，框架 API 不受影响。
+builder.Services.AddBaseCoreAdmin();
+
+// 消息模块（可选包 BaseCore.Messaging）：事务性发件箱（SYS_OUTBOX）+ 消费幂等屏障（SYS_MQ_INBOX）+ Maomi.MQ(RabbitMQ)。
+// 配置节 Messaging:Enabled=false（默认）时什么都不注册，没装 RabbitMQ 的环境照样能启动。
+builder.AddBaseCoreMessaging();
+
+// 定时任务调度（可选）：两种随宿主启动的方式，二选一（默认都关）。
+//   JobHost:AutoStart=true → 把 Quartz 调度服务挂在宿主进程内跑（不监听端口，最省资源）；
+//   JobHost:Launch=true    → 拉起程序目录下 Job\BaseCore.JobHost.exe（带独立界面，单机部署最省心）。
+if (builder.Configuration.GetValue<bool>($"{BaseCore.JobHost.JobHostOptions.SectionName}:AutoStart"))
+{
+    builder.Services.AddBaseCoreJobHost(builder.Configuration);
+    Console.WriteLine("[BaseCore] 定时任务调度已在进程内启用（JobHost:AutoStart=true）。");
+}
+
+if (builder.Configuration.GetValue<bool>($"{BaseCore.JobHost.JobHostOptions.SectionName}:Launch"))
+{
+    builder.Services.AddBaseCoreJobHostLauncher(builder.Configuration);
+    Console.WriteLine("[BaseCore] 随宿主启动独立调度服务（JobHost:Launch=true，目录 Job\\）。");
+}
+
 var app = builder.Build().UseDefaultServiceProvider();  // Furion 4.9.4.9+ 支持
+
+// 静态 Web 资源：直接运行 `dotnet build` 的产物（未 publish、且 ASPNETCORE_ENVIRONMENT 不是 Development）时，
+// 框架不会自动加载静态 Web 资源清单。此时 `_content/**`（Razor 类库的 css/js）与 `_framework/**`
+// （blazor.web.js）会返回「200 + 空响应且没有 Content-Type」：浏览器拿不到样式，界面是一堆裸 HTML；
+// 也拿不到 Blazor 运行时，所有 @onclick 按钮点了都没反应。表现为「前端界面没样式」。
+// 清单就放在程序目录时这里显式启用一次；publish 输出（wwwroot 已合并）没有清单，行为不变。
+var staticWebAssetsManifest = Path.Combine(AppContext.BaseDirectory, "BaseCore.staticwebassets.runtime.json");
+if (!app.Environment.IsDevelopment() && File.Exists(staticWebAssetsManifest))
+{
+    StaticWebAssetsLoader.UseStaticWebAssets(app.Environment, app.Configuration);
+}
 
 // Configure the HTTP request pipeline.
 //app.UseExceptionHandler();
@@ -26,7 +71,10 @@ if (app.Environment.IsDevelopment())
 
 app.AddCustomInit();
 
-app.MapGet("/", () => "首页");
+// 挂载后台界面：/admin/**（登录页、18 个管理页面、登录/登出端点）
+app.MapBaseCoreAdmin();
+
+app.MapGet("/", () => Results.Redirect("/admin"));
 
 app.MapDefaultEndpoints();
 

@@ -1,14 +1,15 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
     <GenerateDocumentationFile>True</GenerateDocumentationFile>
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\BaseCore.DBCore\BaseCore.DbCore.Model\BaseCore.DBCore.Model.csproj" />
+    <ProjectReference Include="..\..\BaseCore.DBCore\BaseCore.DBCore.Model\BaseCore.DBCore.Model.csproj" />
     <ProjectReference Include="..\..\BaseCore.Dependencies\BaseCore.Dependencies.csproj" />
   </ItemGroup>
 

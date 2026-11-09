@@ -1,4 +1,4 @@
-﻿using StackExchange.Redis;
+using StackExchange.Redis;
 using System;
 using System.Collections.Generic;
 using System.Reflection;
@@ -15,6 +15,16 @@ namespace BaseCore
         private static readonly JsonSerializerOptions _jsonOptions = new()
         {
             PropertyNameCaseInsensitive = true
+        };
+
+        /// <summary>
+        /// 写入 Redis 时用的序列化选项：中文等非 ASCII 字符按 UTF-8 原样写入，
+        /// 不再被默认编码器转成 \uXXXX 转义（否则用 redis 客户端看缓存值全是转义序列，像乱码）。
+        /// 反序列化不受影响，编码器只作用于写入。
+        /// </summary>
+        private static readonly JsonSerializerOptions _jsonWriteOptions = new()
+        {
+            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
         };
 
         /// <summary>
@@ -125,8 +135,8 @@ namespace BaseCore
                 }
                 else
                 {
-                    // 复杂类型序列化为 JSON
-                    var value = JsonSerializer.Serialize(prop.GetValue(obj));
+                    // 复杂类型序列化为 JSON（用宽松编码器，中文原样写入，Redis 里直接可读）
+                    var value = JsonSerializer.Serialize(prop.GetValue(obj), _jsonWriteOptions);
                     entries.Add(new HashEntry(prop.Name, value));
                 }
             }

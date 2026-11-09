@@ -33,29 +33,29 @@ namespace BaseCore.Core.Service.Temp
         /// <summary>
         /// 删除某个MstId下的数据
         /// </summary>
-        /// <param name="ids"></param>
+        /// <param name="request">request body</param>
         /// <returns></returns>
-        [HttpGet]
-        public async Task<bool> DelByMstId(decimal mstId)
+        [HttpPost]
+        public async Task<bool> DelByMstId(MstIdRequest request)
         {
-            return await BaseMstService.DelByMstId(mstId);
+            return await BaseMstService.DelByMstId(request.MstId);
         }
 
         /// <summary>
         /// 保存列表，包括新增删除修改
         /// </summary>
-        /// <param name="ids"></param>
+        /// <param name="request">request body</param>
         /// <returns></returns>
-        [HttpGet]
-        public async Task<List<BaseMstOutDto>> GetByMstId(decimal mstId)
+        [HttpPost]
+        public async Task<List<BaseMstOutDto>> GetByMstId(MstIdRequest request)
         {
-            return await BaseMstService.GetByMstId(mstId);
+            return await BaseMstService.GetByMstId(request.MstId);
         }
 
         /// <summary>
         /// 保存列表，包括新增删除修改
         /// </summary>
-        /// <param name="ids"></param>
+        /// <param name="request">request body</param>
         /// <returns></returns>
         [HttpPost]
         public async Task<bool> SaveMst(BaseMstListSaveDto<BaseMstSaveDto> data)
@@ -66,7 +66,7 @@ namespace BaseCore.Core.Service.Temp
         /// <summary>
         /// 新增列表
         /// </summary>
-        /// <param name="ids"></param>
+        /// <param name="request">request body</param>
         /// <returns></returns>
         [HttpPost]
         public async Task<bool> AddMst(BaseMstListSaveDto<BaseMstSaveDto> data)
@@ -77,23 +77,23 @@ namespace BaseCore.Core.Service.Temp
         /// <summary>
         /// 删除批量
         /// </summary>
-        /// <param name="ids"></param>
+        /// <param name="request">request body</param>
         /// <returns></returns>
         [HttpPost]
-        public async Task<bool> Dels(List<decimal> ids)
+        public async Task<bool> Dels(IdsRequest request)
         {
-            return await BaseMstService.DelByIdsAsync(ids);
+            return await BaseMstService.DelByIdsAsync(request.Ids);
         }
 
         /// <summary>
         /// 获取单个
         /// </summary>
-        /// <param name="id"></param>
+        /// <param name="request">request body</param>
         /// <returns></returns>
-        [HttpGet]
-        public async Task<BaseMstOutDto> Get(decimal id)
+        [HttpPost]
+        public async Task<BaseMstOutDto> Get(IdRequest request)
         {
-            return await BaseMstService.GetByIdAsync(id);
+            return await BaseMstService.GetByIdAsync(request.Id);
         }
 
         /// <summary>
@@ -124,9 +124,9 @@ namespace BaseCore.Core.Service.Temp
         /// <param name="data"></param>
         /// <returns></returns>
         [HttpPost]
-        public async Task<bool> Upds(List<BaseMstSaveDto> data)
+        public async Task<bool> Upds(UpdsRequest<BaseMstSaveDto> data)
         {
-            return await BaseMstService.UpdsAsync(data);
+            return await BaseMstService.UpdsAsync(data.Datas);
         }
 
     }

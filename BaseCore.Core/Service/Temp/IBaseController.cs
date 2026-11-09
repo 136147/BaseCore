@@ -28,10 +28,10 @@ namespace BaseCore
         /// <summary>
         /// 获取单条数据
         /// </summary>
-        /// <param name="id"></param>
+        /// <param name="request">request body</param>
         /// <returns></returns>
-        [HttpGet]
-        Task<TOut> Get(decimal id);
+        [HttpPost]
+        Task<TOut> Get(IdRequest request);
 
         /// <summary>
         /// 分页数据
@@ -55,15 +55,15 @@ namespace BaseCore
         /// <param name="data"></param>
         /// <returns></returns>
         [HttpPost]
-        Task<bool> Upds(List<TSave> data);
+        Task<bool> Upds(UpdsRequest<TSave> data);
 
         /// <summary>
         /// 删除
         /// </summary>
-        /// <param name="ids"></param>
+        /// <param name="request">request body</param>
         /// <returns></returns>
         [HttpPost]
-        Task<bool> Dels(List<decimal> ids);
+        Task<bool> Dels(IdsRequest request);
     }
 
     /// <summary>
@@ -92,18 +92,18 @@ namespace BaseCore
         /// <summary>
         /// 获取mstId的数据列表
         /// </summary>
-        /// <param name="mstId"></param>
+        /// <param name="request">request body</param>
         /// <returns></returns>
-        [HttpGet]
-        Task<List<TOut>> GetByMstId(decimal mstId);
+        [HttpPost]
+        Task<List<TOut>> GetByMstId(MstIdRequest request);
 
         /// <summary>
         /// 删除mstId的数据列表
         /// </summary>
-        /// <param name="mstId"></param>
+        /// <param name="request">request body</param>
         /// <returns></returns>
-        [HttpGet]
-        Task<bool> DelByMstId(decimal mstId);
+        [HttpPost]
+        Task<bool> DelByMstId(MstIdRequest request);
 
     }
 

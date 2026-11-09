@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <GenerateDocumentationFile>True</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);1591</NoWarn>
+  </PropertyGroup>
+
+  <!--
+    消息模块（Messaging）= 事务性发件箱（SYS_OUTBOX）+ 消费幂等屏障（SYS_MQ_INBOX），
+    传输层用 Maomi.MQ（RabbitMQ）。
+    - 只依赖 DBCore 的实体/连接能力，以及 Maomi.MQ 的发布/消费抽象；
+    - 不反向被 DBCore、Biz 引用：宿主自己引它（Program.cs 调 AddBaseCoreMessaging()）。
+  -->
+  <ItemGroup>
+    <ProjectReference Include="..\..\BaseCore.DBCore\BaseCore.DBCore.Domain\BaseCore.DBCore.Domain.csproj" />
+    <ProjectReference Include="..\..\BaseCore.DBCore\BaseCore.DBCore.ViewModel\BaseCore.DBCore.ViewModel.csproj" />
+    <!--
+      日志队列复用 Core 里的 ISystemLogWriter 抽象（过滤器只认这个接口）：本模块引用 Core，
+      Core 不反向引用 Messaging，不存在循环依赖。
+    -->
+    <ProjectReference Include="..\..\BaseCore.Core\BaseCore.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 传输层：Maomi.MQ 的 RabbitMQ 实现（原生 net10.0；聚合包 Maomi.MQ 停在 2.1.0，会拉低 Core，故直接引实现包） -->
+    <PackageReference Include="Maomi.MQ.RabbitMQ" />
+  </ItemGroup>
+
+</Project>
