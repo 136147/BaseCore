@@ -17,7 +17,7 @@
     // ⚠️ .NET 8+ 环境下，密钥长度必须大于 32 个字符（建议 64 位以上）
     // ⚠️ 生产环境请使用复杂字符串，建议包含大小写字母、数字、特殊符号
     // ⚠️ 密钥泄露等同于账号体系崩溃，请妥善保管（建议使用环境变量或密钥保管库）
-    "IssuerSigningKey": "YourSuperSecureSecretKeyThatIsAtLeast32CharactersLong!@#$%FTApp",
+    "IssuerSigningKey": "-----BEGIN PUBLIC KEY-----\nMIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAwea71+snQk/KBSYsI07b\n8cgKxC3ePzD6J1VihQM+IILzRLtyfDoj9vU5LStgq1mUryDSIjotDcfgXK3LrSB5\nEUo0FUYP9Y2nsl2wWJ7oxJD5c7QJ/wkio8SgPWVeN1yLUIi02zyeqfzla78RlWxc\nThPkxl0BzBUW/1CNLwPt7xouayBnDww4WVmPS1kebaQahaX4TKe7jIY8UtQdbMfY\nzbR903Uc8e6l6xW24ABw9es4EB3g36s9vcM88SngsuqQaeqUukCtR9I1GRpc0k4W\nWyCY95QCAMg9RAot//tVruka3kvVRJFmI9QLw0yxKQQNi6FYUhznweD2ediwGhT0\nQQCd/NfllFfEmE6AddDuOwqW+7kmtQ7IXUWBzvUf1oGE0OXVirNtbOYa+A7Kxnjo\nuomohNEE4pHC9q8I7ol9PKOujTgu34hcEorFH0K1dWDIGtntKFc8qKaX/5p+Nxgr\nZrQujnA7OetqtkzLZPLzo6d2nNI/nyBkoHqvd62D17mpAgMBAAE=\n-----END PUBLIC KEY-----",
 
     // ========== 签发方验证配置 ==========
 
@@ -53,9 +53,11 @@
 
     // Token 过期时间
     // 单位：分钟
-    // 建议：普通业务接口 30-120 分钟，管理后台可设置更短 15-30 分钟
-    // 配合 RefreshToken 使用，可以实现无感刷新体验
-    "ExpiredTime": 10,
+    // 当前取值 120 分钟（2 小时）：管理后台用户反馈“登录后闲置没多久就被踢回登录页”，
+    // 而界面侧的主动续期是“请求触发”的（闲置时没有请求就不会续期），所以把访问令牌本身放宽到 2 小时。
+    // 配合 RefreshToken（RfExpiredDay）与 JwtHandler 的自动续期，正常使用不会中断；
+    // 需要更短的安全窗口时改回 30 左右，并给界面加定时心跳后再缩短。
+    "ExpiredTime": 120,
 
     // RefreshToken 过期时间
     // 单位：天
@@ -76,7 +78,26 @@
     // HS512: HMAC-SHA512，更安全但稍慢
     // RS256: RSA-SHA256，非对称加密，适合微服务架构
     // 单体应用推荐：HS256 或 HS512
-    "Algorithm": "HS256",
+    // 跨服务/微服务：改 RS256，IssuerSigningKey 填【公钥 PEM】、IssuerSigningPrivateKey 填【私钥 PEM】，
+    //   下游不再共享对称密钥，改为从 /.well-known/jwks.json 取公钥校验；
+    //   轮换时把新公钥同时写进 RsaPublicKeys，等旧令牌过期后再删旧公钥即可（按 kid 匹配）。
+    "Algorithm": "RS256",
+
+    // 公钥标识（可选）。留空时按公钥内容 SHA256 前 16 位自动生成，同一把钥匙恒定。
+    // 双密钥轮换期间，新旧令牌分别带各自的 kid，验证端按 kid 选公钥。
+    "Kid": "bc-2026a",
+
+    // 私钥文件（相对内容根，或绝对路径）：启动时读入并覆盖 IssuerSigningPrivateKey，私钥不写进 json、不进仓库。
+    "IssuerSigningPrivateKeyFile": "secrets/jwt-private.pem",
+
+    // 额外受信公钥（PEM 字符串数组，可选）。典型用途：密钥轮换过渡期同时信任新旧两把公钥。
+    // 仅非对称算法（RS*/PS*/ES*）生效；HS256 下留空即可。
+    "RsaPublicKeys": [],
+
+    // 私钥 PEM（仅非对称算法需要）。
+    // ⚠️ HS256 下【不要】写这个键：Furion 取的是 `IssuerSigningPrivateKey ?? IssuerSigningKey`，
+    // 写成空串会优先取到空串，签出来的令牌没有签名段（两段），登录时生成 RefreshToken 直接抛
+    // IndexOutOfRangeException。要用 RS256 时再补： "IssuerSigningPrivateKey": "-----BEGIN PRIVATE KEY-----...",
 
     // ========== 其他配置 ==========
 
