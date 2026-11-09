@@ -1,0 +1,55 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);1591</NoWarn>
+    <RootNamespace>BaseCore.JobHost</RootNamespace>
+    <AssemblyName>BaseCore.JobHost</AssemblyName>
+    <UserSecretsId>basecore-jobhost</UserSecretsId>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- 调度：Quartz 直连数据库（版本由 Directory.Packages.props 集中管理） -->
+    <PackageReference Include="Quartz" />
+    <PackageReference Include="Quartz.Extensions.DependencyInjection" />
+    <PackageReference Include="Quartz.Extensions.Hosting" />
+    <!-- 数据访问：SqlSugar（本地迁出分支包，自带 PostgreSQL 驱动 Npgsql） -->
+    <PackageReference Include="SqlSugar" />
+    <!-- 雪花 Id（SYS_JOB.Id 无自增，需要自己生成） -->
+    <PackageReference Include="Yitter.IdGenerator" />
+    <!-- 传递引用 System.IdentityModel.Tokens.Jwt（验签 BaseCore 的 JWT） -->
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 页面不放到 wwwroot：避免被 StaticWebAssets 收进 BaseCore 的静态资源清单 -->
+    <None Update="Pages\login.html">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Update="Pages\jobs.html">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+
+  <ItemGroup>
+    <!--
+      jwt.json 由 Web SDK 默认的 **/*.json（Content, PreserveNewest）规则复制到输出目录。
+      这里显式禁掉「发布复制」：BaseCore 通过 BaseCore.Core 也会往发布目录放同名 jwt.json，
+      两份不同来源的同名文件会让 BaseCore 的 dotnet publish 撞 NETSDK1152。
+      独立发布 JobHost 时的复制由下面的 JobHostCopyJwtToPublishDir 目标补回来。
+    -->
+    <Content Update="jwt.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>Never</CopyToPublishDirectory>
+    </Content>
+  </ItemGroup>
+
+  <Target Name="JobHostCopyJwtToPublishDir" AfterTargets="Publish" Condition="Exists('$(MSBuildProjectDirectory)\jwt.json')">
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\jwt.json" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
+  </Target>
+
+</Project>

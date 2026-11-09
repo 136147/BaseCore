@@ -1,0 +1,1013 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>定时任务 - BaseCore JobHost</title>
+  <!-- 外观与后台保持一致：直接复用 BaseCore.Admin 的两份样式（跨站 <link> 不受 CORS 限制，服务端是 200），
+       本页只补 JobHost 特有的骨架（弹窗显隐、表格可读性、toast），不另写一套主题。 -->
+  <link rel="stylesheet" href="{{BASECORE_BASE_URL}}/_content/BootstrapBlazor/css/bootstrap.blazor.bundle.min.css" />
+  <link rel="stylesheet" href="{{BASECORE_BASE_URL}}/_content/BaseCore.Admin/app.css" />
+  <style>
+    * { box-sizing: border-box; }
+    /* 整页固定一屏：查询条/分页常驻，只有表格区域滚动，表头吸顶（与后台网格一致，页面本身不出现整页滚动条） */
+    html, body { height: 100%; }
+    body {
+      display: flex; flex-direction: column; margin: 0; padding: 12px 16px 14px;
+      background: #f4f6fa; color: #1f2937; overflow: hidden;
+      font-family: system-ui, "Microsoft YaHei", "PingFang SC", sans-serif; font-size: .84rem;
+    }
+    /* 页头沿用后台的 .bc-page-head / .bc-page-titles / .bc-page-actions 结构；
+       这里的标题 + 说明要竖排，所以显式指定列方向（app.css 的 .bc-page-titles 是横向 flex） */
+    .bc-page-head {
+      display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between;
+      gap: .5rem; margin-bottom: .6rem; flex: 0 0 auto;
+    }
+    .bc-page-titles { display: flex; flex-direction: column; gap: .1rem; }
+    .bc-page-titles h2 { margin: 0; font-size: 1.15rem; }
+    .bc-job-meta { color: #6b7280; font-size: .78rem; line-height: 1.6; }
+    .bc-page-actions .btn { white-space: nowrap; }
+
+    /* 卡片撑满剩余高度：查询条与分页固定，表格区域自己滚（后台网格就是这种「定高 + 内部滚动」） */
+    .bc-card { flex: 1 1 auto; min-height: 0; padding: 0; gap: 0; overflow: hidden; }
+    /* 后台网格是 fixed 布局（列宽由 grid.js 量化写入）；本页列多且不需要拖拽，auto + 最小宽度更好读 */
+    .bc-table-wrap {
+      flex: 1 1 auto; min-height: 0; overflow: auto; max-width: 100%;
+      border: 0; border-radius: 0;
+    }
+    .bc-table-wrap .bc-table { table-layout: auto; width: 100%; min-width: 1080px; }
+    .bc-table thead th { position: sticky; top: 0; z-index: 2; }
+    .bc-table tbody tr:hover { background: #f9fbff; }
+    .bc-table td, .bc-table th { vertical-align: top; }
+    .bc-job-mono { font-family: ui-monospace, SFMono-Regular, Consolas, "Courier New", monospace; font-size: .78rem; }
+    .bc-job-ellipsis { max-width: 20rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .bc-job-nowrap { white-space: nowrap; }
+
+    /* 状态标签沿用后台的 .bc-tag，这里只补语义配色（app.css 里没有 .bc-tag-* 变体） */
+    .bc-tag-ok { background: #dcfce7; color: #15803d; }
+    .bc-tag-bad { background: #fee2e2; color: #b91c1c; }
+    .bc-tag-none { background: #f3f4f6; color: #6b7280; }
+    .bc-tag-on { background: #dbeafe; color: #1d4ed8; }
+    .bc-tag-off { background: #f3f4f6; color: #6b7280; }
+    .bc-link-danger { color: #dc2626; }
+    .bc-job-empty { padding: 2rem; text-align: center; color: #9ca3af; }
+    .bc-col-actions { white-space: nowrap; }
+    .bc-col-actions .btn { padding: .1rem .35rem; }
+
+    /* app.css 里的 .bc-modal-mask 是「渲染即显示」，本页沿用 .show 开关 */
+    .bc-modal-mask { display: none; }
+    .bc-modal-mask.show { display: flex; align-items: flex-start; padding: 36px 16px; overflow: auto; }
+    .bc-job-modal { max-width: 800px; }
+    .bc-job-modal-wide { max-width: 1080px; }
+    .bc-modal-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+    .bc-modal-head h3 { margin: 0; font-size: 1rem; font-weight: 600; }
+    /* 右上角关闭：只有点它、点「取消」或保存成功才会关窗——点遮罩/按 Esc 不关，避免填写到一半内容被丢掉 */
+    .bc-job-modal-close {
+      border: 0; background: transparent; padding: 0 .2rem; line-height: 1; font-size: 1.2rem;
+      color: #9ca3af; cursor: pointer;
+    }
+    .bc-job-modal-close:hover { color: #374151; }
+    .bc-modal-body { padding: .95rem 1.1rem; }
+    .bc-modal-foot { padding: .75rem 1.1rem; display: flex; justify-content: flex-end; gap: .5rem; }
+
+    /* 表单：两列网格，长文本跨整行；控件外观与后台表单一致 */
+    .bc-job-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .7rem 1rem; }
+    .bc-job-form .full { grid-column: 1 / -1; }
+    #editorMask label { display: block; font-size: .78rem; color: #4b5563; }
+    #editorMask input, #editorMask select, #editorMask textarea {
+      width: 100%; margin-top: .22rem; padding: .3rem .5rem; font-size: .84rem; font-family: inherit;
+      color: #1f2937; border: 1px solid #d1d5db; border-radius: .35rem; outline: none; background: #fff;
+    }
+    #editorMask textarea {
+      min-height: 62px; resize: vertical;
+      font-family: ui-monospace, Consolas, "Courier New", monospace; font-size: .78rem;
+    }
+    #editorMask input:focus, #editorMask select:focus, #editorMask textarea:focus {
+      border-color: #2563eb; box-shadow: 0 0 0 .18rem rgba(37, 99, 235, .14);
+    }
+    .bc-job-hint { margin-top: .2rem; font-size: .72rem; color: #9ca3af; line-height: 1.5; }
+    .bc-job-checks { display: flex; align-items: center; gap: .4rem; margin-top: .9rem; font-size: .84rem; color: #374151; }
+    /* 保存失败的错误条：吸在弹窗内容顶部（表单 17 个字段，放最底部用户不往下滚就看不见），
+       空内容时不占位、不显示背景 */
+    .bc-job-err { position: sticky; top: 0; z-index: 3; margin: 0; padding: 0; font-size: .8rem; color: #b91c1c; line-height: 1.6; border-radius: .35rem; }
+    .bc-job-err:not(:empty) { margin-bottom: .7rem; padding: .45rem .6rem; background: #fef2f2; border: 1px solid #fecaca; }
+
+    /* 顶部提示条与 toast：沿用后台的告警配色，但只在本页显示 */
+    .bc-job-banner {
+      display: none; margin-bottom: .7rem; padding: .5rem .8rem; border-radius: .4rem; flex: 0 0 auto;
+      background: #fff7ed; border: 1px solid #fdba74; color: #9a3412; line-height: 1.7; font-size: .8rem;
+    }
+    .bc-job-banner.show { display: block; }
+    .bc-job-banner a { color: #c2410c; }
+    .bc-job-toast {
+      position: fixed; left: 50%; top: 18px; transform: translateX(-50%); z-index: 2000;
+      background: #111827; color: #fff; padding: .5rem 1rem; border-radius: .4rem; font-size: .84rem;
+      opacity: 0; pointer-events: none; transition: opacity .2s; max-width: 80vw;
+    }
+    .bc-job-toast.show { opacity: .95; }
+    .bc-job-toast.bad { background: #b91c1c; }
+
+    /* 快捷查询条 + 分页：与后台网格的查询条/分页控件同尺寸、同配色 */
+    .bc-job-toolbar {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: .5rem; padding: .6rem .75rem; border-bottom: 1px solid #eef1f5; flex: 0 0 auto;
+    }
+    .bc-job-search { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; }
+    .bc-job-search input {
+      width: 15rem; max-width: 60vw; padding: .3rem .5rem; font-size: .84rem;
+      border: 1px solid #d1d5db; border-radius: .35rem; outline: none;
+    }
+    .bc-job-search input:focus { border-color: #2563eb; box-shadow: 0 0 0 .18rem rgba(37, 99, 235, .14); }
+    .bc-job-toolbar-right { display: flex; align-items: center; gap: .45rem; }
+    .bc-job-pager {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end;
+      gap: .5rem; padding: .55rem .75rem; border-top: 1px solid #eef1f5; font-size: .8rem; color: #4b5563;
+      flex: 0 0 auto;
+    }
+    .bc-job-pager select {
+      width: auto; padding: .25rem .4rem; font-size: .8rem;
+      border: 1px solid #d1d5db; border-radius: .35rem; background: #fff;
+    }
+    .bc-job-pager .bc-job-pager-info { min-width: 4.5rem; text-align: center; }
+
+    /* 列设置弹窗：两列勾选 */
+    .bc-job-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .35rem .9rem; }
+    .bc-job-columns label { display: flex; align-items: center; gap: .4rem; font-size: .84rem; color: #374151; }
+    .bc-job-columns label.fixed { color: #9ca3af; }
+
+    /* 确认弹窗（替掉被 sandbox 拦掉的 window.confirm） */
+    .bc-job-confirm { max-width: 420px; }
+    .bc-job-confirm-text { margin: 0; line-height: 1.7; white-space: pre-wrap; }
+
+    /* 嵌进后台时：外壳已经有面包屑与页签标题，本页不再重复「定时任务 + 租户/账号」那一段；
+       刷新与新增移进查询条右侧（.bc-embed-only），「退出登录」也不显示（退出的是 BaseCore 的会话）。 */
+    html[data-jobhost-embedded="1"] .bc-page-head { display: none; }
+    html[data-jobhost-embedded="1"] #logoutBtn { display: none; }
+    .bc-embed-only { display: none; }
+    html[data-jobhost-embedded="1"] .bc-embed-only { display: inline-flex; }
+  </style>
+</head>
+<body>
+  <div class="bc-job-banner" id="banner"></div>
+
+  <div class="bc-page-head">
+    <div class="bc-page-titles">
+      <h2>定时任务</h2>
+      <div class="bc-job-meta" id="meta">正在加载…</div>
+    </div>
+    <div class="bc-page-actions">
+      <button id="refreshBtn" class="btn btn-sm btn-outline-secondary">刷新</button>
+      <button id="newBtn" class="btn btn-sm btn-primary">新增任务</button>
+      <button id="logoutBtn" class="btn btn-sm btn-outline-secondary">退出登录</button>
+    </div>
+  </div>
+
+  <div class="bc-card">
+    <div class="bc-job-toolbar">
+      <div class="bc-job-search">
+        <input id="keywordInput" placeholder="编码 / 名称 / 请求地址" />
+        <button id="searchBtn" class="btn btn-sm btn-primary">查询</button>
+        <button id="resetBtn" class="btn btn-sm btn-outline-secondary">重置</button>
+      </div>
+      <div class="bc-job-toolbar-right">
+        <button id="refreshBtn2" class="btn btn-sm btn-outline-secondary bc-embed-only">刷新</button>
+        <button id="newBtn2" class="btn btn-sm btn-primary bc-embed-only">新增任务</button>
+        <button id="columnBtn" class="btn btn-sm btn-outline-secondary">列设置</button>
+      </div>
+    </div>
+    <div class="bc-table-wrap">
+      <table class="bc-table">
+        <thead><tr id="headRow"></tr></thead>
+        <tbody id="body"></tbody>
+      </table>
+    </div>
+    <div class="bc-job-pager">
+      <span id="totalText">共 0 条</span>
+      <select id="pageSizeSelect">
+        <option value="10">10 条/页</option>
+        <option value="20" selected>20 条/页</option>
+        <option value="50">50 条/页</option>
+        <option value="100">100 条/页</option>
+      </select>
+      <button id="prevBtn" class="btn btn-sm btn-outline-secondary">上一页</button>
+      <span class="bc-job-pager-info" id="pageInfo">1 / 1</span>
+      <button id="nextBtn" class="btn btn-sm btn-outline-secondary">下一页</button>
+    </div>
+  </div>
+
+  <!-- 列设置 -->
+  <div class="bc-modal-mask" id="columnsMask">
+    <div class="bc-modal bc-job-modal">
+      <div class="bc-modal-head"><h3>列设置</h3></div>
+      <div class="bc-modal-body">
+        <div class="bc-job-columns" id="columnsList"></div>
+        <div class="bc-job-hint">只影响当前浏览器（存 localStorage）；「操作」列固定显示。</div>
+      </div>
+      <div class="bc-modal-foot">
+        <button id="columnsResetBtn" class="btn btn-sm btn-outline-secondary">恢复默认</button>
+        <button id="columnsCancelBtn" class="btn btn-sm btn-outline-secondary">取消</button>
+        <button id="columnsOkBtn" class="btn btn-sm btn-primary">确定</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 新增 / 编辑 -->
+  <div class="bc-modal-mask" id="editorMask">
+    <div class="bc-modal bc-job-modal">
+      <div class="bc-modal-head">
+        <h3 id="editorTitle">新增任务</h3>
+        <button type="button" class="bc-job-modal-close" id="editorCloseBtn" title="关闭" aria-label="关闭">×</button>
+      </div>
+      <div class="bc-modal-body">
+        <!-- 错误条放在顶部并吸顶：表单有 17 个字段，写到最底部的话用户不往下滚就看不见（例如编码重复） -->
+        <div class="bc-job-err" id="editorErr" role="alert" aria-live="polite"></div>
+        <div class="bc-job-form">
+          <label class="field" id="tenantField" style="display:none">租户编码
+            <input id="fTenantId" placeholder="留空表示当前租户" />
+          </label>
+          <label class="field">编码
+            <input id="fCode" maxlength="20" placeholder="例如 SYNC_ORDER" />
+          </label>
+          <label class="field">名称
+            <input id="fName" maxlength="20" placeholder="留空则同编码" />
+          </label>
+          <label class="field">Cron 表达式
+            <input id="fCron" placeholder="0 0/5 * * * ?" />
+            <div class="bc-job-hint">Quartz 6/7 段表达式，例如 <span class="bc-job-mono">0 0/5 * * * ?</span> 表示每 5 分钟。</div>
+          </label>
+          <label class="field">服务地址（IP:端口）
+            <input id="fBaseUrl" placeholder="http://10.0.0.8:8080；留空=平台默认地址" />
+            <div class="bc-job-hint">调外部系统时填完整前缀（可带路径），请求地址写相对路径即可。</div>
+          </label>
+          <label class="field">请求地址 URL
+            <input id="fUrl" placeholder="/api/xxx 或 https://…" />
+            <div class="bc-job-hint">以 <span class="bc-job-mono">/</span> 开头时按「服务地址」拼；服务地址留空则用 JobHost:ApiBaseUrl。</div>
+          </label>
+          <label class="field">HTTP 方法
+            <select id="fHttpMethod">
+              <option>GET</option><option>POST</option><option>PUT</option><option>DELETE</option>
+            </select>
+          </label>
+          <label class="field">授权方式
+            <select id="fAuthType"></select>
+          </label>
+          <label class="field" id="authHeaderField" style="display:none">自定义请求头名
+            <input id="fAuthHeaderName" maxlength="50" placeholder="默认 X-Api-Token" />
+          </label>
+          <label class="field" id="authTokenField" style="display:none">授权令牌
+            <input id="fAuthToken" placeholder="留空表示沿用原值" autocomplete="off" />
+          </label>
+          <label class="field">超时（秒）
+            <input id="fTimeout" type="number" min="1" max="600" value="30" />
+          </label>
+          <label class="field">重试次数
+            <input id="fRetry" type="number" min="0" max="10" value="0" />
+          </label>
+          <label class="field">核心标识
+            <input id="fCore" placeholder="可空" />
+          </label>
+          <label class="field">分组
+            <input id="fJobGroup" placeholder="可空" />
+          </label>
+          <label class="field full">请求参数
+            <textarea id="fParams" placeholder='GET 用 {"a":1} 会转成查询串；POST 用 JSON 体'></textarea>
+          </label>
+          <label class="field full">附加请求头（JSON 对象）
+            <textarea id="fHeaders" placeholder='{"X-Trace": "jobhost"}'></textarea>
+          </label>
+          <label class="field full">备注
+            <input id="fRemark" maxlength="200" placeholder="可空" />
+          </label>
+        </div>
+        <div class="bc-job-checks"><input type="checkbox" id="fEnabled" checked /><label for="fEnabled">启用（停用后立即从调度中移除）</label></div>
+      </div>
+      <div class="bc-modal-foot">
+        <button id="cancelBtn" class="btn btn-sm btn-outline-secondary">取消</button>
+        <button id="saveBtn" class="btn btn-sm btn-primary">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 执行日志 -->
+  <div class="bc-modal-mask" id="logsMask">
+    <div class="bc-modal bc-job-modal-wide">
+      <div class="bc-modal-head"><h3 id="logsTitle">执行日志</h3></div>
+      <div class="bc-modal-body">
+        <div class="bc-table-wrap" style="max-height: 60vh">
+          <table class="bc-table" style="min-width: 1180px">
+            <thead>
+              <tr>
+                <th>触发方式</th><th>开始时间</th><th>结束时间</th><th>耗时</th>
+                <th>状态码</th><th>结果</th><th>完整请求地址</th><th>传入参数</th><th>说明</th>
+              </tr>
+            </thead>
+            <tbody id="logsBody"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="bc-modal-foot"><button id="logsCloseBtn" class="btn btn-sm btn-outline-secondary">关闭</button></div>
+    </div>
+  </div>
+
+  <!-- 确认弹窗：iframe 里 window.confirm 会被 sandbox 拦掉（没有 allow-modals），所以自写一个 -->
+  <div class="bc-modal-mask" id="confirmMask">
+    <div class="bc-modal bc-job-confirm">
+      <div class="bc-modal-head"><h3 id="confirmTitle">确认</h3></div>
+      <div class="bc-modal-body"><p class="bc-job-confirm-text" id="confirmText"></p></div>
+      <div class="bc-modal-foot">
+        <button type="button" class="btn btn-sm btn-outline-secondary" id="confirmCancelBtn">取消</button>
+        <button type="button" class="btn btn-sm btn-primary" id="confirmOkBtn">确定</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="bc-job-toast" id="toast"></div>
+
+  <script>
+    (function () {
+      var BASECORE_BASE_URL = '{{BASECORE_BASE_URL}}';
+      var TOKEN_STORAGE_KEY = 'bc_jobhost_extapp_token';
+      var COLUMNS_STORAGE_KEY = 'bc_jobhost_columns';
+
+      // 列定义：platform 列只在平台身份下出现；fixed 列不能隐藏（操作列）。
+      var ALL_COLUMNS = [
+        { key: 'tenant', name: '租户', platform: true },
+        { key: 'code', name: '编码' },
+        { key: 'name', name: '名称' },
+        { key: 'cron', name: 'Cron' },
+        { key: 'url', name: 'URL' },
+        { key: 'method', name: '方法' },
+        { key: 'auth', name: '授权' },
+        { key: 'enabled', name: '启用' },
+        { key: 'status', name: '最近结果' },
+        { key: 'lastRun', name: '最近时间' },
+        { key: 'nextRun', name: '下次执行' },
+        { key: 'count', name: '次数' },
+        { key: 'actions', name: '操作', fixed: true }
+      ];
+
+      var state = {
+        jobs: [], crossTenant: false, editingId: null, copyFromId: null, authTypes: [],
+        token: '', consumingTicket: false,
+        keyword: '', pageIndex: 1, pageSize: 20, total: 0,
+        columns: readColumns()
+      };
+
+      function defaultColumns() {
+        return ALL_COLUMNS
+          .filter(function (c) { return !c.platform; })
+          .map(function (c) { return c.key; });
+      }
+
+      // 列设置按浏览器存 localStorage（和后台「列设置」同语义：偏好只影响自己这台机器）。
+      function readColumns() {
+        try {
+          var raw = window.localStorage.getItem(COLUMNS_STORAGE_KEY);
+          if (!raw) { return defaultColumns(); }
+          var saved = JSON.parse(raw);
+          if (!Array.isArray(saved) || !saved.length) { return defaultColumns(); }
+          var known = {};
+          ALL_COLUMNS.forEach(function (c) { known[c.key] = true; });
+          var result = saved.filter(function (key) { return known[key]; });
+          return result.length ? result : defaultColumns();
+        } catch (error) {
+          return defaultColumns();
+        }
+      }
+
+      function saveColumns(keys) {
+        state.columns = keys;
+        try { window.localStorage.setItem(COLUMNS_STORAGE_KEY, JSON.stringify(keys)); } catch (error) { /* 隐私模式忽略 */ }
+      }
+
+      function effectiveColumns() {
+        return ALL_COLUMNS.filter(function (c) {
+          if (c.platform && !state.crossTenant) { return false; }
+          if (c.fixed) { return true; }
+          return state.columns.indexOf(c.key) >= 0;
+        });
+      }
+
+      var el = function (id) { return document.getElementById(id); };
+
+      function escapeHtml(value) {
+        if (value === null || value === undefined) { return ''; }
+        return String(value)
+          .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+      }
+
+      function formatTime(value) {
+        if (!value) { return '—'; }
+        var date = new Date(value);
+        if (isNaN(date.getTime())) { return escapeHtml(value); }
+        var pad = function (n) { return n < 10 ? '0' + n : '' + n; };
+        return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate()) +
+          ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes()) + ':' + pad(date.getSeconds());
+      }
+
+      var toastTimer = null;
+      function toast(text, isError) {
+        var box = el('toast');
+        box.textContent = text || '';
+        box.className = 'bc-job-toast show' + (isError ? ' bad' : '');
+        if (toastTimer) { clearTimeout(toastTimer); }
+        toastTimer = setTimeout(function () { box.className = 'bc-job-toast'; }, 2600);
+      }
+
+      function banner(text, withLogin) {
+        var box = el('banner');
+        if (!text) { box.className = 'bc-job-banner'; box.innerHTML = ''; return; }
+        box.innerHTML = escapeHtml(text) + (withLogin ? ' <a href="/">前往登录页</a>' : '');
+        box.className = 'bc-job-banner show';
+      }
+
+      // ---------- 确认弹窗 ----------
+      // 嵌进后台时页面在 iframe 里，外壳的 sandbox 没有 allow-modals，
+      // 浏览器会直接忽略 window.confirm（静默返回 false）——表现就是「点删除没反应」。
+      // 所以这里自己画一个，返回值仍是 Promise<boolean>，调用处写法不变。
+      var confirmResolver = null;
+
+      function bcConfirm(text, okText) {
+        if (confirmResolver) { confirmResolver(false); }
+        el('confirmText').textContent = text || '';
+        el('confirmOkBtn').textContent = okText || '确定';
+        el('confirmMask').className = 'bc-modal-mask show';
+        el('confirmOkBtn').focus();
+        return new Promise(function (resolve) { confirmResolver = resolve; });
+      }
+
+      function closeConfirm(result) {
+        el('confirmMask').className = 'bc-modal-mask';
+        var resolver = confirmResolver;
+        confirmResolver = null;
+        if (resolver) { resolver(!!result); }
+      }
+
+      async function request(url, options) {
+        // 令牌优先走 Authorization 头：iframes 跨站时 Cookie 可能被浏览器（SameSite/第三方 Cookie 策略）丢掉，
+        // 但同源请求的自定义头一定会带上去，嵌入后台才稳定。
+        var opts = Object.assign({}, options || {});
+        var headers = Object.assign({}, opts.headers || {});
+        if (state.token) { headers['Authorization'] = 'Bearer ' + state.token; }
+        opts.headers = headers;
+        var response = await fetch(url, opts);
+        var data = null;
+        try { data = await response.json(); } catch (error) { data = null; }
+
+        if (response.status === 401) {
+          // 嵌入后台时 401 只是「票据还没到」，提示等授权；独立打开（或令牌真的失效）才给登录入口。
+          if (isEmbedded()) {
+            banner('正在获取后台登录授权…（几秒内自动完成；若长时间没有反应，按 F5 重新打开本页）', false);
+          } else {
+            banner((data && data.message) || '登录状态已失效，请重新登录。', true);
+          }
+          throw new Error((data && data.message) || '未登录');
+        }
+
+        if (!data) { throw new Error('服务端返回的内容无法解析（HTTP ' + response.status + '）。'); }
+        if (data.ok === false) { throw new Error(data.message || '操作失败。'); }
+        return data;
+      }
+
+      function postJson(url, body) {
+        return request(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body || {})
+        });
+      }
+
+      // ---------- 列表 ----------
+
+      async function loadJobs() {
+        el('meta').textContent = '正在加载…';
+
+        var query = '?pageIndex=' + state.pageIndex + '&pageSize=' + state.pageSize;
+        if (state.keyword) { query += '&keyword=' + encodeURIComponent(state.keyword); }
+
+        var data = await request('/api/jobs' + query, { method: 'GET' });
+
+        state.jobs = data.jobs || [];
+        state.total = typeof data.total === 'number' ? data.total : state.jobs.length;
+        state.crossTenant = !!data.crossTenant;
+        state.authTypes = data.authTypes || [];
+
+        var pages = Math.max(1, Math.ceil(state.total / state.pageSize));
+        if (state.pageIndex > pages) { state.pageIndex = pages; }
+
+        el('meta').textContent = '租户：' + (data.tenantId || '—') +
+          (data.userName ? '　账号：' + data.userName : '') +
+          (state.crossTenant ? '　（平台身份：可见全部租户）' : '') +
+          '　任务数：' + state.total;
+
+        updatePager(pages);
+        render();
+      }
+
+      function updatePager(pages) {
+        el('totalText').textContent = '共 ' + state.total + ' 条';
+        el('pageInfo').textContent = state.pageIndex + ' / ' + pages;
+        el('prevBtn').disabled = state.pageIndex <= 1;
+        el('nextBtn').disabled = state.pageIndex >= pages;
+      }
+
+      // 一格一列：列设置只影响「显示哪些列」，渲染仍按列 key 取单元格，避免表头与数据错位。
+      function cellFor(key, job) {
+        switch (key) {
+          case 'tenant':
+            return '<td class="bc-job-mono">' + escapeHtml(job.tenantId || '—') + '</td>';
+          case 'code':
+            return '<td class="bc-job-mono">' + escapeHtml(job.code || '') + '</td>';
+          case 'name':
+            return '<td>' + escapeHtml(job.name || '') + '</td>';
+          case 'cron':
+            return '<td class="bc-job-mono">' + escapeHtml(job.cron || '') + '</td>';
+          case 'url':
+            return '<td class="bc-job-mono bc-job-ellipsis" title="' + escapeHtml(job.url || '') + '">' +
+              escapeHtml(job.url || '') + '</td>';
+          case 'method':
+            return '<td>' + escapeHtml(job.httpMethod || '') + '</td>';
+          case 'auth':
+            return '<td>' + escapeHtml(job.authTypeText || '—') + '</td>';
+          case 'enabled':
+            return '<td>' + (job.isEnabled
+              ? '<span class="bc-tag bc-tag-on">启用</span>'
+              : '<span class="bc-tag bc-tag-off">停用</span>') + '</td>';
+          case 'status':
+            var statusClass = job.lastStatus === 1 ? 'bc-tag-ok' : (job.lastStatus === 2 ? 'bc-tag-bad' : 'bc-tag-none');
+            return '<td><span class="bc-tag ' + statusClass + '" title="' + escapeHtml(job.lastMessage || '') + '">' +
+              escapeHtml(job.lastStatusText || '未执行') + '</span></td>';
+          case 'lastRun':
+            return '<td class="bc-job-nowrap">' + formatTime(job.lastRunTime) + '</td>';
+          case 'nextRun':
+            return '<td class="bc-job-nowrap">' + formatTime(job.nextRunTime) + '</td>';
+          case 'count':
+            return '<td>' + (job.runCount || 0) + '</td>';
+          case 'actions':
+            var id = escapeHtml(job.id);
+            return '<td class="bc-col-actions">' +
+              '<button class="btn btn-sm btn-link" data-act="edit" data-id="' + id + '">编辑</button>' +
+              '<button class="btn btn-sm btn-link" data-act="copy" data-id="' + id + '">复制</button>' +
+              '<button class="btn btn-sm btn-link" data-act="toggle" data-id="' + id + '" data-enabled="' + (job.isEnabled ? '1' : '0') + '">' +
+                (job.isEnabled ? '停用' : '启用') + '</button>' +
+              '<button class="btn btn-sm btn-link" data-act="run" data-id="' + id + '">立即执行</button>' +
+              '<button class="btn btn-sm btn-link" data-act="logs" data-id="' + id + '">日志</button>' +
+              '<button class="btn btn-sm btn-link bc-link-danger" data-act="delete" data-id="' + id + '">删除</button>' +
+              '</td>';
+          default:
+            return '<td></td>';
+        }
+      }
+
+      function render() {
+        var columns = effectiveColumns();
+
+        el('headRow').innerHTML = columns.map(function (c) { return '<th>' + c.name + '</th>'; }).join('');
+
+        if (!state.jobs.length) {
+          var emptyText = state.keyword
+            ? '没有匹配「' + escapeHtml(state.keyword) + '」的任务。'
+            : '还没有任务，点右上角「新增任务」创建一条。';
+          el('body').innerHTML = '<tr><td class="bc-job-empty" colspan="' + columns.length + '">' + emptyText + '</td></tr>';
+          return;
+        }
+
+        el('body').innerHTML = state.jobs.map(function (job) {
+          return '<tr>' + columns.map(function (c) { return cellFor(c.key, job); }).join('') + '</tr>';
+        }).join('');
+      }
+
+      // 列设置弹窗：勾选即预览，点「确定」才落 localStorage。
+      function openColumns() {
+        var current = state.columns;
+        el('columnsList').innerHTML = ALL_COLUMNS.map(function (c) {
+          var checked = c.fixed || current.indexOf(c.key) >= 0;
+          var disabled = c.fixed ? ' disabled' : '';
+          var hidden = c.platform && !state.crossTenant ? ' style="display:none"' : '';
+          return '<label class="' + (c.fixed ? 'fixed' : '') + '"' + hidden + '>' +
+            '<input type="checkbox" value="' + c.key + '"' + (checked ? ' checked' : '') + disabled + ' />' +
+            escapeHtml(c.name) + '</label>';
+        }).join('');
+        el('columnsMask').className = 'bc-modal-mask show';
+      }
+
+      function closeColumns() {
+        el('columnsMask').className = 'bc-modal-mask';
+      }
+
+      function applyColumns() {
+        var keys = [];
+        Array.prototype.forEach.call(el('columnsList').querySelectorAll('input[type=checkbox]'), function (input) {
+          if (input.checked) { keys.push(input.value); }
+        });
+        // 「操作」列是 fixed，不在复选框里也要显示；平台身份下「租户」列单独由 effectiveColumns 决定。
+        saveColumns(keys);
+        closeColumns();
+        render();
+        toast('列设置已保存');
+      }
+
+      async function handleAction(event) {
+        var target = event.target;
+        if (!target || target.tagName !== 'BUTTON') { return; }
+        var act = target.getAttribute('data-act');
+        var id = target.getAttribute('data-id');
+        if (!act || !id) { return; }
+
+        var job = state.jobs.filter(function (item) { return item.id === id; })[0] || null;
+
+        target.disabled = true;
+        try {
+          if (act === 'edit') { openEditor(job); return; }
+          if (act === 'copy') { openEditor(job, true); return; }
+          if (act === 'delete') {
+            if (!(await bcConfirm('确定要删除任务「' + ((job && job.name) || (job && job.code) || id) + '」吗？删除后调度会立即停止。', '删除'))) { return; }
+            var removed = await postJson('/api/jobs/delete', { id: id });
+            toast(removed.message || '删除成功');
+            await loadJobs();
+            return;
+          }
+          if (act === 'toggle') {
+            var enabled = target.getAttribute('data-enabled') !== '1';
+            var toggled = await postJson('/api/jobs/toggle', { id: id, enabled: enabled });
+            toast(toggled.message || '已切换状态');
+            await loadJobs();
+            return;
+          }
+          if (act === 'run') {
+            var run = await postJson('/api/jobs/run', { id: id });
+            toast(run.message || '已触发执行');
+            setTimeout(loadJobs, 1200);
+            return;
+          }
+          if (act === 'logs') { await openLogs(id, job); }
+        } catch (error) {
+          toast(error.message || '操作失败', true);
+        } finally {
+          target.disabled = false;
+        }
+      }
+
+      // ---------- 新增 / 编辑 ----------
+
+      function fillAuthTypes() {
+        var select = el('fAuthType');
+        select.innerHTML = state.authTypes.map(function (item) {
+          return '<option value="' + item.value + '">' + escapeHtml(item.text) + '</option>';
+        }).join('');
+      }
+
+      function syncAuthFields() {
+        var authType = parseInt(el('fAuthType').value, 10);
+        el('authTokenField').style.display = authType === 0 ? 'none' : '';
+        el('authHeaderField').style.display = authType === 2 ? '' : 'none';
+        el('fAuthToken').placeholder = state.copyFromId
+          ? '留空表示沿用被复制任务的令牌'
+          : (state.editingId ? '留空或保持 ****** 表示沿用原值' : '授权令牌');
+      }
+
+      // 复制新增：给一个大概率不重复的编码（编码最多 20 字符、租户内唯一；真撞了服务端会提示换一个）
+      function suggestCopyCode(code) {
+        var base = (code || 'JOB').replace(/\s+/g, '').slice(0, 15);
+        var suffix = Math.random().toString(36).slice(2, 6).toUpperCase();
+        return (base + '-' + suffix).slice(0, 20);
+      }
+
+      function openEditor(job, asCopy) {
+        asCopy = !!asCopy && !!job;
+        state.editingId = job && !asCopy ? job.id : null;
+        state.copyFromId = asCopy ? job.id : null;
+        fillAuthTypes();
+
+        el('editorTitle').textContent = asCopy ? '复制任务' : (job ? '编辑任务' : '新增任务');
+        el('editorErr').textContent = '';
+        el('tenantField').style.display = state.crossTenant ? '' : 'none';
+
+        el('fTenantId').value = job ? (job.tenantId || '') : '';
+        el('fCode').value = asCopy ? suggestCopyCode(job.code) : (job ? (job.code || '') : '');
+        el('fName').value = asCopy
+          ? ((job.name || job.code || '') + '-副本').slice(0, 20)
+          : (job ? (job.name || '') : '');
+        el('fCron').value = job ? (job.cron || '') : '0 0/5 * * * ?';
+        el('fBaseUrl').value = job ? (job.baseUrl || '') : '';
+        el('fUrl').value = job ? (job.url || '') : '';
+        el('fHttpMethod').value = (job && job.httpMethod) ? job.httpMethod : 'POST';
+        el('fAuthType').value = job ? String(job.authType || 0) : '0';
+        el('fAuthHeaderName').value = job ? (job.authHeaderName || '') : '';
+        el('fAuthToken').value = job && !asCopy ? (job.authToken || '') : '';
+        el('fTimeout').value = job ? (job.timeoutSeconds || 30) : 30;
+        el('fRetry').value = job ? (job.retryCount || 0) : 0;
+        el('fCore').value = job ? (job.core || '') : '';
+        el('fJobGroup').value = job ? (job.jobGroup || '') : '';
+        el('fParams').value = job ? (job.params || '') : '';
+        el('fHeaders').value = job ? (job.headers || '') : '';
+        el('fRemark').value = job ? (job.remark || '') : '';
+        el('fEnabled').checked = job ? !!job.isEnabled : true;
+
+        syncAuthFields();
+        el('editorMask').className = 'bc-modal-mask show';
+      }
+
+      function closeEditor() {
+        el('editorMask').className = 'bc-modal-mask';
+        state.editingId = null;
+        state.copyFromId = null;
+      }
+
+      async function saveJob() {
+        var body = {
+          id: state.editingId,
+          copyFromId: state.copyFromId,
+          tenantId: state.crossTenant ? (el('fTenantId').value.trim() || null) : null,
+          code: el('fCode').value.trim(),
+          name: el('fName').value.trim(),
+          cron: el('fCron').value.trim(),
+          baseUrl: el('fBaseUrl').value.trim(),
+          url: el('fUrl').value.trim(),
+          httpMethod: el('fHttpMethod').value,
+          authType: parseInt(el('fAuthType').value, 10) || 0,
+          authHeaderName: el('fAuthHeaderName').value.trim(),
+          authToken: el('fAuthToken').value,
+          timeoutSeconds: parseInt(el('fTimeout').value, 10) || 0,
+          retryCount: parseInt(el('fRetry').value, 10) || 0,
+          core: el('fCore').value.trim(),
+          jobGroup: el('fJobGroup').value.trim(),
+          params: el('fParams').value,
+          headers: el('fHeaders').value,
+          remark: el('fRemark').value.trim(),
+          isEnabled: el('fEnabled').checked
+        };
+
+        var button = el('saveBtn');
+        button.disabled = true;
+        el('editorErr').textContent = '';
+
+        try {
+          var saved = await postJson('/api/jobs/save', body);
+          toast(saved.message || '保存成功');
+          closeEditor();
+          await loadJobs();
+        } catch (error) {
+          var message = error.message || '保存失败';
+          el('editorErr').textContent = message;
+          // 弹窗内容自己滚动，报错后滚回顶部才看得到（错误条本身也是 sticky 的，双保险）
+          var body = el('editorMask').querySelector('.bc-modal-body');
+          if (body) { body.scrollTop = 0; }
+          toast(message, true);
+        } finally {
+          button.disabled = false;
+        }
+      }
+
+      // ---------- 日志 ----------
+
+      async function openLogs(id, job) {
+        el('logsTitle').textContent = '执行日志 - ' + ((job && (job.name || job.code)) || id);
+        el('logsBody').innerHTML = '<tr><td class="bc-job-empty" colspan="9">正在加载…</td></tr>';
+        el('logsMask').className = 'bc-modal-mask show';
+
+        var data = await request('/api/jobs/logs?jobId=' + encodeURIComponent(id), { method: 'GET' });
+        var logs = data.logs || [];
+
+        if (!logs.length) {
+          el('logsBody').innerHTML = '<tr><td class="bc-job-empty" colspan="9">还没有执行记录。</td></tr>';
+          return;
+        }
+
+        el('logsBody').innerHTML = logs.map(function (log) {
+          var resultClass = log.isSuccess ? 'bc-tag-ok' : 'bc-tag-bad';
+          return '<tr>' +
+            '<td>' + escapeHtml(log.triggerType || '') + '</td>' +
+            '<td class="bc-job-nowrap">' + formatTime(log.startTime) + '</td>' +
+            '<td class="bc-job-nowrap">' + formatTime(log.endTime) + '</td>' +
+            '<td>' + (log.durationMs || 0) + ' ms</td>' +
+            '<td>' + (log.statusCode || 0) + '</td>' +
+            '<td><span class="bc-tag ' + resultClass + '">' + (log.isSuccess ? '成功' : '失败') + '</span></td>' +
+            // 完整地址：配置里是相对路径，真实主机可能是「服务地址」或 JobHost:ApiBaseUrl 拼出来的，排查时只看这一列
+            '<td class="bc-job-mono bc-job-url">' + escapeHtml(log.fullUrl || log.url || '') + '</td>' +
+            '<td class="bc-job-mono bc-job-params">' + escapeHtml(log.requestParams || '—') + '</td>' +
+            '<td>' + escapeHtml(log.message || '') + '</td>' +
+            '</tr>';
+        }).join('');
+      }
+
+      // ---------- 票据（BaseCore 后台「外部应用承载页」） ----------
+
+      function readTicketFromHash() {
+        var hash = window.location.hash || '';
+        if (!hash) { return null; }
+        var match = /(?:^#|&)Ticket=([^&]+)/i.exec(hash);
+        return match ? decodeURIComponent(match[1]) : null;
+      }
+
+      function pickToken(value) {
+        if (!value || typeof value !== 'object') { return null; }
+        var keys = ['token', 'Token', 'accessToken', 'AccessToken'];
+        for (var i = 0; i < keys.length; i++) {
+          if (value[keys[i]]) { return value[keys[i]]; }
+        }
+        return null;
+      }
+
+      // 兑换必须由浏览器直连 BaseCore：票据绑定了 TargetOrigin，服务端代理没有 Origin 会被拒。
+      // 前置条件：JobHost 站点地址要和菜单所属应用的地址一致，且 BaseCore 侧 CORS 允许该来源。
+      async function exchangeTicket(ticket) {
+        var response = await fetch(BASECORE_BASE_URL + '/api/ExtAppTicket/Exchange', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ticket: ticket })
+        });
+
+        var text = await response.text();
+        var payload = null;
+        try { payload = JSON.parse(text); } catch (error) { payload = null; }
+
+        var token = pickToken(payload && (payload.data || payload.Data)) || pickToken(payload);
+        if (!token) {
+          var message = payload && (payload.message || payload.Message);
+          throw new Error(message || ('票据兑换失败（HTTP ' + response.status + '）'));
+        }
+
+        return token;
+      }
+
+      async function useToken(token) {
+        var data = await postJson('/api/session', { token: token });
+        state.token = token || '';
+        try { window.sessionStorage.setItem(TOKEN_STORAGE_KEY, token); } catch (error) { /* 忽略隐私模式报错 */ }
+        return data;
+      }
+
+      // 嵌在后台承载页里（iframe）时，登录态由外壳用一次性票据换取，这里只负责等待，不要先报 401。
+      function isEmbedded() {
+        try { return window.parent && window.parent !== window; } catch (error) { return false; }
+      }
+
+      function readCachedToken() {
+        try { return window.sessionStorage.getItem(TOKEN_STORAGE_KEY) || ''; } catch (error) { return ''; }
+      }
+
+      function clearCachedToken() {
+        try { window.sessionStorage.removeItem(TOKEN_STORAGE_KEY); } catch (error) { /* 忽略 */ }
+      }
+
+      async function consumeTicket(ticket, source) {
+        // 票据只能兑换一次：hash 与父页面 postMessage 可能同时送来同一张，重复兑换会让后到的那个报
+        // 「票据无效、已过期或已经使用过」，所以这里加一道闸。
+        if (!ticket || state.consumingTicket) { return; }
+        state.consumingTicket = true;
+        try {
+          toast('正在使用后台票据登录…');
+          var token = await exchangeTicket(ticket);
+          await useToken(token);
+          banner('');
+          toast('票据登录成功');
+          await loadJobs();
+        } catch (error) {
+          banner(source + '失败：' + (error.message || '未知错误'), true);
+        } finally {
+          state.consumingTicket = false;
+        }
+      }
+
+      function notifyParentReady() {
+        try {
+          if (window.parent && window.parent !== window) {
+            window.parent.postMessage({ type: 'bc-extapp-ready' }, '*');
+          }
+        } catch (error) { /* 忽略跨域父页面限制 */ }
+      }
+
+      // ---------- 启动 ----------
+
+      (async function bootstrap() {
+        // 嵌在后台里时不显示「退出登录」：本页没有自己的账号体系，退出的是外壳的会话。
+        if (isEmbedded()) { document.documentElement.setAttribute('data-jobhost-embedded', '1'); }
+
+        el('newBtn').addEventListener('click', function () { openEditor(null); });
+        el('refreshBtn').addEventListener('click', function () {
+          loadJobs().then(function () { toast('已刷新'); }).catch(function (error) { toast(error.message, true); });
+        });
+        // 嵌入时页头整块隐藏，刷新/新增改由查询条右侧的同功能按钮触发（两套按钮共用同一处理）
+        el('refreshBtn2').addEventListener('click', function () { el('refreshBtn').click(); });
+        el('newBtn2').addEventListener('click', function () { el('newBtn').click(); });
+        el('logoutBtn').addEventListener('click', async function () {
+          try { await postJson('/api/logout', {}); } catch (error) { /* 忽略 */ }
+          window.location.href = '/';
+        });
+        el('body').addEventListener('click', handleAction);
+
+        // 快捷查询：回车=查询，重置清空关键字并回第一页
+        el('searchBtn').addEventListener('click', function () {
+          state.keyword = (el('keywordInput').value || '').trim();
+          state.pageIndex = 1;
+          loadJobs().catch(function (error) { toast(error.message, true); });
+        });
+        el('resetBtn').addEventListener('click', function () {
+          el('keywordInput').value = '';
+          state.keyword = '';
+          state.pageIndex = 1;
+          loadJobs().catch(function (error) { toast(error.message, true); });
+        });
+        el('keywordInput').addEventListener('keydown', function (event) {
+          if (event.key === 'Enter') { el('searchBtn').click(); }
+        });
+
+        // 分页
+        el('pageSizeSelect').addEventListener('change', function () {
+          state.pageSize = parseInt(el('pageSizeSelect').value, 10) || 20;
+          state.pageIndex = 1;
+          loadJobs().catch(function (error) { toast(error.message, true); });
+        });
+        el('prevBtn').addEventListener('click', function () {
+          if (state.pageIndex <= 1) { return; }
+          state.pageIndex -= 1;
+          loadJobs().catch(function (error) { toast(error.message, true); });
+        });
+        el('nextBtn').addEventListener('click', function () {
+          state.pageIndex += 1;
+          loadJobs().catch(function (error) { toast(error.message, true); });
+        });
+
+        // 列设置
+        el('columnBtn').addEventListener('click', openColumns);
+        el('columnsOkBtn').addEventListener('click', applyColumns);
+        el('columnsCancelBtn').addEventListener('click', closeColumns);
+        el('columnsResetBtn').addEventListener('click', function () {
+          saveColumns(defaultColumns());
+          closeColumns();
+          render();
+          toast('已恢复默认列');
+        });
+        el('columnsMask').addEventListener('click', function (event) {
+          if (event.target === el('columnsMask')) { closeColumns(); }
+        });
+        el('fAuthType').addEventListener('change', syncAuthFields);
+        el('cancelBtn').addEventListener('click', closeEditor);
+        el('editorCloseBtn').addEventListener('click', closeEditor);
+        el('saveBtn').addEventListener('click', saveJob);
+        // 编辑弹窗**不**响应遮罩点击与 Esc：字段多，填到一半误点空白就清空太容易丢内容，
+        // 只认「×」「取消」和保存成功三条关闭路径。
+        el('logsCloseBtn').addEventListener('click', function () { el('logsMask').className = 'bc-modal-mask'; });
+        el('logsMask').addEventListener('click', function (event) {
+          if (event.target === el('logsMask')) { el('logsMask').className = 'bc-modal-mask'; }
+        });
+        // 确认弹窗：确定 / 取消 / 点遮罩 / Esc 都能收场（这里必须响应遮罩点击，否则没别的出路）
+        el('confirmOkBtn').addEventListener('click', function () { closeConfirm(true); });
+        el('confirmCancelBtn').addEventListener('click', function () { closeConfirm(false); });
+        el('confirmMask').addEventListener('click', function (event) {
+          if (event.target === el('confirmMask')) { closeConfirm(false); }
+        });
+        document.addEventListener('keydown', function (event) {
+          if (event.key !== 'Escape') { return; }
+          if (el('confirmMask').className.indexOf('show') >= 0) { closeConfirm(false); return; }
+          if (el('columnsMask').className.indexOf('show') >= 0) { closeColumns(); return; }
+          if (el('logsMask').className.indexOf('show') >= 0) { el('logsMask').className = 'bc-modal-mask'; }
+        });
+
+        window.addEventListener('message', function (event) {
+          var data = event.data;
+          if (!data || data.type !== 'bc-extapp-ticket' || !data.ticket) { return; }
+          consumeTicket(data.ticket, '接收后台票据');
+        });
+
+        var ticket = readTicketFromHash();
+        if (ticket) {
+          try { window.history.replaceState(null, '', window.location.pathname + window.location.search); } catch (error) { /* 忽略 */ }
+          await consumeTicket(ticket, '票据兑换');
+          notifyParentReady();
+          return;
+        }
+
+        // 没有 fragment 票据：先把「页面已就绪」告诉外壳，外壳收到后会立刻再 postMessage 投一次票据
+        // （外壳的 iframe load 事件有时比这里的监听注册晚，靠这条握手兜底）。
+        notifyParentReady();
+
+        var embedded = isEmbedded();
+        var cached = readCachedToken();
+        if (cached) {
+          try {
+            await useToken(cached);
+            await loadJobs();
+            return;
+          } catch (error) {
+            clearCachedToken();
+          }
+        }
+
+        try {
+          await loadJobs();
+        } catch (error) {
+          // 嵌入场景下 401 是正常的中间态：等外壳的票据即可，别把「缺少访问令牌」糊在页面正中。
+          if (embedded) {
+            banner('正在获取后台登录授权…（几秒内自动完成；若长时间没有反应，按 F5 重新打开本页）', false);
+          } else {
+            banner(error.message || '加载任务失败', true);
+          }
+        }
+      })();
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>任务调度登录 - BaseCore JobHost</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+      font-family: system-ui, "Microsoft YaHei", "PingFang SC", sans-serif;
+      background: linear-gradient(135deg, #1f2a44 0%, #2f4a6d 55%, #3d6d8c 100%);
+      color: #1f2937;
+    }
+    .card {
+      width: 380px; max-width: calc(100vw - 32px); background: #fff; border-radius: 14px;
+      padding: 28px 28px 22px; box-shadow: 0 18px 50px rgba(8, 20, 40, .35);
+    }
+    h1 { margin: 0 0 6px; font-size: 20px; }
+    .sub { margin: 0 0 20px; font-size: 12px; color: #6b7280; line-height: 1.6; }
+    label { display: block; font-size: 13px; color: #374151; margin-bottom: 14px; }
+    input {
+      width: 100%; margin-top: 6px; padding: 10px 12px; font-size: 14px;
+      border: 1px solid #d1d5db; border-radius: 8px; outline: none; transition: border-color .15s;
+    }
+    input:focus { border-color: #2563eb; box-shadow: 0 0 0 3px rgba(37, 99, 235, .12); }
+    button {
+      width: 100%; padding: 11px; font-size: 15px; color: #fff; background: #2563eb;
+      border: 0; border-radius: 8px; cursor: pointer; transition: background .15s;
+    }
+    button:hover { background: #1d4ed8; }
+    button:disabled { background: #93b4f5; cursor: default; }
+    .msg { margin-top: 14px; font-size: 13px; min-height: 18px; color: #dc2626; line-height: 1.6; }
+    .tip { margin-top: 14px; font-size: 12px; color: #6b7280; line-height: 1.7; }
+    code { background: #f3f4f6; padding: 1px 5px; border-radius: 4px; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>任务调度</h1>
+    <p class="sub">独立运行的调度与页面，与 BaseCore 共用同一个数据库；登录由本服务代理调用 BaseCore 的登录接口。</p>
+    <form id="loginForm" autocomplete="on">
+      <label>租户编码
+        <input name="tenantId" value="DEFAULT" placeholder="例如 DEFAULT" required />
+      </label>
+      <label>登录账号
+        <input name="account" autocomplete="username" placeholder="BaseCore 账号" required />
+      </label>
+      <label>密码
+        <input name="password" type="password" autocomplete="current-password" placeholder="登录密码" required />
+      </label>
+      <button type="submit" id="submitBtn">登录</button>
+      <div class="msg" id="msg"></div>
+    </form>
+    <div class="tip">
+      也可以从 BaseCore 后台菜单进入（地址上带 <code>?token=</code>，或由外部应用承载页投递票据），
+      两种情况都会自动建立登录会话，不需要在这里输入账号。
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      var form = document.getElementById('loginForm');
+      var button = document.getElementById('submitBtn');
+      var msg = document.getElementById('msg');
+
+      function show(text, isError) {
+        msg.textContent = text || '';
+        msg.style.color = isError ? '#dc2626' : '#059669';
+      }
+
+      form.addEventListener('submit', async function (event) {
+        event.preventDefault();
+
+        var body = {
+          tenantId: form.tenantId.value.trim(),
+          account: form.account.value.trim(),
+          password: form.password.value
+        };
+
+        if (!body.tenantId || !body.account || !body.password) {
+          show('租户编码、账号、密码都不能为空！', true);
+          return;
+        }
+
+        button.disabled = true;
+        show('正在登录…', false);
+
+        try {
+          var response = await fetch('/api/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body)
+          });
+          var data = await response.json().catch(function () { return { ok: false, message: '服务端返回的内容无法解析。' }; });
+
+          if (!data.ok) {
+            show(data.message || '登录失败。', true);
+            button.disabled = false;
+            return;
+          }
+
+          show('登录成功，正在进入任务列表…', false);
+          window.location.href = data.redirect || '/jobs';
+        } catch (error) {
+          show('登录请求失败：' + error.message, true);
+          button.disabled = false;
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

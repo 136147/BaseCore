@@ -1,0 +1,545 @@
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using BaseCore.JobHost.Data;
+using BaseCore.JobHost.Jobs;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+
+namespace BaseCore.JobHost.Web;
+
+/// <summary>登录表单提交的请求体。</summary>
+public sealed class LoginRequest
+{
+    /// <summary>租户编码。</summary>
+    public string? TenantId { get; set; }
+
+    /// <summary>登录账号（BaseCore 的 <c>LoginDto.Account</c>）。</summary>
+    public string? Account { get; set; }
+
+    /// <summary>密码。</summary>
+    public string? Password { get; set; }
+}
+
+/// <summary>带令牌的请求体（票据兑换完成后由页面回传令牌）。</summary>
+public sealed class TokenRequest
+{
+    /// <summary>访问令牌。</summary>
+    public string? Token { get; set; }
+}
+
+/// <summary>带任务 Id 的请求体（Id 用字符串传，避免 JS 大整数精度丢失）。</summary>
+public sealed class JobIdRequest
+{
+    /// <summary>任务 Id 字符串。</summary>
+    public string? Id { get; set; }
+
+    /// <summary>启用/停用（空表示取反）。</summary>
+    public bool? Enabled { get; set; }
+}
+
+/// <summary>
+/// 独立运行时的页面与 JSON API。
+/// </summary>
+/// <remarks>
+/// 所有接口都按「当前租户」过滤；平台身份（<c>IsPlatformUser=true</c>）或租户为 PLATFORM 时可看全部租户。
+/// </remarks>
+public static class JobHostEndpoints
+{
+    /// <summary>登录代理使用的 HttpClient 名称。</summary>
+    public const string BaseCoreClientName = "basecore";
+
+    /// <summary>注册页面与接口。</summary>
+    public static void MapJobHostEndpoints(this WebApplication app)
+    {
+        app.MapGet("/", (IHostEnvironment env, IOptions<JobHostOptions> options) =>
+            Results.Content(LoadPage(env, "login.html", options.Value), "text/html; charset=utf-8"));
+
+        app.MapGet("/login", (IHostEnvironment env, IOptions<JobHostOptions> options) =>
+            Results.Content(LoadPage(env, "login.html", options.Value), "text/html; charset=utf-8"));
+
+        app.MapGet("/jobs", (IHostEnvironment env, IOptions<JobHostOptions> options) =>
+            Results.Content(LoadPage(env, "jobs.html", options.Value), "text/html; charset=utf-8"));
+
+        app.MapGet("/health", () => Results.Json(new { ok = true, service = "BaseCore.JobHost", time = DateTimeOffset.Now }));
+
+        app.MapPost("/api/login", LoginAsync);
+        app.MapPost("/api/session", SessionAsync);
+        app.MapPost("/api/logout", Logout);
+
+        app.MapGet("/api/jobs", ListJobsAsync);
+        app.MapPost("/api/jobs/save", SaveJobAsync);
+        app.MapPost("/api/jobs/delete", DeleteJobAsync);
+        app.MapPost("/api/jobs/toggle", ToggleJobAsync);
+        app.MapPost("/api/jobs/run", RunJobAsync);
+        app.MapGet("/api/jobs/logs", LogsAsync);
+    }
+
+    /// <summary>登录：服务端代理调用 BaseCore 的 <c>/api/auth/login</c>，拿到令牌后写加密 Cookie。</summary>
+    private static async Task<IResult> LoginAsync(
+        HttpContext context,
+        LoginRequest request,
+        IHttpClientFactory httpClientFactory,
+        IOptions<JobHostOptions> options,
+        JobHostJwtValidator validator,
+        JobHostTokenCookie cookie,
+        ILoggerFactory loggerFactory,
+        CancellationToken cancellationToken)
+    {
+        var logger = loggerFactory.CreateLogger("BaseCore.JobHost.Login");
+
+        var tenantId = (request.TenantId ?? string.Empty).Trim();
+        var account = (request.Account ?? string.Empty).Trim();
+        var password = request.Password ?? string.Empty;
+
+        if (tenantId.Length == 0 || account.Length == 0 || password.Length == 0)
+        {
+            return Results.Json(new { ok = false, message = "租户编码、账号、密码都不能为空！" });
+        }
+
+        var baseUrl = ResolveBaseCoreUrl(options.Value);
+        var url = baseUrl + "/api/auth/login";
+
+        // 字段名以 BaseCore 的 LoginDto 为准：Account / Password / TenantId / DeviceType（1=Web）/ Timestamp（毫秒）
+        var payload = new
+        {
+            tenantId,
+            account,
+            password,
+            deviceType = 1,
+            timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+        };
+
+        string body;
+        int statusCode;
+        try
+        {
+            var client = httpClientFactory.CreateClient(BaseCoreClientName);
+            using var response = await client.PostAsJsonAsync(url, payload, cancellationToken);
+            statusCode = (int)response.StatusCode;
+            body = await response.Content.ReadAsStringAsync(cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "调用 BaseCore 登录接口失败：{Url}", url);
+            return Results.Json(new { ok = false, message = $"无法连接 BaseCore 登录接口（{url}）：{ex.Message}" });
+        }
+
+        var (token, message) = ParseLoginResponse(statusCode, body);
+        if (string.IsNullOrWhiteSpace(token))
+        {
+            return Results.Json(new
+            {
+                ok = false,
+                message = string.IsNullOrWhiteSpace(message) ? "登录失败，请检查租户编码、账号与密码。" : message
+            });
+        }
+
+        var (valid, principal, error) = validator.Validate(token);
+        if (!valid || principal is null)
+        {
+            return Results.Json(new { ok = false, message = error ?? "登录返回的令牌校验失败。" });
+        }
+
+        var identity = JobHostIdentity.Create(principal, token);
+        context.Items[JobHostIdentity.ItemKey] = identity;
+        cookie.Write(context, token, JobHostIdentity.ExpiryUtc(principal));
+
+        logger.LogInformation("登录成功：租户 {TenantId}，账号 {Account}", identity.TenantId, account);
+
+        return Results.Json(new
+        {
+            ok = true,
+            message = "登录成功",
+            redirect = "/jobs",
+            tenantId = identity.TenantId,
+            userName = identity.UserName
+        });
+    }
+
+    /// <summary>
+    /// 用令牌建立会话（<c>/jobs?token=</c> 与 BaseCore 外部应用票据兑换后都走这里）。
+    /// </summary>
+    private static async Task<IResult> SessionAsync(
+        HttpContext context,
+        TokenRequest request,
+        JobHostJwtValidator validator,
+        JobHostTokenCookie cookie)
+    {
+        await Task.CompletedTask;
+
+        var (valid, principal, error) = validator.Validate(request.Token);
+        if (!valid || principal is null)
+        {
+            return Results.Json(new { ok = false, message = error ?? "访问令牌无效。" });
+        }
+
+        var token = JobHostJwtValidator.Normalize(request.Token);
+        cookie.Write(context, token, JobHostIdentity.ExpiryUtc(principal));
+
+        var identity = JobHostIdentity.Create(principal, token);
+        return Results.Json(new { ok = true, tenantId = identity.TenantId, userName = identity.UserName });
+    }
+
+    /// <summary>退出登录：清 Cookie。</summary>
+    private static IResult Logout(HttpContext context, JobHostTokenCookie cookie)
+    {
+        cookie.Clear(context);
+        return Results.Json(new { ok = true, message = "已退出登录", redirect = "/" });
+    }
+
+    /// <summary>任务列表（快捷查询 + 分页）。</summary>
+    /// <param name="context">请求上下文。</param>
+    /// <param name="store">数据访问。</param>
+    /// <param name="keyword">关键字：编码 / 名称 / 请求地址模糊匹配。</param>
+    /// <param name="pageIndex">页码（默认 1）。</param>
+    /// <param name="pageSize">每页条数（默认 20）。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    private static async Task<IResult> ListJobsAsync(
+        HttpContext context,
+        JobStore store,
+        string? keyword,
+        int? pageIndex,
+        int? pageSize,
+        CancellationToken cancellationToken)
+    {
+        var identity = JobHostIdentity.From(context);
+        if (identity is null)
+        {
+            return Unauthorized();
+        }
+
+        var page = await store.QueryAsync(
+            identity.TenantId,
+            identity.CrossTenant,
+            keyword,
+            pageIndex ?? 1,
+            pageSize ?? 20,
+            cancellationToken);
+
+        var jobs = page.Items;
+
+        return Results.Json(new
+        {
+            ok = true,
+            tenantId = identity.TenantId,
+            userName = identity.UserName,
+            crossTenant = identity.CrossTenant,
+            jobs,
+            total = page.Total,
+            pageIndex = page.PageIndex,
+            pageSize = page.PageSize,
+            keyword = keyword ?? string.Empty,
+            authTypes = BuildAuthTypes(),
+            statusTexts = new Dictionary<int, string> { [0] = "未执行", [1] = "成功", [2] = "失败" },
+            httpMethods = new[] { "GET", "POST", "PUT", "DELETE" }
+        });
+    }
+
+    /// <summary>新增/编辑任务。</summary>
+    private static async Task<IResult> SaveJobAsync(
+        HttpContext context,
+        JobSaveRequest request,
+        JobStore store,
+        JobSchedulerManager manager,
+        ILoggerFactory loggerFactory,
+        CancellationToken cancellationToken)
+    {
+        var identity = JobHostIdentity.From(context);
+        if (identity is null)
+        {
+            return Unauthorized();
+        }
+
+        var (ok, error) = await store.SaveAsync(
+            request, identity.TenantId, identity.UserId, identity.CrossTenant, cancellationToken);
+
+        if (!ok)
+        {
+            return Results.Json(new { ok = false, message = error });
+        }
+
+        await SyncQuietlyAsync(manager, loggerFactory, cancellationToken);
+
+        return Results.Json(new { ok = true, message = request.Id is > 0 ? "保存成功" : "新增成功" });
+    }
+
+    /// <summary>删除任务（软删）。</summary>
+    private static async Task<IResult> DeleteJobAsync(
+        HttpContext context,
+        JobIdRequest request,
+        JobStore store,
+        JobSchedulerManager manager,
+        ILoggerFactory loggerFactory,
+        CancellationToken cancellationToken)
+    {
+        var identity = JobHostIdentity.From(context);
+        if (identity is null)
+        {
+            return Unauthorized();
+        }
+
+        if (!TryParseId(request.Id, out var jobId))
+        {
+            return Results.Json(new { ok = false, message = "任务 Id 不合法！" });
+        }
+
+        var (ok, error) = await store.DeleteAsync(
+            jobId, identity.TenantId, identity.CrossTenant, identity.UserId, cancellationToken);
+
+        if (!ok)
+        {
+            return Results.Json(new { ok = false, message = error });
+        }
+
+        await SyncQuietlyAsync(manager, loggerFactory, cancellationToken);
+
+        return Results.Json(new { ok = true, message = "删除成功" });
+    }
+
+    /// <summary>启用/停用任务。</summary>
+    private static async Task<IResult> ToggleJobAsync(
+        HttpContext context,
+        JobIdRequest request,
+        JobStore store,
+        JobSchedulerManager manager,
+        ILoggerFactory loggerFactory,
+        CancellationToken cancellationToken)
+    {
+        var identity = JobHostIdentity.From(context);
+        if (identity is null)
+        {
+            return Unauthorized();
+        }
+
+        if (!TryParseId(request.Id, out var jobId))
+        {
+            return Results.Json(new { ok = false, message = "任务 Id 不合法！" });
+        }
+
+        var (ok, error, enabled) = await store.ToggleAsync(
+            jobId, identity.TenantId, identity.CrossTenant, identity.UserId, request.Enabled, cancellationToken);
+
+        if (!ok)
+        {
+            return Results.Json(new { ok = false, message = error });
+        }
+
+        await SyncQuietlyAsync(manager, loggerFactory, cancellationToken);
+
+        return Results.Json(new { ok = true, message = enabled ? "已启用" : "已停用", enabled });
+    }
+
+    /// <summary>立即执行一次。</summary>
+    private static async Task<IResult> RunJobAsync(
+        HttpContext context,
+        JobIdRequest request,
+        JobStore store,
+        JobSchedulerManager manager,
+        CancellationToken cancellationToken)
+    {
+        var identity = JobHostIdentity.From(context);
+        if (identity is null)
+        {
+            return Unauthorized();
+        }
+
+        if (!TryParseId(request.Id, out var jobId))
+        {
+            return Results.Json(new { ok = false, message = "任务 Id 不合法！" });
+        }
+
+        var job = await store.FindJobAsync(jobId, cancellationToken);
+        if (job is null)
+        {
+            return Results.Json(new { ok = false, message = "任务不存在或已被删除！" });
+        }
+
+        if (!identity.CrossTenant && !string.Equals(job.TenantId, identity.TenantId, StringComparison.OrdinalIgnoreCase))
+        {
+            return Results.Json(new { ok = false, message = "无权操作其它租户的任务！" });
+        }
+
+        var (ok, message) = await manager.TriggerAsync(jobId, cancellationToken);
+        return Results.Json(new { ok, message });
+    }
+
+    /// <summary>任务执行日志。</summary>
+    private static async Task<IResult> LogsAsync(
+        HttpContext context,
+        JobStore store,
+        string? jobId,
+        CancellationToken cancellationToken)
+    {
+        var identity = JobHostIdentity.From(context);
+        if (identity is null)
+        {
+            return Unauthorized();
+        }
+
+        if (!TryParseId(jobId, out var id))
+        {
+            return Results.Json(new { ok = false, message = "任务 Id 不合法！" });
+        }
+
+        var job = await store.FindJobAsync(id, cancellationToken);
+        if (job is null)
+        {
+            return Results.Json(new { ok = false, message = "任务不存在或已被删除！" });
+        }
+
+        if (!identity.CrossTenant && !string.Equals(job.TenantId, identity.TenantId, StringComparison.OrdinalIgnoreCase))
+        {
+            return Results.Json(new { ok = false, message = "无权查看其它租户的任务日志！" });
+        }
+
+        var logs = await store.GetLogsAsync(id, identity.TenantId, identity.CrossTenant, cancellationToken);
+
+        return Results.Json(new
+        {
+            ok = true,
+            jobCode = job.Code,
+            jobName = job.Name,
+            logs = logs.Select(log => new
+            {
+                id = log.Id.ToString(CultureInfo.InvariantCulture),
+                triggerType = string.IsNullOrWhiteSpace(log.TriggerType) ? "Cron" : log.TriggerType,
+                startTime = log.StartTime,
+                endTime = log.EndTime,
+                durationMs = log.DurationMs,
+                statusCode = log.StatusCode,
+                isSuccess = log.IsSuccess,
+                // 排查用：配置里的 Url 是相对路径，最终打到哪台主机看 fullUrl，参数看 requestParams
+                url = log.Url,
+                fullUrl = log.FullUrl,
+                requestParams = log.RequestParams,
+                message = log.Message
+            })
+        });
+    }
+
+    private static async Task SyncQuietlyAsync(
+        JobSchedulerManager manager,
+        ILoggerFactory loggerFactory,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await manager.SyncAsync(cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            // 同步失败不影响本次保存：下一轮轮询会补上
+            loggerFactory.CreateLogger("BaseCore.JobHost.Endpoints")
+                .LogWarning(ex, "保存后立即同步调度失败，将在下一轮轮询重试");
+        }
+    }
+
+    private static IResult Unauthorized() =>
+        Results.Json(new { ok = false, message = "未登录或登录已过期，请刷新页面重新登录。" }, statusCode: StatusCodes.Status401Unauthorized);
+
+    private static object[] BuildAuthTypes() =>
+    [
+        new { value = 0, text = "无" },
+        new { value = 1, text = "Bearer" },
+        new { value = 2, text = "自定义请求头" },
+        new { value = 3, text = "Basic" }
+    ];
+
+    private static bool TryParseId(string? value, out decimal id) =>
+        decimal.TryParse((value ?? string.Empty).Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out id);
+
+    private static string ResolveBaseCoreUrl(JobHostOptions options)
+    {
+        var url = (options.BaseCoreBaseUrl ?? string.Empty).Trim();
+        return url.Length == 0 ? "http://127.0.0.1:5199" : url.TrimEnd('/');
+    }
+
+    private static (string? Token, string? Message) ParseLoginResponse(int statusCode, string body)
+    {
+        if (string.IsNullOrWhiteSpace(body))
+        {
+            return (null, $"登录接口返回空响应（HTTP {statusCode}）。");
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                return (null, $"登录接口返回格式无法识别（HTTP {statusCode}）。");
+            }
+
+            var data = TryGetProperty(root, "data");
+            var token = TryGetString(data, "token")
+                        ?? TryGetString(root, "token")
+                        ?? TryGetString(data, "accessToken")
+                        ?? TryGetString(root, "accessToken");
+
+            var message = TryGetString(root, "message") ?? TryGetString(root, "msg");
+
+            if (string.IsNullOrWhiteSpace(token) && string.IsNullOrWhiteSpace(message))
+            {
+                message = statusCode >= 200 && statusCode < 300
+                    ? "登录接口未返回令牌，请确认账号状态与租户编码。"
+                    : $"登录失败（HTTP {statusCode}）。";
+            }
+
+            return (token, message);
+        }
+        catch (JsonException)
+        {
+            return (null, $"登录接口返回的不是 JSON（HTTP {statusCode}）。");
+        }
+    }
+
+    private static JsonElement? TryGetProperty(JsonElement element, string name)
+    {
+        if (element.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        foreach (var property in element.EnumerateObject())
+        {
+            if (string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase))
+            {
+                return property.Value;
+            }
+        }
+
+        return null;
+    }
+
+    private static string? TryGetString(JsonElement? element, string name)
+    {
+        if (element is null)
+        {
+            return null;
+        }
+
+        var value = TryGetProperty(element.Value, name);
+        return value is { ValueKind: JsonValueKind.String } ? value.Value.GetString() : null;
+    }
+
+    private static string LoadPage(IHostEnvironment environment, string fileName, JobHostOptions options)
+    {
+        var root = environment.ContentRootPath ?? AppContext.BaseDirectory;
+        var path = Path.Combine(root, "Pages", fileName);
+
+        if (!File.Exists(path))
+        {
+            return $"<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\" /><title>页面缺失</title></head>" +
+                   $"<body style=\"font-family:system-ui,'Microsoft YaHei',sans-serif;padding:48px\">" +
+                   $"<h2>页面文件缺失</h2><p>找不到 <code>Pages/{fileName}</code>（查找路径：{path}）。</p></body></html>";
+        }
+
+        var html = File.ReadAllText(path, Encoding.UTF8);
+        var baseUrl = ResolveBaseCoreUrl(options);
+        return html.Replace("{{BASECORE_BASE_URL}}", baseUrl, StringComparison.Ordinal);
+    }
+}

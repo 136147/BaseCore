@@ -1,0 +1,25 @@
+{
+  "Logging": {
+    "LogLevel": {
+      "Default": "Information",
+      "Microsoft.AspNetCore": "Warning",
+      "Quartz": "Warning"
+    }
+  },
+  "JobHost": {
+    "Enabled": false,
+    "AutoStart": false,
+    "Urls": "http://127.0.0.1:5299",
+    "ConnectionString": "Server=localhost;Database=BaseCoreDb;User Id=ywz;Password=1234;",
+    "DbType": "PostgreSQL",
+    "ApiBaseUrl": "http://127.0.0.1:5199",
+    "BaseCoreBaseUrl": "http://127.0.0.1:5199",
+    "JwtFile": "jwt.json",
+    "PollIntervalSeconds": 30,
+    "MaxConcurrency": 4,
+    "DefaultTimeoutSeconds": 30,
+    "DefaultRetryCount": 0,
+    "Token": "",
+    "TenantId": ""
+  }
+}

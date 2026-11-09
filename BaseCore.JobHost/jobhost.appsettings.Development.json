@@ -1,0 +1,6 @@
+{
+  "JobHost": {
+    "Enabled": true,
+    "AutoStart": false
+  }
+}
