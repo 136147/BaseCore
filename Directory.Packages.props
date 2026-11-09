@@ -1,5 +1,5 @@
 <Project>
-  <!-- 鍚敤涓ぎ鍖呯鐞?-->
+  <!-- 用于中央包管理：所有自有项目的 NuGet 版本统一在本文件声明 -->
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <TargetFrameworks>net10.0</TargetFrameworks>
@@ -9,23 +9,21 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <PackageReadmeFile>readme.md</PackageReadmeFile>
     <PackageOutputPath>$(MSBuildThisFileDirectory)nuget\</PackageOutputPath>
-
-    <VersionPrefix>1.0.0.9</VersionPrefix>
+    <VersionPrefix>1.0.0.11</VersionPrefix>
     <IsPackable>true</IsPackable>
     <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
     <IncludeBuildOutput>true</IncludeBuildOutput>
-
     <NoWarn>$(NoWarn);1591;1591;1572;1573;1574;8632;8600;8603;0618;0169;9113;4014</NoWarn>
-    <!-- 鍙€夛細鍙栨秷缂哄皯娉ㄩ噴鐨勮鍛?-->
+    <!-- 可选：取消缺少注释的警告 -->
   </PropertyGroup>
-  <!-- 闆嗕腑澹版槑鎵€鏈夊寘鐨勭増鏈?-->
+  <!-- 集中声明所有包的版本 -->
   <ItemGroup>
     <PackageVersion Include="AspNetCoreRateLimit" Version="5.0.0" />
     <PackageVersion Include="AspNetCoreRateLimit.Redis" Version="2.0.0" />
     <!--<PackageVersion Include="BootstrapBlazor" Version="10.5.0" />-->
-    <!--杩欎釜鍖呮槸鏈湴淇敼杩囩殑-->
+    <!--这个包是本地修改过的-->
     <PackageVersion Include="BootstrapBlazor" Version="10.7.1" />
     <PackageVersion Include="BootstrapBlazor.Chart" Version="10.0.2" />
     <PackageVersion Include="BootstrapBlazor.FontAwesome" Version="10.0.1" />
@@ -35,6 +33,7 @@
     <PackageVersion Include="Microsoft.Extensions.Caching.StackExchangeRedis" Version="10.0.5" />
     <PackageVersion Include="Microsoft.Extensions.Http.Resilience" Version="10.1.0" />
     <PackageVersion Include="Microsoft.Extensions.ServiceDiscovery" Version="10.1.0" />
+    <PackageVersion Include="MiniExcel" Version="1.46.0" />
     <PackageVersion Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="1.14.0" />
     <PackageVersion Include="OpenTelemetry.Extensions.Hosting" Version="1.14.0" />
     <PackageVersion Include="OpenTelemetry.Instrumentation.AspNetCore" Version="1.14.0" />
@@ -46,24 +45,43 @@
     <PackageVersion Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.5" />
     <PackageVersion Include="Dapper" Version="2.1.35" />
     <PackageVersion Include="Dapper.Contrib" Version="2.0.78" />
-    <!-- Furion 鐩稿叧 -->
-    <!--<PackageVersion Include="Furion" Version="4.9.8.41" />
-    <PackageVersion Include="Furion.Extras.Authentication.JwtBearer" Version="4.9.8.41" />
-    <PackageVersion Include="Furion.Extras.DatabaseAccessor.SqlSugar" Version="4.9.8.41" />-->
-    <!-- 鍏朵粬甯哥敤鍖?-->
+    <!--
+      Furion 相关：源码已迁出为独立仓库 F:\136147\Furion.SqlSugar（GitHub 136147/Furion.SqlSugar），
+      版本固定 10.1.1.1（与上游 5.0.0.2 区分，代表「本地改动分支」）。包通过仓库根 nuget.config
+      的本地源 furion-sqlsugar-local 引入。
+    -->
+    <PackageVersion Include="Furion" Version="10.1.1.1" />
+    <PackageVersion Include="Furion.Extras.Authentication.JwtBearer" Version="10.1.1.1" />
+    <PackageVersion Include="Furion.Extras.DatabaseAccessor.MongoDB" Version="10.1.1.1" />
+    <PackageVersion Include="Furion.Extras.DatabaseAccessor.SqlSugar" Version="10.1.1.1" />
+    <PackageVersion Include="Furion.Extras.ObjectMapper.Mapster" Version="10.1.1.1" />
+    <!-- 其他常用包 -->
     <PackageVersion Include="MongoDB.Driver" Version="3.7.1" />
     <PackageVersion Include="Aspire.Hosting.Testing" Version="13.1.0" />
     <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <!-- 测试项目（BaseCore.Tests）：xUnit v3（自带 Microsoft.Testing.Platform 运行器） -->
+    <PackageVersion Include="xunit.v3" Version="3.2.2" />
     <PackageVersion Include="NUnit" Version="4.4.0" />
     <PackageVersion Include="NUnit.Analyzers" Version="4.10.0" />
     <PackageVersion Include="NUnit3TestAdapter" Version="4.6.0" />
     <PackageVersion Include="StackExchange.Redis" Version="2.12.14" />
-    <PackageVersion Include="System.Drawing.Common" Version="11.0.0-preview.4.26230.115" />
     <PackageVersion Include="Yitter.IdGenerator" Version="1.0.14" />
     <PackageVersion Include="MiniProfiler.AspNetCore.Mvc" Version="4.3.8" />
     <PackageVersion Include="Minio" Version="6.0.5" />
     <PackageVersion Include="Swashbuckle.AspNetCore" Version="10.1.5" />
     <PackageVersion Include="Serilog.AspNetCore" Version="8.0.3" />
+    <!--
+      消息模块（BaseCore.Messaging）：直接引 RabbitMQ 实现包（原生 net10.0），
+      不要引聚合包 Maomi.MQ —— 它停在 2.1.0，会把 Maomi.MQ.Core 拉低到 2.1.0。
+    -->
+    <PackageVersion Include="Maomi.MQ.RabbitMQ" Version="2.3.0" />
+    <!--
+      定时任务调度：BaseCore.Biz.Domain 只用它做 Cron 表达式校验（CronExpression.IsValidExpression），
+      BaseCore.JobHost（独立可部署的调度宿主）用它跑 Quartz 调度。
+    -->
+    <PackageVersion Include="Quartz" Version="3.14.0" />
+    <PackageVersion Include="Quartz.Extensions.DependencyInjection" Version="3.14.0" />
+    <PackageVersion Include="Quartz.Extensions.Hosting" Version="3.14.0" />
     <PackageVersion Include="Ben.Demystifier" Version="0.4.1" />
     <PackageVersion Include="Microsoft.AspNetCore.Razor.Language" Version="6.0.36" />
     <PackageVersion Include="System.Text.RegularExpressions" Version="4.3.1" />
@@ -75,7 +93,8 @@
     <PackageVersion Include="Microsoft.AspNetCore.Mvc.NewtonsoftJson" Version="10.0.0" />
     <PackageVersion Include="Microsoft.CodeAnalysis.CSharp" Version="4.14.0" />
     <PackageVersion Include="Microsoft.EntityFrameworkCore" Version="10.0.7" />
-    <!-- SqlSugar 鐩稿叧 -->
+    <!-- SqlSugar 相关：源码已迁出为独立仓库 F:\136147\Furion.SqlSugar，版本固定 10.1.1.1 -->
+    <PackageVersion Include="SqlSugar" Version="10.1.1.1" />
     <PackageVersion Include="SqlSugarCore" Version="5.1.4.214" />
     <PackageVersion Include="Microsoft.Data.Sqlite" Version="9.0.0" />
     <PackageVersion Include="MySqlConnector" Version="2.2.5" />
@@ -91,6 +110,11 @@
     <!--<PackageVersion Include="System.Text.RegularExpressions" Version="4.3.1" />-->
     <PackageVersion Include="Neo4j.Driver" Version="6.1.2" />
     <PackageVersion Include="Elastic.Clients.Elasticsearch" Version="8.17.3" />
-    <None Include="readme.md" Pack="true" PackagePath="/" />
+    <!--
+      只在非 Furion 项目里随包附带 readme.md：Furion/ 下的项目由 Furion\Directory.Build.props
+      统一打包 ..\README.md，Windows 路径大小写不敏感会与本条撞成同一条目，
+      触发 warning NU5118（包已包含文件 readme.md）。
+    -->
+    <None Include="readme.md" Pack="true" PackagePath="/" Condition="!$([System.String]::Copy('$(MSBuildProjectDirectory)\').Contains('\Furion\'))" />
   </ItemGroup>
 </Project>

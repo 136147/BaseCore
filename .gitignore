@@ -49,3 +49,18 @@ $RECYCLE.BIN/
 *.tmp
 *.bak
 *.cache
+
+# JWT RSA 私钥（S1-6）：只留在部署机上，不进仓库
+secrets/
+
+## 本地临时产物（构建中间物、发布副本、调试脚本、工具状态），不入库
+artifacts/
+.evolve/
+Soft/
+Test/
+交互.txt
+check.py
+打开Claude.bat
+
+# 例外：仓库自带 Furion/SqlSugar 定制包（CI 还原用，见 nuget.config）
+!nuget-framework/*.nupkg

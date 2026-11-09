@@ -5,6 +5,13 @@
     <Project Path="BaseCore.Base/BaseCore.Base.Model/BaseCore.Base.Model.csproj" />
     <Project Path="BaseCore.Base/BaseCore.Base.ViewModel/BaseCore.Base.ViewModel.csproj" />
   </Folder>
+  <Folder Name="/BaseCore.Admin/">
+    <Project Path="BaseCore.Admin/BaseCore.Admin.csproj" />
+  </Folder>
+  <Folder Name="/BaseCore.Biz/">
+    <Project Path="BaseCore.Biz/BaseCore.Biz.Application/BaseCore.Biz.Application.csproj" />
+    <Project Path="BaseCore.Biz/BaseCore.Biz.Domain/BaseCore.Biz.Domain.csproj" />
+  </Folder>
   <Folder Name="/BaseCore.Core/">
     <Project Path="BaseCore.Core/BaseCore.Core.csproj" />
   </Folder>
@@ -15,6 +22,10 @@
   </Folder>
   <Folder Name="/BaseCore.Dependencies/">
     <Project Path="BaseCore.Dependencies/BaseCore.Dependencies.csproj" />
+  </Folder>
+  <Folder Name="/BaseCore.Messaging/">
+    <Project Path="BaseCore.Messaging/BaseCore.Messaging.Application/BaseCore.Messaging.Application.csproj" />
+    <Project Path="BaseCore.Messaging/BaseCore.Messaging.Domain/BaseCore.Messaging.Domain.csproj" />
   </Folder>
   <Folder Name="/BaseCore.File/">
     <Project Path="BaseCore.File/BaseCore.File.Application/BaseCore.File.Application.csproj" />
@@ -28,18 +39,14 @@
     <Project Path="BaseCore.Redis/BaseCore.Redis.Model/BaseCore.Redis.Model.csproj" />
     <Project Path="BaseCore.Redis/BaseCore.Redis.ViewModel/BaseCore.Redis.ViewModel.csproj" />
   </Folder>
-  <Folder Name="/SqlSugarCore/">
-    <Project Path="SqlSugarCore/SqlSugar/SqlSugar.csproj" />
+  <Folder Name="/BaseCore.Tests/">
+    <Project Path="BaseCore.Tests/BaseCore.Tests.csproj" />
   </Folder>
-  
-  <Folder Name="/Furion/">
-    <Project Path="Furion/Furion.Extras.Authentication.JwtBearer/Furion.Extras.Authentication.JwtBearer.csproj" />
-    <Project Path="Furion/Furion.Extras.DatabaseAccessor.Dapper/Furion.Extras.DatabaseAccessor.Dapper.csproj" />
-    <Project Path="Furion/Furion.Extras.DatabaseAccessor.MongoDB/Furion.Extras.DatabaseAccessor.MongoDB.csproj" />
-    <Project Path="Furion/Furion.Extras.DatabaseAccessor.SqlSugar/Furion.Extras.DatabaseAccessor.SqlSugar.csproj" />
-    <Project Path="Furion/Furion.Extras.DependencyModel.CodeAnalysis/Furion.Extras.DependencyModel.CodeAnalysis.csproj" />
-    <Project Path="Furion/Furion.Extras.ObjectMapper.Mapster/Furion.Extras.ObjectMapper.Mapster.csproj" />
-    <Project Path="Furion/Furion/Furion.csproj" />
+  <Folder Name="/BaseCore.JobHost/">
+    <Project Path="BaseCore.JobHost/BaseCore.JobHost.csproj" />
+  </Folder>
+  <Folder Name="/BaseCore.SelfTest/">
+    <Project Path="BaseCore.SelfTest/BaseCore.SelfTest.csproj" />
   </Folder>
   <Folder Name="/Solution Items/">
     <File Path=".editorconfig" />
