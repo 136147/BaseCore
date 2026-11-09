@@ -1,0 +1,683 @@
+@page "/admin/plat/api-token"
+@using System.Text.RegularExpressions
+@inject UiApiClient Api
+@inject UiPermissionService Permissions
+@inject IJSRuntime JS
+@inject UiToastService Toast
+@inject UiConfirmService Confirm
+
+<EntityCrud Title="平台接口令牌"
+            Description="平台侧对接系统用的接口令牌：申请后明文只显示一次，请立刻复制保存。调用时把令牌放在请求头 X-Api-Token（或 Authorization: Bearer bcak_xxx）。平台令牌只能授权平台接口（Plat 开头的控制器，如 PlatTenant），不能授权租户业务接口——网关也会拒绝平台令牌调用非 Plat 接口。"
+            Controller="PlatApiToken"
+            Entity="SysApiToken"
+            PermissionPrefix="plat_api_token"
+            AllowCreate="false"
+            EmptyHint="还没有平台接口令牌。点右上角「申请令牌」签发一个，明文只会显示这一次。"
+            SearchField="code"
+            SearchPlaceholder="按编码 / 名称模糊查询"
+            Fields="@Columns"
+            FormFields="@EditFields"
+            LabelSpecs="@Labels"
+            RefreshKey="@_refreshKey">
+    <Toolbar>
+        @* 通用的「新增」被 AllowCreate="false" 关掉了：它走的 Add 接口只写哈希、不回传明文，
+           建出来的令牌谁也用不了；唯一正确的建令牌入口是这里的「申请」，明文当场展示一次。 *@
+        @if (_canApply)
+        {
+            <button type="button" class="btn btn-sm btn-primary" data-action="apply-token" @onclick="OpenCreateAsync">
+                <i class="fa-solid fa-key"></i> 申请令牌
+            </button>
+        }
+    </Toolbar>
+    <RowActions Context="row">
+        <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => AskRegenerate(row)">重新生成</button>
+        @* 启用/停用是给运维的应急处置：令牌泄露、对接方下线时先停掉，比删除安全（配置与历史日志都留着） *@
+        @if (_canUpd)
+        {
+            <button type="button"
+                    class="btn btn-sm @(IsRowEnabled(row) ? "btn-outline-warning" : "btn-outline-success")"
+                    data-action="toggle-status"
+                    @onclick="() => ToggleStatusAsync(row)">
+                @(IsRowEnabled(row) ? "禁用" : "启用")
+            </button>
+        }
+    </RowActions>
+</EntityCrud>
+
+@if (_showCreate)
+{
+    <div class="bc-modal-mask">
+        <div class="bc-modal" style="max-width:860px">
+            <div class="bc-modal-head">
+                <div class="bc-modal-title">申请 API Token</div>
+                <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="CloseCreate">×</button>
+            </div>
+            <div class="bc-modal-body" style="max-height:60vh;overflow:auto">
+                <div class="mb-2">
+                    <label class="form-label mb-1">编码（小写字母/数字/_/-，必填）</label>
+                    <div class="d-flex gap-2">
+                        <input class="form-control form-control-sm" data-create-code @bind="_form.Code" placeholder="如 erp_outbound" />
+                        <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap"
+                                data-action="suggest-code" @onclick="SuggestCodeAsync">生成编码</button>
+                    </div>
+                    <div class="bc-muted mt-1" style="font-size:.75rem">
+                        打开弹窗时已按流水号规则「SYS_API_TOKEN」自动取了一个编码，可以直接改；点「生成编码」再取下一个。规则在「平台基础数据 → 流水号规则」里改前后缀/日期/位数，没配规则时用 tk+日期+随机尾。
+                    </div>
+                </div>
+                <div class="mb-2">
+                    <label class="form-label mb-1">名称（必填）</label>
+                    <input class="form-control form-control-sm" data-create-name @bind="_form.Name" placeholder="如 ERP 出库对接" />
+                </div>
+                <div class="mb-2">
+                    <label class="form-label mb-1">授权范围（搜索接口点一条即授权；直接输入 <code>*</code> / <code>控制器:动作</code> / <code>/路径</code> 后回车也能加入；下面的已选条目点一下移除）</label>
+                    @* 一栏「搜索 + 下拉结果」取代原来的左右穿梭：接口清单有几十条，两栏并排又长又挤；
+                       搜索框回车即把当前关键字当作范围加入（* 这种不在清单里的写法也能直接加）。 *@
+                    <div class="bc-scope-combo" data-scope-combo>
+                        <div class="bc-scope-combo-input">
+                            <input class="form-control form-control-sm" data-scope-search
+                                   placeholder="搜索接口，如 PlatTenant / List / 租户；回车可直接把当前输入当作范围"
+                                   @bind="_apiSearch" @bind:event="oninput"
+                                   @onfocus="() => _scopePickerOpen = true"
+                                   @onkeydown="OnScopeKeyDown" />
+                            <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" data-scope-toggle
+                                    title="展开 / 收起接口清单" @onclick="TogglePicker">
+                                <i class="fa-solid @(_scopePickerOpen ? "fa-chevron-up" : "fa-chevron-down")"></i>
+                                接口清单
+                            </button>
+                        </div>
+                        @if (!string.IsNullOrWhiteSpace(_scopeError))
+                        {
+                            <div class="text-danger small" data-scope-error>@_scopeError</div>
+                        }
+                        @if (_scopePickerOpen)
+                        {
+                            <div class="bc-scope-dropdown" data-scope-dropdown>
+                                <div class="bc-scope-dropdown-head">
+                                    <span class="bc-muted">
+                                        @if (_apis.Count == 0)
+                                        {
+                                            <text>正在加载接口清单…</text>
+                                        }
+                                        else
+                                        {
+                                            <text>匹配 @VisibleApis().Count() / @_apis.Count 个接口，点一条即可授权</text>
+                                        }
+                                    </span>
+                                    <span class="d-flex gap-2">
+                                        <button type="button" class="btn btn-sm btn-link p-0" data-scope-add-visible
+                                                @onclick="AddAllVisible">全部加入</button>
+                                        <button type="button" class="btn btn-sm btn-link p-0 text-muted" @onclick="ClearSelected">清空已选</button>
+                                    </span>
+                                </div>
+                                <div class="bc-scope-dropdown-list">
+                                    @if (VisibleApis().Any())
+                                    {
+                                        @foreach (var group in VisibleApis().GroupBy(x => x.Group ?? string.Empty))
+                                        {
+                                            <div class="bc-scope-dropdown-group" data-scope-group="@group.Key">@group.Key</div>
+                                            @foreach (var item in group)
+                                            {
+                                                var option = item.Value ?? string.Empty;
+                                                <button type="button"
+                                                        class="bc-scope-option @(IsSelected(option) ? "is-selected" : null)"
+                                                        data-scope-option="@option" title="@option"
+                                                        @onclick="() => AddScope(option)">
+                                                    <i class="fa-regular @(IsSelected(option) ? "fa-circle-check" : "fa-circle")"></i>
+                                                    <span>@option</span>
+                                                </button>
+                                            }
+                                        }
+                                    }
+                                    else if (_apis.Count > 0)
+                                    {
+                                        <span class="bc-scope-empty">没有匹配的接口；按回车可把「@(_apiSearch?.Trim())」整段作为范围加入。</span>
+                                    }
+                                </div>
+                            </div>
+                        }
+                        <div class="bc-scope-selected" data-scope-selected>
+                            @if (_selectedScopes.Count == 0)
+                            {
+                                <span class="bc-scope-empty">还没有选中任何接口</span>
+                            }
+                            else
+                            {
+                                @foreach (var scope in _selectedScopes.OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
+                                {
+                                    <span class="bc-scope-chip" data-scope-picked="@scope" @onclick="() => RemoveScope(scope)"
+                                          title="点击移除">@scope <span class="bc-scope-chip-x">×</span></span>
+                                }
+                            }
+                        </div>
+                    </div>
+                </div>
+                <div class="bc-muted" style="font-size:.75rem" data-scope-summary>
+                    已选 @_selectedScopes.Count 项。保存时整模块会被自动合并成「模块:*」（例如 3 个动作全选 → <code>ApiAccessLog:*</code>），
+                    否则逐个动作写下来会超过 2000 字符的长度限制。
+                </div>
+                <div class="mb-2">
+                    <label class="form-label mb-1">额外范围（可不填；支持 *、控制器:*、/api/路径 前缀，逗号或换行分隔）</label>
+                    <textarea class="form-control form-control-sm" rows="2" @bind="_manualScopes" placeholder="如 SysParam:*, /api/File/List"></textarea>
+                </div>
+                <div class="mb-2">
+                    <label class="form-label mb-1">到期时间（留空=永久）</label>
+                    <input type="date" class="form-control form-control-sm" @bind="_form.ExpireDate" />
+                </div>
+                <div class="mb-2">
+                    <label class="form-label mb-1">允许来源 IP（逗号分隔，支持 10.0.0.* 通配，留空=不限制）</label>
+                    <input class="form-control form-control-sm" @bind="_form.AllowIps" placeholder="如 114.114.114.114, 10.0.0.*" />
+                </div>
+                <div class="mb-2">
+                    <label class="form-label mb-1">说明</label>
+                    <input class="form-control form-control-sm" @bind="_form.Description" />
+                </div>
+                @if (!string.IsNullOrWhiteSpace(_createMessage))
+                {
+                    <div class="text-danger small">@_createMessage</div>
+                }
+            </div>
+            <div class="bc-modal-foot">
+                <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="CloseCreate">取消</button>
+                <button type="button" class="btn btn-sm btn-primary" disabled="@_busy" @onclick="SubmitCreateAsync">
+                    @(_busy ? "提交中…" : "申请")
+                </button>
+            </div>
+        </div>
+    </div>
+}
+
+@if (_token is not null)
+{
+    <div class="bc-modal-mask">
+        <div class="bc-modal" style="max-width:720px">
+            <div class="bc-modal-head">
+                <div class="bc-modal-title">令牌已生成（只显示这一次）</div>
+                <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => _token = null">×</button>
+            </div>
+            <div class="bc-modal-body">
+                <div class="small text-muted mb-1">编码：<b>@_token.Code</b>　名称：@_token.Name</div>
+                @if (!string.IsNullOrWhiteSpace(_token.Scopes))
+                {
+                    <div class="small text-muted mb-2">授权范围：<code>@_token.Scopes</code></div>
+                }
+                <div class="mb-2">
+                    <textarea class="form-control form-control-sm" rows="3" readonly>@_token.Token</textarea>
+                </div>
+                <div class="alert alert-warning py-1 px-2 small mb-0">
+                    关掉这个窗口后就再也看不到明文了。请立刻复制保存；丢了只能点「重新生成」换新令牌（旧的立即失效）。
+                </div>
+            </div>
+            <div class="bc-modal-foot">
+                <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => _token = null">关闭</button>
+                <button type="button" class="btn btn-sm btn-primary" @onclick="CopyTokenAsync">复制令牌</button>
+            </div>
+        </div>
+    </div>
+}
+
+@if (_showRegenerate)
+{
+    <div class="bc-modal-mask">
+        <div class="bc-modal" style="max-width:560px">
+            <div class="bc-modal-head">
+                <div class="bc-modal-title">重新生成令牌</div>
+                <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => _showRegenerate = false">×</button>
+            </div>
+            <div class="bc-modal-body">
+                <div class="small">
+                    将为 <b>@_regenTarget</b> 生成新令牌，<span class="text-danger">旧令牌立即失效</span>。所有用旧令牌的外部系统都要同步更新。
+                </div>
+            </div>
+            <div class="bc-modal-foot">
+                <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => _showRegenerate = false">取消</button>
+                <button type="button" class="btn btn-sm btn-danger" disabled="@_busy" @onclick="SubmitRegenerateAsync">
+                    @(_busy ? "生成中…" : "确认重新生成")
+                </button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private string _refreshKey = Guid.NewGuid().ToString("N");
+    private bool _showCreate;
+    private bool _showRegenerate;
+    private bool _busy;
+    private string? _createMessage;
+    private decimal _regenId;
+    private string _regenTarget = string.Empty;
+    private SysApiTokenCreateResult? _token;
+    private List<SysApiScopeItem> _apis = new();
+
+    /// <summary>右边「已授权」的集合（穿梭框的落点），提交时和下面的额外范围合并。</summary>
+    private readonly HashSet<string> _selectedScopes = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>接口清单下拉是否展开</summary>
+    private bool _scopePickerOpen;
+
+    /// <summary>回车把输入当成范围时的校验提示（写法不合法才出现）</summary>
+    private string? _scopeError;
+
+    /// <summary>范围写法，与后端 SysApiTokenService.ScopeRegex 保持一致：*、/路径、控制器、控制器:*、控制器:动作</summary>
+    private static readonly Regex ScopePattern =
+        new(@"^(\*|/[^\s]*|[A-Za-z0-9_\-]+(:([A-Za-z0-9_\-\*]+))?)$", RegexOptions.Compiled);
+
+    /// <summary>接口清单的筛选关键字（只影响左边显示，不影响已勾选/已授权）</summary>
+    private string _apiSearch = string.Empty;
+
+    /// <summary>「额外范围」文本框：允许手写 *、控制器:*、/api/路径 这类不在清单里的写法</summary>
+    private string? _manualScopes;
+
+    private CreateForm _form = new();
+
+    /// <summary>「申请令牌」= 新增动作 plat_api_token:add（菜单按钮名「申请」），没权限就不出现。</summary>
+    private bool _canApply;
+
+    /// <summary>「禁用/启用」= 修改动作 plat_api_token:upd，没权限就不出现。</summary>
+    private bool _canUpd;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _canApply = await Permissions.CanAsync("plat_api_token", "add");
+        _canUpd = await Permissions.CanAsync("plat_api_token", "upd");
+    }
+
+    private static readonly string[] Columns =
+    {
+        // 不显示「密钥前缀」：哈希前缀对使用方没有意义；列少一点，横向滚动也少一点
+        "code|编码", "name|名称", "scopes|授权范围",
+        "tokenStatus|状态", "expireTime|到期时间", "lastUsedTime|最后使用",
+        "useCount|使用次数", "isEnabled|是否启用|bool", "description|描述", "createdTime|创建时间"
+    };
+
+    private static readonly string[] EditFields =
+    {
+        "code|编码|text|||::readonly",
+        "name|名称|text||required",
+        "scopes|授权范围|textarea",
+        "expireTime|到期时间|date",
+        "allowIps|允许来源IP|text",
+        "isEnabled|是否启用|bool",
+        "description|描述|textarea"
+    };
+
+    private static readonly string[] Labels =
+    {
+        "isEnabled=是=启用,否=停用（停用后令牌立刻不可用）"
+    };
+
+    private void CloseCreate()
+    {
+        _showCreate = false;
+        _createMessage = null;
+    }
+
+    private async Task OpenCreateAsync()
+    {
+        _form = new CreateForm();
+        _createMessage = null;
+        _selectedScopes.Clear();
+        _scopePickerOpen = false;
+        _scopeError = null;
+        _apiSearch = string.Empty;
+        _manualScopes = null;
+        _showCreate = true;
+
+        // 打开就带一个按流水号规则取出来的编码（「生成编码」可以再换一个，也可以直接手改；
+        // 自动取号失败不弹红字，用户手填即可——不要一打开弹窗就是错误提示）
+        await GenerateCodeAsync(quiet: true);
+
+        if (_apis.Count == 0)
+        {
+            var apis = await Api.PostAsync<List<SysApiScopeItem>>("/api/PlatApiToken/Apis");
+            _apis = apis.Succeeded && apis.Data is not null ? apis.Data : new List<SysApiScopeItem>();
+        }
+    }
+
+    /// <summary>左边清单按筛选关键字过滤（匹配接口值或分组名）</summary>
+    private IEnumerable<SysApiScopeItem> VisibleApis()
+    {
+        var keyword = _apiSearch?.Trim();
+        if (string.IsNullOrWhiteSpace(keyword))
+        {
+            return _apis;
+        }
+
+        return _apis.Where(x => (x.Value ?? string.Empty).Contains(keyword, StringComparison.OrdinalIgnoreCase)
+                                || (x.Group ?? string.Empty).Contains(keyword, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>某条接口是否已授权（决定下拉项前面的勾选图标与底色）</summary>
+    private bool IsSelected(string? value)
+        => !string.IsNullOrWhiteSpace(value) && _selectedScopes.Contains(value!);
+
+    private void TogglePicker()
+    {
+        _scopePickerOpen = !_scopePickerOpen;
+        _scopeError = null;
+    }
+
+    /// <summary>点下拉里的接口 = 授权这一项（再点一次不取消，取消请点已选区域的条目）</summary>
+    private void AddScope(string? scope)
+    {
+        if (string.IsNullOrWhiteSpace(scope))
+        {
+            return;
+        }
+
+        _selectedScopes.Add(scope!.Trim());
+        _scopeError = null;
+    }
+
+    /// <summary>「全部加入」：当前筛选结果整体授权（先搜关键字再点，就等于整组加）</summary>
+    private void AddAllVisible()
+    {
+        foreach (var item in VisibleApis())
+        {
+            if (!string.IsNullOrWhiteSpace(item.Value))
+            {
+                _selectedScopes.Add(item.Value);
+            }
+        }
+
+        _scopeError = null;
+    }
+
+    /// <summary>
+    /// 搜索框回车：把当前输入整段当作范围加入
+    /// </summary>
+    /// <remarks>
+    /// 清单里没有的写法（<c>*</c>、<c>/api/File/List</c>、后端新加但前端还没刷新的控制器:动作）都靠这条路，
+    /// 校验规则与后端一致；不合法就只提示、不写入，免得保存时才报错。
+    /// </remarks>
+    private void AddKeywordScope()
+    {
+        var keyword = (_apiSearch ?? string.Empty).Trim().TrimEnd(',', '，', ';', ' ');
+        if (keyword.Length == 0)
+        {
+            return;
+        }
+
+        if (!ScopePattern.IsMatch(keyword))
+        {
+            _scopeError = $"「{keyword}」不是合法范围写法。可写 *、/路径前缀、控制器、控制器:* 或 控制器:动作。";
+            return;
+        }
+
+        _selectedScopes.Add(keyword);
+        _apiSearch = string.Empty;
+        _scopeError = null;
+    }
+
+    private void OnScopeKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter")
+        {
+            AddKeywordScope();
+        }
+        else if (e.Key == "Escape")
+        {
+            _scopePickerOpen = false;
+        }
+    }
+
+    /// <summary>右上点条目 = 取消这一项授权</summary>
+    private void RemoveScope(string? scope)
+    {
+        if (!string.IsNullOrWhiteSpace(scope))
+        {
+            _selectedScopes.Remove(scope!);
+        }
+    }
+
+    private void ClearSelected() => _selectedScopes.Clear();
+
+    /// <summary>最终 Scopes 串：已授权的 + 额外范围里手写的（去重，逗号分隔）</summary>
+    private string BuildScopes()
+    {
+        var all = new List<string>(_selectedScopes);
+        if (!string.IsNullOrWhiteSpace(_manualScopes))
+        {
+            all.AddRange((_manualScopes ?? string.Empty)
+                .Split(new[] { ',', '，', '\n', '\r', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries)
+                .Select(x => x.Trim())
+                .Where(x => x.Length > 0));
+        }
+
+        return string.Join(", ", all.Distinct(StringComparer.OrdinalIgnoreCase));
+    }
+
+    private async Task SubmitCreateAsync()
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(_form.Code) || string.IsNullOrWhiteSpace(_form.Name))
+        {
+            _createMessage = "编码和名称都要填。";
+            return;
+        }
+
+        _busy = true;
+        try
+        {
+            var body = new Dictionary<string, object?>
+            {
+                ["code"] = _form.Code!.Trim(),
+                ["name"] = _form.Name!.Trim(),
+                ["scopes"] = BuildScopes(),
+                ["allowIps"] = _form.AllowIps?.Trim(),
+                ["description"] = _form.Description?.Trim()
+            };
+
+            if (_form.ExpireDate is { } expireDate)
+            {
+                body["expireTime"] = expireDate.Date.AddDays(1).AddSeconds(-1);
+            }
+
+            var result = await Api.PostAsync<SysApiTokenCreateResult>("/api/PlatApiToken/Create", body);
+            if (!result.Succeeded || result.Data is null)
+            {
+                _createMessage = result.Message ?? "申请失败。";
+                return;
+            }
+
+            _showCreate = false;
+            _token = result.Data;
+            _refreshKey = Guid.NewGuid().ToString("N");
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task CopyTokenAsync()
+    {
+        if (_token is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", _token.Token);
+        }
+        catch
+        {
+            // 浏览器不支持或非 https 时忽略：用户可以手工 ctrl+c
+        }
+    }
+
+    /// <summary>「生成编码」按钮：再向服务端要一个编码（流水号规则优先，没配规则时用随机尾兜底）</summary>
+    private Task SuggestCodeAsync() => GenerateCodeAsync(quiet: false);
+
+    /// <summary>
+    /// 取一个编码填进表单。quiet=true 是给「打开弹窗时自动取号」用的：
+    /// 失败就当作没有建议值（用户手填），不把红字甩到他脸上。
+    /// </summary>
+    private async Task GenerateCodeAsync(bool quiet)
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        _busy = true;
+        try
+        {
+            var result = await Api.PostAsync<string>("/api/PlatApiToken/SuggestCode", new Dictionary<string, object?>());
+            if (result.Succeeded && !string.IsNullOrWhiteSpace(result.Data))
+            {
+                _form.Code = result.Data;
+                _createMessage = null;
+            }
+            else if (!quiet)
+            {
+                _createMessage = result.Message ?? "生成编码失败，请手填。";
+            }
+        }
+        catch (Exception) when (quiet)
+        {
+            // 自动取号失败不打断申请流程
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    /// <summary>这一行当前是否启用（停用后按钮变成「启用」）</summary>
+    private static bool IsRowEnabled(Dictionary<string, JsonElement> row)
+    {
+        if (!row.TryGetValue("isEnabled", out var value))
+        {
+            return false;
+        }
+
+        return value.ValueKind switch
+        {
+            JsonValueKind.True => true,
+            JsonValueKind.String => bool.TryParse(value.GetString(), out var flag) && flag,
+            _ => false
+        };
+    }
+
+    /// <summary>启用 / 停用（停用立刻生效：鉴权链会拒绝该令牌）</summary>
+    private async Task ToggleStatusAsync(Dictionary<string, JsonElement> row)
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        var id = GetDecimal(row, "id");
+        var code = GetString(row, "code") ?? string.Empty;
+        var enabled = IsRowEnabled(row);
+        var verb = enabled ? "停用" : "启用";
+        var tip = enabled
+            ? "停用后外部系统立刻无法再用它调用接口（配置、授权范围和历史日志都保留，随时可以再启用）。"
+            : "启用后这个令牌立刻恢复可用（仍受授权范围、到期时间、来源 IP 限制）。";
+
+        // 用框架弹窗确认，不用浏览器原生 confirm：原生弹窗样式不受控、会被浏览器当“页面弹窗”拦、也没法做危险动作红按钮
+        var accepted = await Confirm.AskAsync(new UiConfirmRequest
+        {
+            Title = verb + "令牌",
+            Message = $"确定{verb}令牌「{code}」吗？\n{tip}",
+            ConfirmText = verb,
+            Danger = enabled
+        });
+        if (!accepted)
+        {
+            return;
+        }
+
+        _busy = true;
+        try
+        {
+            var result = await Api.PostAsync<bool>("/api/PlatApiToken/SetStatus", new Dictionary<string, object?>
+            {
+                ["id"] = id,
+                ["enabled"] = !enabled
+            });
+
+            if (!result.Succeeded)
+            {
+                // 失败原因由 UiApiClient 统一弹「接口报错」对话框（固定宽度、带消息ID）
+                return;
+            }
+
+            // 启停是运维在做的动作，结果必须明确反馈一次：表格里的按钮/状态列会跟着变，
+            // 但眼睛正盯着按钮，一行提示比让用户自己回头看状态列更可靠。
+            Toast.Success(enabled ? "已停用令牌，外部系统立刻不能再调用。" : "已启用令牌。");
+            _refreshKey = Guid.NewGuid().ToString("N");
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private void AskRegenerate(Dictionary<string, JsonElement> row)
+    {
+        _regenId = GetDecimal(row, "id");
+        _regenTarget = GetString(row, "code") ?? string.Empty;
+        _showRegenerate = true;
+    }
+
+    private async Task SubmitRegenerateAsync()
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        _busy = true;
+        try
+        {
+            var result = await Api.PostAsync<SysApiTokenCreateResult>("/api/PlatApiToken/Regenerate", new { id = _regenId });
+            _showRegenerate = false;
+            if (!result.Succeeded || result.Data is null)
+            {
+                _createMessage = result.Message ?? "重新生成失败。";
+                return;
+            }
+
+            _token = result.Data;
+            _refreshKey = Guid.NewGuid().ToString("N");
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private static string? GetString(Dictionary<string, JsonElement> row, string key)
+        => row.TryGetValue(key, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
+    private static decimal GetDecimal(Dictionary<string, JsonElement> row, string key)
+    {
+        if (!row.TryGetValue(key, out var value))
+        {
+            return 0;
+        }
+
+        return value.ValueKind switch
+        {
+            JsonValueKind.Number when value.TryGetDecimal(out var number) => number,
+            JsonValueKind.String when decimal.TryParse(value.GetString(), out var parsed) => parsed,
+            _ => 0
+        };
+    }
+
+    private sealed class CreateForm
+    {
+        public string? Code { get; set; }
+        public string? Name { get; set; }
+        public DateTime? ExpireDate { get; set; }
+        public string? AllowIps { get; set; }
+        public string? Description { get; set; }
+    }
+}

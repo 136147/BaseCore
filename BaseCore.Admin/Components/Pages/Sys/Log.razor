@@ -1,0 +1,74 @@
+@page "/admin/log"
+@inject UiApiClient Api
+
+<EntityCrud Title="令牌日志"
+            Description="外部接口访问日志（API_ACCESS_LOG）：调用方带 API Token 调接口时自动落一条，记录请求方法、路径、状态码、耗时、来源 IP、令牌编码与令牌名称。用「令牌」列的下拉可以只看某个令牌的调用；令牌后来改名、被停用或重新生成，历史日志仍然保留当时的名称与编码。"
+            Controller="ApiAccessLog"
+            Entity="ApiAccessLog"
+            PermissionPrefix="api_access_log"
+            SearchField="path"
+            SearchPlaceholder="按请求路径模糊查询"
+            PageSize="20"
+            Fields="@Columns"
+            FilterOptionSources="@_filterOptions"
+            AllowCreate="false"
+            AllowEdit="false" />
+
+@code {
+    /// <summary>
+    /// 「令牌」列的下拉候选：来自接口令牌表（运行时查的，写不进字段规格的 options）。
+    /// Key 必须是令牌编码本身——查询条件是列等值匹配，显示文字才带上名称方便辨认。
+    /// </summary>
+    private IReadOnlyDictionary<string, IReadOnlyList<KeyValuePair<string, string>>>? _filterOptions;
+
+    private static readonly string[] Columns =
+    {
+        "tokenCode|令牌|select",
+        "tokenName|令牌名称",
+        "method|请求方法",
+        "path|请求路径",
+        "statusCode|状态码",
+        "durationMs|耗时(毫秒)",
+        "clientIp|客户端 IP",
+        "createdTime|记录时间"
+    };
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadTokenOptionsAsync();
+    }
+
+    /// <summary>拉全部令牌的编码/名称，供「令牌」列的下拉筛选使用（拉不到就只留文本筛选，不影响页面）</summary>
+    private async Task LoadTokenOptionsAsync()
+    {
+        var result = await Api.PostAsync<UiPagedResult<SysApiTokenOutDto>>("/api/SysApiToken/List",
+            new Dictionary<string, object?>
+            {
+                ["pageIndex"] = 1,
+                ["pageSize"] = 500,
+                ["all"] = false
+            });
+
+        if (!result.Succeeded || result.Data?.Datas is not { Count: > 0 })
+        {
+            return;
+        }
+
+        var options = result.Data.Datas
+            .Where(x => !string.IsNullOrWhiteSpace(x.Code))
+            .Select(x => new KeyValuePair<string, string>(
+                x.Code!.Trim(),
+                string.IsNullOrWhiteSpace(x.Name) ? x.Code!.Trim() : $"{x.Code.Trim()}（{x.Name.Trim()}）"))
+            .ToList();
+
+        if (options.Count == 0)
+        {
+            return;
+        }
+
+        _filterOptions = new Dictionary<string, IReadOnlyList<KeyValuePair<string, string>>>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["tokenCode"] = options
+        };
+    }
+}

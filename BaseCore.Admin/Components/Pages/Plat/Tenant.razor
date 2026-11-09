@@ -1,0 +1,191 @@
+@page "/admin/plat/tenant"
+@using System.Text.Json
+@using BaseCore.Admin.Components.Shared
+@inject UiApiClient Api
+@inject UiToastService Toast
+
+@* 删除：需求「删除按钮加回来，但启用状态不允许删除」。
+   按钮由 RowDeletable 按行置灰，服务层 DelCheckBeforeAsync 再拦一次（直接调接口也删不掉）。
+   注意：Razor 注释不能写进标签的属性位置——那会被当成属性名，编译不报错、运行期抛 InvalidOperationException。 *@
+<EntityCrud Title="租户管理"
+            Description="@_description"
+            Controller="PlatTenant"
+            Entity="SysTenant"
+            PermissionPrefix="plat_tenant"
+            SearchField="name"
+            SearchPlaceholder="按租户名模糊查询"
+            Fields="@Columns"
+            FormFields="@AddFields"
+            AddAction="Add"
+            AllowEdit="false"
+            AllowDelete="true"
+            RowDeletable="@CanDeleteRow"
+            RowDeleteDisabledHint="启用状态的租户不允许删除：请先在操作列点「禁用」，状态变为「已禁用」后再删除。"
+            CellFormatter="@FormatExpire"
+            RefreshKey="@_refreshKey"
+            LabelSpecs="@Labels">
+    <RowActions Context="row">
+        @* 改名：只改名称，租户编码只读（编码被权限码/基础数据初始化按 Code 绑定） *@
+        <TenantRenameActions Row="row" OnChanged="ReloadAsync" />
+        @* 列表页只管生命周期：启用/试用中 → 禁用、有效期；已过期/已禁用/已驳回 → 启用（先回到待审核）；待审核行不出按钮 *@
+        <TenantStatusActions Row="row" OnChanged="ReloadAsync" />
+    </RowActions>
+</EntityCrud>
+
+@code {
+    /// <summary>
+    /// 列表列：到期时间只有一列（到期只有一条线：ExpireTime）。
+    /// </summary>
+    /// <remarks>
+    /// 原来有「到期时间(expireTime)」和「试用到期(trialEndTime)」两列，两者是两条时间线（正式套餐到期 vs 试用结束）。
+    /// 现在到期统一成一条线：不管「启用」还是「试用中」，都看 <c>expireTime</c>，试用开始/结束两个历史列已弃用，
+    /// 所以列表只保留一列，勾了「永久有效」显示「永久有效」。
+    /// </remarks>
+    private static readonly string[] Columns =
+    {
+        "code|租户编码", "name|租户名称", "status|状态|select|||||dict:TENANT_STATUS",
+        "contactPerson|联系人", "contactPhone|联系电话", "expireTime|到期时间",
+        "statusReason|最近原因", "remark|备注"
+    };
+
+    /// <summary>
+    /// 开通租户时的表单字段：列表页不提供修改，资料维护走租户自己的「租户资料」页；删除在行操作里（启用的不可删）。
+    /// </summary>
+    /// <remarks>
+    /// 1. 不再有「状态」字段：新增的租户一律是「待审核」，审核通过（启用/试用中）由「租户审核」页完成；
+    /// 2. 不再有「试用开始/试用结束」字段：到期只有一条线，就是这里的「到期时间」（审核通过时没填会按一年补齐）。
+    /// </remarks>
+    private static readonly string[] AddFields =
+    {
+        "code|租户编码|text||required", "name|租户名称|text||required",
+        "expireTime|到期时间|date", "isPermanent|永久有效（不限到期时间）|bool",
+        "contactPerson|联系人", "contactPhone|联系电话", "contactEmail|联系邮箱",
+        "remark|备注|textarea"
+    };
+
+    private static readonly string[] Labels =
+    {
+        "status=0=待审核,1=启用,2=试用中,3=已过期,4=已禁用,5=已注销,6=已驳回"
+    };
+
+    /// <summary>标题旁感叹号里的说明：基础说明 + 新增用户的默认密码（打开页面时按平台配置补上）</summary>
+    private string _description = BaseDescription;
+
+    /// <summary>基础说明：租户清单能做什么</summary>
+    private const string BaseDescription =
+        "平台侧租户清单：可开通新租户，并对已开通的租户改名、维护有效期、禁用、启用、删除（启用状态只能先禁用再删）；审核（通过 / 驳回）统一在「租户审核」页做。";
+
+    protected override async Task OnInitializedAsync()
+    {
+        await EnsureDefaultPasswordHintAsync();
+    }
+
+    /// <summary>
+    /// 把「新增用户默认密码」写进标题旁的感叹号里：这个值只在服务端参与新增用户的密码初始化，
+    /// 界面上没有任何地方回显过，运维开完租户只能靠猜（猜错就是「默认密码不对」的工单）。
+    /// 取的是平台作用域生效值（租户没单独覆盖时就用它），并说明租户管理员初始密码是固定值。
+    /// </summary>
+    private async Task EnsureDefaultPasswordHintAsync()
+    {
+        try
+        {
+            var result = await Api.PostAsync<UiSecuritySettingDto>("/api/UiSecuritySetting/Load", new Dictionary<string, object?>());
+            if (result is null || !result.Succeeded || result.Data is null)
+            {
+                return;
+            }
+
+            var data = result.Data;
+            var password = string.IsNullOrWhiteSpace(data.DefaultPassword) ? "123456" : data.DefaultPassword;
+            var source = data.DefaultPasswordInherited
+                ? "平台未单独设置，用兜底值"
+                : "平台配置的默认值";
+
+            _description = BaseDescription
+                + "\n\n新增用户默认密码： " + password + "（" + source + "；各租户可在「系统配置 → 安全设置」单独覆盖）"
+                + "\n租户管理员初始密码： " + "Tenant@2026（审核通过时创建，账号为「租户编码 + Admin」，只在首次创建时写入，之后改密码不会再被覆盖）";
+        }
+        catch (Exception)
+        {
+            // 说明文字拿不到不影响租户清单本身，保持基础说明
+        }
+    }
+
+    /// <summary>列表刷新标记：状态流转/改名后自增，让行列立刻刷新</summary>
+    private string _refreshKey = "0";
+
+    /// <summary>状态流转/改名成功后刷新列表（EntityCrud 按 RefreshKey 变化重新拉数据）</summary>
+    private Task ReloadAsync()
+    {
+        _refreshKey = Guid.NewGuid().ToString("N");
+        Toast.Success("已更新。");
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// 「到期时间」列的展示：只接管 expireTime 列，其余列返回 null 走默认格式化。
+    /// </summary>
+    /// <remarks>
+    /// 到期只有一条线：勾了「永久有效」显示「永久有效」（此时库里该列为空），否则显示到期日期，都没有就显示「—」。
+    /// 试用开始/结束两个历史列已弃用，不再参与判断。
+    /// </remarks>
+    private static string? FormatExpire(Dictionary<string, JsonElement> row, UiFieldDefinition field)
+    {
+        if (!string.Equals(field.Name, "expireTime", StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        if (ReadBool(row, "isPermanent"))
+        {
+            return "永久有效";
+        }
+
+        return DateOf(ReadText(row, "expireTime")) ?? "—";
+    }
+
+    private static string ReadText(Dictionary<string, JsonElement> row, string name)
+        => row.TryGetValue(name, out var element) ? UiFieldCatalog.RawOf(element) : string.Empty;
+
+    private static bool ReadBool(Dictionary<string, JsonElement> row, string name)
+    {
+        if (!row.TryGetValue(name, out var element))
+        {
+            return false;
+        }
+
+        return element.ValueKind switch
+        {
+            JsonValueKind.True => true,
+            JsonValueKind.False => false,
+            JsonValueKind.Number => element.TryGetDecimal(out var number) && number != 0,
+            JsonValueKind.String => bool.TryParse(element.GetString(), out var parsed) ? parsed : element.GetString() is "1",
+            _ => false
+        };
+    }
+
+    /// <summary>库里存的是完整时间串，列表只展示日期部分（yyyy-MM-dd）</summary>
+    private static string? DateOf(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return null;
+        }
+
+        return raw.Length >= 10 ? raw[..10] : raw;
+    }
+
+    /// <summary>
+    /// 行是否允许删除：只有「启用」状态不允许（需求原文：如果是启用状态不允许删除）。
+    /// </summary>
+    /// <remarks>
+    /// 启用中的租户有正在使用的账号、基础数据与会话，直接删会把人挡在登录页之外、也容易留下孤儿数据；
+    /// 所以界面上先禁用、确认没人用了再删。服务端 SysTenantService.DelCheckBeforeAsync 有同样的校验。
+    /// </remarks>
+    private static bool CanDeleteRow(Dictionary<string, JsonElement> row)
+        => StatusOf(row) != 1;
+
+    /// <summary>读租户状态（0=待审核 1=启用 2=试用中 3=已过期 4=已禁用 5=已注销 6=已驳回）</summary>
+    private static int StatusOf(Dictionary<string, JsonElement> row)
+        => int.TryParse(ReadText(row, "status"), out var status) ? status : -1;
+}

@@ -1,0 +1,9 @@
+@page "/admin/plat/online"
+
+@*
+    平台管理 → 在线用户：只看平台自身（SYS_ONLINE.TENANTID = PLATFORM）的在线会话。
+    租户的在线用户各自在自己的「系统管理 → 在线用户」里维护，互不越界；作用域由服务端按登录身份强制过滤。
+*@
+<OnlineUsersView Title="在线用户"
+                 Description="平台自身的在线用户：谁在什么时候、从哪个 IP、用哪种设备登录了平台管理。这里只有平台管理员账号；各租户的在线用户由租户在自己的「系统管理 → 在线用户」里维护。强制下线会让该账号的登录令牌立即作废，对方下一次操作就会被切回登录页。"
+                 PermissionPrefix="plat_online" />

@@ -1,0 +1,434 @@
+@namespace BaseCore.Admin.Components.Shared
+@using System.Text.Json
+@inject UiApiClient Api
+@inject UiPermissionService Permissions
+
+@* 租户状态流转按钮组：审核通过 / 驳回（审核页）、禁用 / 有效期 / 启用（列表页）
+   需求来源：两个页面的功能要分开——「租户列表」只管新建和有效期/禁用/启用，「租户审核」只做审核（通过/驳回）。
+   页面通过 AuditOnly 选择动作集；状态含义见 SysTenantEnum：0-待审核 1-启用 2-试用中 3-已过期 4-已禁用 5-已注销 6-已驳回 *@
+
+@if (_isSystem)
+{
+    @* 内置模板租户固定「永久有效」，状态/有效期由系统托管（SysTenantService 会拒绝并强制回写），
+       这里不再给按钮，否则点了必然报错（用户问的“BASEDATA 为什么不能设置永久有效”就是从这来的）。 *@
+    <span class="bc-muted" data-tenant-system>内置模板租户</span>
+}
+else if (_allowed)
+{
+    @* 每个动作单独判权限：审核通过 / 禁用 / 启用 / 改有效期 是四件不同的事，
+       原来一个 plat_tenant:audit 管住全部，等于“给了审核权就能禁用和改期”。 *@
+    @foreach (var action in ActionsOf(_status).Where(a => CanRun(a.Code)))
+    {
+        <button type="button" class="btn btn-sm @action.CssClass" data-tenant-action="@action.Code" @onclick="() => Open(action)">@action.Label</button>
+    }
+}
+
+@if (_open)
+{
+    @* 弹窗结构：图标 + 标题/副标题 → 「当前状态 → 变更后」流转条 → 字段卡（有效期 / 原因）→ 动作色按钮。
+       data-tone 由动作决定（danger=禁用·驳回、success=启用·通过、primary=有效期），
+       头部渐变、流转条高亮、确认按钮颜色都从这个属性取色，避免“禁用”弹窗配一个蓝色主按钮。 *@
+    <div class="bc-modal-mask" @onclick="Close">
+        <div class="bc-modal bc-tenant-modal" data-tone="@_tone" @onclick:stopPropagation="true">
+            <div class="bc-modal-head bc-tenant-head">
+                <div class="bc-tenant-head-main">
+                    <span class="bc-tenant-head-icon"><i class="fa-solid @_icon" aria-hidden="true"></i></span>
+                    <div class="bc-tenant-head-text">
+                        <h3>
+                            <span class="bc-tenant-action">@_actionLabel</span>
+                            <span class="bc-tenant-name">@_tenantName</span>
+                            @if (!string.IsNullOrWhiteSpace(_tenantCode))
+                            {
+                                <span class="bc-tenant-code">@_tenantCode</span>
+                            }
+                        </h3>
+                        @if (!string.IsNullOrWhiteSpace(_hint))
+                        {
+                            <p>@_hint</p>
+                        }
+                    </div>
+                </div>
+                <button type="button" class="bc-modal-x" aria-label="关闭" title="关闭" @onclick="Close">
+                    <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                </button>
+            </div>
+            <div class="bc-modal-body bc-tenant-body">
+                <div class="bc-tenant-flow">
+                    <div class="bc-tenant-flow-node" data-tone="current">
+                        <span class="bc-tenant-flow-label">当前状态</span>
+                        <span class="bc-tenant-flow-value">@StatusLabel(_status)</span>
+                    </div>
+                    <i class="fa-solid fa-arrow-right-long bc-tenant-flow-arrow" aria-hidden="true"></i>
+                    @* 「有效期」动作只改到期时间、状态不变，此时右侧若也写「启用 → 启用」会像 bug，
+                       所以目标状态等于当前状态时不换色，并补一句「（不变）」。 *@
+                    <div class="bc-tenant-flow-node" data-tone="@(StatusChanged ? _tone : "steady")">
+                        <span class="bc-tenant-flow-label">变更后</span>
+                        <span class="bc-tenant-flow-value">@StatusLabel(_targetStatus)@(StatusChanged ? string.Empty : "（不变）")</span>
+                    </div>
+                </div>
+                @if (_needExpire)
+                {
+                    <div class="bc-tenant-field">
+                        <div class="bc-tenant-field-head">
+                            <label class="bc-tenant-field-label" for="bc-tenant-expire">有效期</label>
+                            @* 无限有效期：勾上就不再看有效期，服务端会把到期时间清空（见 SysTenantService.ChangeTenantStatusAsync） *@
+                            <label class="bc-switch bc-tenant-permanent" data-tenant-permanent-wrap>
+                                <input type="checkbox" data-tenant-permanent checked="@_permanent" @onchange="OnPermanentChanged" />
+                                <span class="bc-switch-track"><span class="bc-switch-thumb"></span></span>
+                                <span class="bc-switch-text">永久有效（不限到期时间）</span>
+                            </label>
+                        </div>
+                        <input id="bc-tenant-expire" class="form-control" type="date" data-tenant-expire value="@_expireTime" disabled="@_permanent" @onchange="e => _expireTime = e.Value?.ToString()" />
+                        <p class="bc-tenant-field-hint">
+                            @if (_permanent)
+                            {
+                                <span>已设为永久有效：租户不会因到期被拦，到期时间会被清空。</span>
+                            }
+                            else
+                            {
+                                <span>留空则沿用租户原有的到期时间（原值：@(_originalExpireDate ?? "未设置")）。</span>
+                            }
+                        </p>
+                    </div>
+                }
+                @if (_needReason)
+                {
+                    <div class="bc-tenant-field">
+                        <div class="bc-tenant-field-head">
+                            <label class="bc-tenant-field-label" for="bc-tenant-reason">原因</label>
+                            <span class="bc-tenant-counter" data-tenant-counter>@(_reason?.Length ?? 0)/200</span>
+                        </div>
+                        <textarea id="bc-tenant-reason" class="form-control" rows="3" maxlength="200" data-tenant-reason @bind="_reason" @bind:event="oninput"></textarea>
+                        <p class="bc-tenant-field-hint">驳回、禁用、过期、注销必须填写原因，会记录在租户的「状态变更原因」里。</p>
+                    </div>
+                }
+                @if (!string.IsNullOrWhiteSpace(_error))
+                {
+                    <div class="bc-tenant-tip" data-tone="danger" data-tenant-error>
+                        <i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i>
+                        <span>@_error</span>
+                    </div>
+                }
+            </div>
+            <div class="bc-modal-foot bc-tenant-foot">
+                <ModalCloseToggle @bind-Value="_autoClose" />
+                <button type="button" class="btn btn-outline-secondary" @onclick="Close">取消</button>
+                <button type="button" class="btn @ConfirmCss bc-tenant-confirm" data-tenant-confirm disabled="@_busy" @onclick="ConfirmAsync">
+                    @if (_busy)
+                    {
+                        <i class="fa-solid fa-spinner bc-spin" aria-hidden="true"></i>
+                        <span>提交中…</span>
+                    }
+                    else
+                    {
+                        <span>@_confirmLabel</span>
+                    }
+                </button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    /// <summary>当前行（EntityCrud 的行数据）</summary>
+    [Parameter] public Dictionary<string, JsonElement> Row { get; set; } = new();
+
+    /// <summary>状态变更成功后的回调（父页面用它刷新网格）</summary>
+    [Parameter] public EventCallback OnChanged { get; set; }
+
+    /// <summary>
+    /// 审核页模式：只出「审核通过 / 驳回」两个动作。
+    /// 列表页（默认 false）出「禁用 / 有效期 / 启用」，待审核行不给按钮（审核统一在租户审核页做）。
+    /// </summary>
+    [Parameter] public bool AuditOnly { get; set; }
+
+    private bool _allowed;
+    /// <summary>按钮级权限：审核通过（plat_tenant:audit）</summary>
+    private bool _canAudit;
+    /// <summary>按钮级权限：审核驳回（plat_tenant:reject）</summary>
+    private bool _canReject;
+    /// <summary>按钮级权限：禁用（plat_tenant:disable）</summary>
+    private bool _canDisable;
+    /// <summary>按钮级权限：启用（plat_tenant:enable）</summary>
+    private bool _canEnable;
+    /// <summary>按钮级权限：修改有效期（plat_tenant:expire）</summary>
+    private bool _canExpire;
+    private bool _open;
+    private bool _busy;
+    /// <summary>「交互关闭」：勾选时提交成功即关闭弹窗，取消勾选则留在弹窗里</summary>
+    private bool _autoClose = true;
+    private decimal _id;
+    private string _tenantName = string.Empty;
+    private string _tenantCode = string.Empty;
+    private int _status = -1;
+    private int _targetStatus;
+    private string _actionLabel = string.Empty;
+    /// <summary>当前动作码（approve/reject/disable/enable/expire）：图标、色调、确认按钮文案都由它推出来</summary>
+    private string _actionCode = string.Empty;
+    /// <summary>弹窗色调：danger（禁用·驳回）/ success（启用·通过）/ primary（有效期）</summary>
+    private string _tone = "primary";
+    /// <summary>头部图标（FontAwesome 类名，不含 fa-solid 前缀）</summary>
+    private string _icon = "fa-circle-info";
+    /// <summary>确认按钮文案：按动作说清要发生什么，而不是含糊的「确定」</summary>
+    private string _confirmLabel = "确定";
+    private string? _expireTime;
+    private string? _originalExpire;
+    /// <summary>原到期时间的日期部分（yyyy-MM-dd）：库里存的是 ISO 字符串，直接塞进提示会把微秒串一起显示出来</summary>
+    private string? _originalExpireDate;
+    private string? _reason;
+    private string? _hint;
+    private string? _error;
+    private bool _needExpire;
+    private bool _needReason;
+    /// <summary>当前行的「永久有效」状态（来自网格行数据，在弹窗里可以改）</summary>
+    private bool _wasPermanent;
+    /// <summary>弹窗里勾选的「永久有效」</summary>
+    private bool _permanent;
+    /// <summary>系统内置模板租户（SYS_TENANT.IsSystem）：状态与有效期由系统托管，不渲染流转按钮</summary>
+    private bool _isSystem;
+
+    private sealed record TenantAction(string Code, string Label, string CssClass, int Target, bool NeedExpire, bool NeedReason, string? Hint);
+
+    protected override async Task OnInitializedAsync()
+    {
+        // 按钮级权限码：approve=plat_tenant:audit、reject=plat_tenant:reject、
+        // disable=plat_tenant:disable、enable=plat_tenant:enable、expire=plat_tenant:expire
+        _canAudit = await Permissions.CanAsync("plat_tenant", "audit");
+        _canReject = await Permissions.CanAsync("plat_tenant", "reject");
+        _canDisable = await Permissions.CanAsync("plat_tenant", "disable");
+        _canEnable = await Permissions.CanAsync("plat_tenant", "enable");
+        _canExpire = await Permissions.CanAsync("plat_tenant", "expire");
+        _allowed = _canAudit || _canReject || _canDisable || _canEnable || _canExpire;
+        SyncFromRow();
+    }
+
+    /// <summary>
+    /// 网格重拉数据后，同一位置的组件实例会被复用（不会再次走 OnInitialized），
+    /// 这里按最新的行数据同步状态，避免按钮停留在旧状态（例如刚「启用」完还显示「启用」）。
+    /// 弹窗打开期间不动，否则用户正在填的有效期/原因会被覆盖。
+    /// </summary>
+    protected override void OnParametersSet()
+    {
+        if (_open)
+        {
+            return;
+        }
+
+        SyncFromRow();
+    }
+
+    /// <summary>从当前行数据读取主键、状态、到期时间、是否内置模板租户</summary>
+    private void SyncFromRow()
+    {
+        _id = ReadDecimal("id");
+        _tenantName = ReadString("name");
+        _tenantCode = ReadString("code");
+        _status = (int)ReadDecimal("status");
+        _originalExpire = ReadString("expireTime");
+        _originalExpireDate = _originalExpire is { Length: >= 10 } ? _originalExpire[..10] : null;
+        _wasPermanent = ReadBool("isPermanent");
+        _isSystem = ReadBool("isSystem");
+    }
+
+    /// <summary>动作码 → 权限码，判断当前用户能不能点这个按钮</summary>
+    private bool CanRun(string actionCode) => actionCode switch
+    {
+        "approve" => _canAudit,
+        "reject" => _canReject,
+        "disable" => _canDisable,
+        "enable" => _canEnable,
+        "expire" => _canExpire,
+        _ => false
+    };
+
+    /// <summary>按当前状态给出可执行的动作：审核页只做审核，列表页只做有效期/禁用/启用</summary>
+    private IReadOnlyList<TenantAction> ActionsOf(int status)
+    {
+        // 审核页：只处理「待审核」的租户，结果只有通过与驳回
+        if (AuditOnly)
+        {
+            return status == 0
+                ? new[]
+                {
+                    new TenantAction("approve", "审核通过", "btn-outline-success", 1, true, false, "审核通过后租户状态变为「启用」，并按有效期生效。"),
+                    new TenantAction("reject", "驳回", "btn-outline-danger", 6, false, true, "驳回后租户状态变为「已驳回」，租户无法登录；需要重新审核时到租户管理页点「启用」。")
+                }
+                : Array.Empty<TenantAction>();
+        }
+
+        // 列表页：待审核不在这里处理（审核动作统一在「租户审核」页）
+        return status switch
+        {
+            // 启用 / 试用中：可以禁用，也可以单独改有效期（不改变状态）
+            1 or 2 => new[]
+            {
+                new TenantAction("disable", "禁用", "btn-outline-danger", 4, false, true, "禁用后该租户将无法登录。"),
+                new TenantAction("expire", "有效期", "btn-outline-primary", status, true, false, "只修改到期时间，状态保持不变。")
+            },
+            // 已过期 / 已禁用 / 已驳回：重新启用 —— 先回到待审核，再由平台审核通过
+            3 or 4 or 6 => new[]
+            {
+                new TenantAction("enable", "启用", "btn-outline-success", 0, true, false, "确定后租户状态回到「待审核」，再到租户审核页审核通过即可恢复使用。"),
+            },
+            _ => Array.Empty<TenantAction>()
+        };
+    }
+
+    private void Open(TenantAction action)
+    {
+        _actionLabel = action.Label;
+        _targetStatus = action.Target;
+        _needExpire = action.NeedExpire;
+        _needReason = action.NeedReason;
+        _hint = action.Hint;
+        _actionCode = action.Code;
+        _tone = ToneOf(action.Code);
+        _icon = IconOf(action.Code);
+        _confirmLabel = ConfirmLabelOf(action.Code);
+        _expireTime = _originalExpire is { Length: >= 10 } ? _originalExpire[..10] : null;
+        _permanent = _wasPermanent;
+        _reason = null;
+        _error = null;
+        _busy = false;
+        _autoClose = true;
+        _open = true;
+    }
+
+    /// <summary>
+    /// 动作色调：禁用/驳回是破坏性操作（红），启用/审核通过是恢复性操作（绿），改有效期只是维护（蓝）。
+    /// 色调挂在弹窗根节点的 <c>data-tone</c> 上，头部渐变、流转条、「确认」按钮都跟着它走。
+    /// </summary>
+    private static string ToneOf(string actionCode) => actionCode switch
+    {
+        "disable" or "reject" => "danger",
+        "enable" or "approve" => "success",
+        _ => "primary"
+    };
+
+    /// <summary>头部图标：与动作语义一致（禁用=禁止符号、启用=电源、有效期=日历、驳回=叉、通过=勾）</summary>
+    private static string IconOf(string actionCode) => actionCode switch
+    {
+        "approve" => "fa-circle-check",
+        "reject" => "fa-circle-xmark",
+        "disable" => "fa-ban",
+        "enable" => "fa-power-off",
+        "expire" => "fa-calendar-days",
+        _ => "fa-circle-info"
+    };
+
+    /// <summary>确认按钮文案：写清「点了会发生什么」，不用含糊的「确定」</summary>
+    private static string ConfirmLabelOf(string actionCode) => actionCode switch
+    {
+        "approve" => "确认通过",
+        "reject" => "确认驳回",
+        "disable" => "确认禁用",
+        "enable" => "确认启用",
+        "expire" => "保存有效期",
+        _ => "确定"
+    };
+
+    /// <summary>确认按钮的 Bootstrap 类：与 <see cref="_tone"/> 对应（禁用是红按钮，不是蓝按钮）</summary>
+    private string ConfirmCss => _tone switch
+    {
+        "danger" => "btn-danger",
+        "success" => "btn-success",
+        _ => "btn-primary"
+    };
+
+    /// <summary>目标状态是否真的变化：「有效期」只改到期时间（target 传的是当前状态），流转条要标「（不变）」</summary>
+    private bool StatusChanged => _targetStatus != _status;
+
+    /// <summary>状态码 → 界面文案，与 SysTenantEnum 的 [Description] 保持一致（字典 TENANT_STATUS 同源）</summary>
+    private static string StatusLabel(int status) => status switch
+    {
+        0 => "待审核",
+        1 => "启用",
+        2 => "试用中",
+        3 => "已过期",
+        4 => "已禁用",
+        5 => "已注销",
+        6 => "已驳回",
+        _ => "—"
+    };
+
+    private void Close()
+    {
+        _open = false;
+        _busy = false;
+        _error = null;
+    }
+
+    private async Task ConfirmAsync()
+    {
+        // 原因必填先在前端拦一次：空原因提交到服务端会绕一圈才报错，弹窗里还会闪一下「提交中…」
+        if (_needReason && string.IsNullOrWhiteSpace(_reason))
+        {
+            _error = "请填写原因后再提交。";
+            return;
+        }
+
+        _busy = true;
+        _error = null;
+
+        var body = new Dictionary<string, object?>
+        {
+            ["id"] = _id,
+            ["status"] = _targetStatus,
+            ["expireTime"] = _permanent || string.IsNullOrWhiteSpace(_expireTime) ? null : _expireTime,
+            ["isPermanent"] = _permanent,
+            ["statusReason"] = string.IsNullOrWhiteSpace(_reason) ? null : _reason.Trim()
+        };
+
+        var result = await Api.PostAsync<bool>("/api/PlatTenant/SetStatus", body);
+        _busy = false;
+
+        if (!result.Succeeded)
+        {
+            _error = string.IsNullOrWhiteSpace(result.Message) ? "操作失败" : result.Message;
+            return;
+        }
+
+        if (_autoClose)
+        {
+            _open = false;
+        }
+
+        if (OnChanged.HasDelegate)
+        {
+            await OnChanged.InvokeAsync();
+        }
+    }
+
+    private string ReadString(string name)
+        => Row.TryGetValue(name, out var element) ? UiFieldCatalog.RawOf(element) : string.Empty;
+
+    private decimal ReadDecimal(string name)
+        => decimal.TryParse(ReadString(name), out var value) ? value : 0;
+
+    /// <summary>读布尔列：网格行数据可能是 true/false、"true"/"1" 几种形态</summary>
+    private bool ReadBool(string name)
+    {
+        if (!Row.TryGetValue(name, out var element))
+        {
+            return false;
+        }
+
+        return element.ValueKind switch
+        {
+            JsonValueKind.True => true,
+            JsonValueKind.False => false,
+            JsonValueKind.Number => element.TryGetDecimal(out var number) && number != 0,
+            JsonValueKind.String => bool.TryParse(element.GetString(), out var parsed)
+                ? parsed
+                : element.GetString() is "1",
+            _ => false
+        };
+    }
+
+    /// <summary>勾选「永久有效」时把日期控件一起禁用，避免用户以为填了日期还有效</summary>
+    private void OnPermanentChanged(ChangeEventArgs args)
+    {
+        _permanent = args.Value is bool value ? value : false;
+        _error = null;
+    }
+}

@@ -1,0 +1,416 @@
+@page "/admin/login"
+@layout LoginLayout
+@attribute [AllowAnonymous]
+@inject NavigationManager Navigation
+@inject UiApiClient Api
+@inject UiBrandProvider Brand
+@inject IJSRuntime JS
+@inject DeviceSessionResolver DeviceSessions
+@inject Microsoft.AspNetCore.Http.IHttpContextAccessor HttpAccessor
+
+<div class="bc-login-body">
+    @if (!string.IsNullOrWhiteSpace(Error))
+    {
+        <div class="alert alert-danger py-2" data-login-error>@Error</div>
+    }
+    @* JS 提交失败时往这里写提示：不重定向，页面不刷新，输入框内容都还在 *@
+    <div class="alert alert-danger py-2" data-login-error-ajax hidden></div>
+
+    @* 这台设备上还挂着一个在线会话时的提示：能自动恢复的话通常轮不到看这一页，
+       带 ?switch=1 进来才会看到——解释"手上其实还登着"，并给一个换账号的出口。 *@
+    @if (_deviceSession is not null)
+    {
+        <div class="alert alert-info py-2 d-flex flex-wrap gap-2 align-items-center" data-device-session>
+            <span>
+                当前设备已登录：<strong>@(_deviceSession.DisplayName ?? _deviceSession.Account)</strong>
+                （@(_deviceSession.IsPlatformUser ? "平台管理" : (_deviceSession.TenantName ?? _deviceSession.TenantId))）
+            </span>
+            <a class="btn btn-sm btn-primary" href="@_deviceSession.HomePath">继续进入</a>
+            <form method="post" action="/admin/api/logout" class="d-inline">
+                <button type="submit" class="btn btn-sm btn-outline-secondary">退出并切换账号</button>
+            </form>
+        </div>
+    }
+
+    <form method="post" action="/admin/api/login" data-login-form>
+        @* 机器指纹：device-fp.js 在页面加载后算出（同一台电脑上的 Chrome / Edge 值相同），
+           随登录请求提交，服务端据此判定「同一台设备上是否已登录了别的账户」。
+           脚本没跑（禁用 JS / 静态资源没加载）时这里是空值，服务端退回 Cookie 设备标识。 *@
+        <input type="hidden" name="deviceFp" data-device-fp value="" />
+
+        <div class="mb-3">
+            <label class="form-label d-block">登录身份</label>
+            <div class="form-check form-check-inline">
+                <input class="form-check-input" type="radio" name="mode" id="modeTenant" value="tenant"
+                       checked="@(_mode != PlatformMode)" @onchange="() => SetModeAsync(TenantMode)" />
+                <label class="form-check-label" for="modeTenant">租户用户</label>
+            </div>
+            <div class="form-check form-check-inline">
+                <input class="form-check-input" type="radio" name="mode" id="modePlatform" value="platform"
+                       checked="@(_mode == PlatformMode)" @onchange="() => SetModeAsync(PlatformMode)" />
+                <label class="form-check-label" for="modePlatform">平台管理员</label>
+            </div>
+            <div class="form-text">平台身份只能进入平台管理区，租户身份只能进入系统管理区，两者不互通。</div>
+        </div>
+
+        @if (_mode == PlatformMode)
+        {
+            @* 平台管理员不归属任何租户：不渲染租户输入框，后端按平台登录处理 *@
+            <input type="hidden" name="tenantId" value="" />
+            <div class="form-text mb-3">平台管理员不需要租户编码，登录后进入平台管理区。</div>
+        }
+        else
+        {
+            <div class="mb-3">
+                <label class="form-label" for="tenantId">所属租户</label>
+                @if (_allowTenantSwitch && _tenants.Count > 0)
+                {
+                    @* 选中租户后登录页品牌跟着切：租户配过“租户配置”就用租户品牌，否则用平台品牌 *@
+                    <select class="form-control" id="tenantId" name="tenantId" value="@_tenantId" @onchange="OnTenantChangedAsync">
+                        @foreach (var tenant in _tenants)
+                        {
+                            @* 必须显式标 selected：<select> 上的 value 属性浏览器不认，不标就永远默认第一个选项，
+                               表单直接提交（未走 Blazor 交互）时就会把租户传成别的租户，
+                               服务端按那个租户解析验证码开关，很容易出现“明明关掉了验证码却还要求输入”的情况。 *@
+                            <option value="@tenant.Code" selected="@string.Equals(tenant.Code, _tenantId, StringComparison.OrdinalIgnoreCase)">@(string.IsNullOrWhiteSpace(tenant.Name) ? tenant.Code : $"{tenant.Name}（{tenant.Code}）")</option>
+                        }
+                    </select>
+                }
+                else
+                {
+                    <input class="form-control" id="tenantId" name="tenantId" value="@_tenantId"
+                           placeholder="租户编码，如 DEFAULT" autocomplete="off" />
+                }
+                <div class="form-text">租户用户只能登录自己的租户，登录后看到的是本租户的数据。</div>
+            </div>
+        }
+
+        <div class="mb-3">
+            <label class="form-label" for="account">账号</label>
+            <input class="form-control" id="account" name="account" value="@_account" autocomplete="username" required />
+        </div>
+
+        <div class="mb-3">
+            <label class="form-label" for="password">密码</label>
+            <input class="form-control" type="password" id="password" name="password" autocomplete="current-password" required />
+        </div>
+
+        @if (_captchaResolved && _captchaEnabled)
+        {
+            <div class="mb-4" data-captcha-block>
+                <label class="form-label" for="captcha">验证码</label>
+                <div class="bc-captcha-row">
+                    <input class="form-control" id="captcha" name="captcha" autocomplete="off" required
+                           placeholder="请输入右侧验证码" data-captcha-input />
+                    <img class="bc-captcha" src="@_captchaImage" alt="验证码" title="点击换一张"
+                         @onclick="RefreshCaptchaAsync" data-captcha-image />
+                    <button type="button" class="btn btn-outline-secondary" @onclick="RefreshCaptchaAsync">换一张</button>
+                </div>
+                <input type="hidden" name="captchaId" value="@_captchaId" />
+                <div class="form-text">看不清就点图片或「换一张」；验证码 2 分钟内有效，校验一次即失效。</div>
+            </div>
+        }
+
+        <button type="submit" class="btn btn-primary w-100">登录</button>
+    </form>
+
+    <div class="bc-login-hint">
+        演示账号：租户 <code>tenantadmin / Tenant@2026</code>（租户编码 <code>DEFAULT</code>）；平台 <code>platadmin / Plat@2026</code>。
+    </div>
+</div>
+
+@code {
+    private const string TenantMode = "tenant";
+    private const string PlatformMode = "platform";
+
+    private string _mode = TenantMode;
+    private string _account = string.Empty;
+    private string _tenantId = "DEFAULT";
+    private bool _allowTenantSwitch = true;
+    private bool _loaded;
+    private readonly List<UiTenantOption> _tenants = new();
+
+    // 验证码：文本只在服务端 Redis，这里只保存标识与图片
+    private string _captchaId = string.Empty;
+    private string _captchaImage = string.Empty;
+
+    /// <summary>
+    /// 登录是否需要验证码：由后端按「租户行 → 平台行 → appsettings」解析，页面只负责显隐。
+    /// 默认 true（取不到设置时按“要验证码”处理，和后端登录端点的兜底一致）。
+    /// </summary>
+    private bool _captchaEnabled = true;
+
+    /// <summary>
+    /// 验证码开关是否已经解析完成：解析前先不渲染验证码块，
+    /// 否则关掉验证码的租户会先看到一块验证码再闪没了（用户会以为开关没生效，还可能先被要求填一次）。
+    /// </summary>
+    private bool _captchaResolved;
+
+    private string? Error { get; set; }
+
+    /// <summary>
+    /// 这台设备上还挂着的在线会话（没有就是 null）。自动恢复打开时通常轮不到显示，
+    /// 只有带 <c>?switch=1</c>（或会话刚失效被弹回来）时才会渲染成顶部提示条。
+    /// </summary>
+    private DeviceSessionInfo? _deviceSession;
+
+    protected override void OnInitialized()
+    {
+        var uri = new Uri(Navigation.Uri);
+        var query = uri.Query.TrimStart('?');
+        foreach (var pair in query.Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var index = pair.IndexOf('=');
+            if (index <= 0)
+            {
+                continue;
+            }
+
+            var key = Uri.UnescapeDataString(pair[..index]);
+            var value = Uri.UnescapeDataString(pair[(index + 1)..]);
+            if (string.Equals(key, "error", StringComparison.OrdinalIgnoreCase))
+            {
+                Error = value;
+            }
+            else if (string.Equals(key, "mode", StringComparison.OrdinalIgnoreCase))
+            {
+                _mode = value;
+            }
+            else if (string.Equals(key, "account", StringComparison.OrdinalIgnoreCase))
+            {
+                _account = value;
+            }
+        }
+    }
+
+    /// <inheritdoc />
+    protected override async Task OnInitializedAsync()
+    {
+        // 顶部提示条要出现在首屏 HTML 里，所以放在预渲染阶段取（此时 HttpContext 还在）
+        await LoadDeviceSessionAsync();
+    }
+
+    /// <inheritdoc />
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _loaded)
+        {
+            return;
+        }
+
+        _loaded = true;
+        await LoadOptionsAsync();
+        await ResolveCaptchaSettingAsync();
+        StateHasChanged();
+    }
+
+    /// <summary>
+    /// 读这台设备上的在线会话（给顶部提示条用）。
+    /// 交互式电路里拿不到 <see cref="HttpContext"/>，此时保留预渲染阶段的结果不动。
+    /// </summary>
+    private async Task LoadDeviceSessionAsync()
+    {
+        var http = HttpAccessor?.HttpContext;
+        if (http is null)
+        {
+            return;
+        }
+
+        try
+        {
+            _deviceSession = await DeviceSessions.ResolveAsync(http);
+        }
+        catch (Exception)
+        {
+            // 提示条取不到就算了，登录页本身照常能用
+            _deviceSession = null;
+        }
+    }
+
+    /// <summary>
+    /// 按当前身份/租户解析“要不要验证码”：平台身份传空租户编码，租户身份传所选租户。
+    /// 关掉开关的租户在登录页根本不该看到验证码输入框（后端也不会校验），否则用户会以为开关没生效。
+    /// </summary>
+    private async Task ResolveCaptchaSettingAsync()
+    {
+        var tenantCode = _mode == PlatformMode ? null : _tenantId;
+        try
+        {
+            var setting = await Api.PostAnonymousAsync<UiLoginSettingDto>(
+                "/api/UiLoginSetting/Resolve",
+                new Dictionary<string, object?> { ["tenantCode"] = tenantCode });
+            if (setting.Succeeded && setting.Data is not null)
+            {
+                _captchaEnabled = setting.Data.LoginCaptcha;
+            }
+        }
+        catch (Exception)
+        {
+            // 取不到设置就保持默认（显示验证码），宁可多要一次验证码，也不要让登录页因为接口异常打不开
+        }
+
+        if (_captchaEnabled)
+        {
+            await RefreshCaptchaAsync();
+        }
+        else
+        {
+            // 关掉验证码后不再用旧图：隐藏块里的 captchaId/captcha 都不提交，留着只会让人误会
+            _captchaId = string.Empty;
+            _captchaImage = string.Empty;
+        }
+
+        // 解析结束（无论成功失败）才允许渲染验证码块，避免首屏先闪一块不需要的验证码
+        _captchaResolved = true;
+    }
+
+    /// <summary>
+    /// 取一张新验证码：后端把文本写进 Redis（独立库），只回传 Data URL 图片，
+    /// 登录提交时把 captchaId 与用户输入的 captcha 一起 POST 给 /admin/api/login 校验。
+    /// </summary>
+    private async Task RefreshCaptchaAsync()
+    {
+        try
+        {
+            var captcha = await Api.PostAnonymousAsync<CaptchaImageOut>("/api/Captcha/Get", new Dictionary<string, object?>());
+            if (captcha.Succeeded && captcha.Data is not null)
+            {
+                _captchaId = captcha.Data.CaptchaId;
+                _captchaImage = captcha.Data.Base64Image;
+            }
+        }
+        catch (Exception)
+        {
+            // 取不到验证码就留空：服务端会以“验证码不能为空”拒绝并提示刷新，不会放行登录
+        }
+    }
+
+    /// <summary>切换登录身份：平台身份不需要租户，验证码开关也要按平台作用域重新解析</summary>
+    private async Task SetModeAsync(string mode)
+    {
+        _mode = mode;
+        Error = null;
+        await RefreshBrandAsync();
+        await RememberAsync();
+        await ResolveCaptchaSettingAsync();
+    }
+
+    /// <summary>租户下拉变化：登录页立刻换成该租户的品牌，并按该租户的开关显隐验证码</summary>
+    private async Task OnTenantChangedAsync(ChangeEventArgs args)
+    {
+        _tenantId = args.Value?.ToString() ?? string.Empty;
+        await RefreshBrandAsync();
+        await RememberAsync();
+        await ResolveCaptchaSettingAsync();
+    }
+
+    /// <summary>
+    /// 记住上次选的身份与租户（localStorage），下次打开登录页直接回填，
+    /// 不用每次手工切“平台/租户 + 选租户”。
+    /// </summary>
+    private async Task RememberAsync()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("bcLogin.save", _mode, _mode == PlatformMode ? string.Empty : _tenantId);
+        }
+        catch (Exception)
+        {
+            // localStorage 不可用（隐私模式/被禁用）时忽略：记不住不影响登录
+        }
+    }
+
+    /// <summary>回填上次选的身份与租户；存的值不可用（租户已删/编码变了）时保持默认</summary>
+    private async Task RestoreAsync()
+    {
+        try
+        {
+            var saved = await JS.InvokeAsync<string?>("bcLogin.load");
+            if (string.IsNullOrWhiteSpace(saved))
+            {
+                return;
+            }
+
+            var parts = saved.Split('|', 2);
+            var mode = parts[0];
+            if (string.Equals(mode, PlatformMode, StringComparison.OrdinalIgnoreCase))
+            {
+                _mode = PlatformMode;
+                return;
+            }
+
+            _mode = TenantMode;
+            if (parts.Length > 1 && !string.IsNullOrWhiteSpace(parts[1]))
+            {
+                var tenant = parts[1].Trim();
+                // 有租户列表时只认列表里还存在的编码，避免回填一个已经删掉的租户
+                _tenantId = _tenants.Count == 0 || _tenants.Any(x => string.Equals(x.Code, tenant, StringComparison.OrdinalIgnoreCase))
+                    ? tenant
+                    : _tenantId;
+            }
+        }
+        catch (Exception)
+        {
+            // 读不到就按默认身份走
+        }
+    }
+
+    /// <summary>
+    /// 按当前身份/租户刷新品牌并广播：LoginLayout 订阅了 Brand.Changed，会立刻重渲染。
+    /// 平台身份取平台配置；租户身份取该租户的租户配置（没配过自动回落到平台配置）。
+    /// </summary>
+    private async Task RefreshBrandAsync()
+    {
+        if (_mode == PlatformMode || string.IsNullOrWhiteSpace(_tenantId))
+        {
+            Brand.Invalidate();
+            await Brand.GetAsync();
+        }
+        else
+        {
+            await Brand.GetForTenantAsync(_tenantId);
+        }
+
+        Brand.NotifyChanged();
+    }
+
+    /// <summary>
+    /// 读取界面配置与可选租户：登录页是匿名页，这两个接口都允许匿名访问。
+    /// 允许切换租户时用下拉选，不允许时退回手填编码（配置项 Ui:AllowTenantSwitch）。
+    /// </summary>
+    private async Task LoadOptionsAsync()
+    {
+        try
+        {
+            var profile = await Api.PostAnonymousAsync<UiProfileOut>("/api/Ui/Profile", new Dictionary<string, object?>());
+            if (profile.Succeeded && profile.Data is not null)
+            {
+                _allowTenantSwitch = profile.Data.AllowTenantSwitch;
+            }
+
+            var tenants = await Api.PostAnonymousAsync<List<UiTenantOption>>("/api/Ui/Tenants", new Dictionary<string, object?>());
+            if (tenants.Succeeded && tenants.Data is not null)
+            {
+                _tenants.Clear();
+                _tenants.AddRange(tenants.Data);
+                if (_tenants.Count > 0 && string.IsNullOrWhiteSpace(_tenantId))
+                {
+                    _tenantId = _tenants[0].Code;
+                }
+            }
+        }
+        catch (Exception)
+        {
+            // 登录页不因为取不到租户列表就打不开：退回手填编码
+        }
+
+        // 记住上次选的身份/租户（localStorage 里读），再按当前身份刷新品牌
+        await RestoreAsync();
+
+        // 租户列表就绪后按当前选中的租户刷新品牌（登录页首屏显示的是平台品牌）
+        if (_mode != PlatformMode && !string.IsNullOrWhiteSpace(_tenantId))
+        {
+            await RefreshBrandAsync();
+        }
+    }
+}

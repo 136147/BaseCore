@@ -1,0 +1,17 @@
+@*
+    菜单管理页顶部的一条提示 + 「外部前端对接说明」入口。
+    场景：页签的「所属应用」指向外部前端时，对方的页面必须按对接说明接入
+    （后台下发一次性票据 → 对方兑换访问令牌），否则嵌进来也拿不到登录态。
+    说明文档是静态页：BaseCore.Admin/wwwroot/extapp-integration.html。
+*@
+<div class="bc-toolbar" style="justify-content:space-between;align-items:center;gap:.75rem">
+    <span style="color:#6b7280;font-size:.85rem">
+        页签的「所属应用」指向外部前端时，对方页面要按对接说明接入：后台下发一次性票据 → 对方兑换访问令牌。
+    </span>
+    <a class="btn btn-sm btn-outline-secondary"
+       href="/_content/BaseCore.Admin/extapp-integration.html"
+       target="_blank"
+       rel="noopener noreferrer">
+        <i class="fa-solid fa-circle-info"></i> 外部前端对接说明
+    </a>
+</div>

@@ -1,0 +1,110 @@
+@inject UiApiClient Api
+@inject UiToastService Toast
+
+@*
+    垃圾站开关（SYS_CONFIG 的 sys.recycle 行）：租户配置 →「功能开关」和平台配置页各用一份。
+    读写的是「当前登录作用域」：租户身份读写本租户行，平台身份读写 PLATFORM 行，互不影响。
+    只负责开关本身；网格里的「垃圾站」按钮由 EntityCrud 按 Status 决定显不显示。
+*@
+<div class="bc-switch-item" data-recycle-switch-row>
+    <label class="bc-switch">
+        <input type="checkbox" data-setting="recycle" data-recycle-switch
+               checked="@_enabled"
+               disabled="@(_loading || _saving || Disabled)"
+               @onchange="OnChangedAsync" />
+        <span class="bc-switch-track"><span class="bc-switch-thumb"></span></span>
+        <span class="bc-switch-text">垃圾站</span>
+    </label>
+    @* 说明收进感叹号：一张卡里放多个开关时，每项都铺一段文字会很快把页面撑满 *@
+    <InfoHint Text="@Hint" />
+    @if (!string.IsNullOrWhiteSpace(_scope))
+    {
+        <span class="bc-switch-scope" data-recycle-scope>@_scope</span>
+    }
+    @if (!string.IsNullOrWhiteSpace(_error))
+    {
+        <span class="bc-text-danger bc-switch-error" data-recycle-error>@_error</span>
+    }
+</div>
+
+@code {
+    /// <summary>没有修改权限时置灰（真正的拦截仍在服务端：ui_recycle:setenabled）</summary>
+    [Parameter]
+    public bool Disabled { get; set; }
+
+    /// <summary>开关说明（走感叹号，不占正文行高）</summary>
+    private const string Hint = "打开：各网格「刷新」右侧出现「垃圾站」按钮，弹窗里能列出并恢复本表被删除的行（只把 ISDELETED 翻回 false，不重建关联数据）；关闭：不显示入口，服务端同样拒绝恢复。默认关闭。";
+
+    private bool _enabled;
+    private string _scope = string.Empty;
+    private string _error = string.Empty;
+    private bool _loading;
+    private bool _saving;
+    private bool _loaded;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _loaded)
+        {
+            return;
+        }
+
+        _loaded = true;
+        await ReloadAsync();
+        StateHasChanged();
+    }
+
+    /// <summary>重新读取开关（父页面「重新读取」按钮也会调它）</summary>
+    public async Task ReloadAsync()
+    {
+        _loading = true;
+        _error = string.Empty;
+        try
+        {
+            var result = await Api.PostAsync<UiRecycleStatusOutDto>("/api/UiRecycle/Status", new Dictionary<string, object?>());
+            if (!result.Succeeded || result.Data is null)
+            {
+                _error = result.Message ?? "读取垃圾站开关失败。";
+                return;
+            }
+
+            _enabled = result.Data.Enabled;
+            _scope = result.Data.Scope ?? string.Empty;
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    /// <summary>勾选即保存；失败时把勾选状态拨回去并提示，不留「看着像开了其实没开」的假象</summary>
+    private async Task OnChangedAsync(ChangeEventArgs args)
+    {
+        var enabled = args.Value is bool value && value;
+        _saving = true;
+        _error = string.Empty;
+        try
+        {
+            var result = await Api.PostAsync<UiRecycleStatusOutDto>("/api/UiRecycle/SetEnabled", new Dictionary<string, object?>
+            {
+                ["enabled"] = enabled
+            });
+
+            if (!result.Succeeded || result.Data is null)
+            {
+                _error = result.Message ?? "保存垃圾站开关失败。";
+                _enabled = !enabled;
+                Toast.Danger(_error);
+                return;
+            }
+
+            _enabled = result.Data.Enabled;
+            _scope = string.IsNullOrWhiteSpace(result.Data.Scope) ? _scope : result.Data.Scope!;
+            Toast.Success(_enabled ? "垃圾站已开启。" : "垃圾站已关闭。");
+        }
+        finally
+        {
+            _saving = false;
+        }
+    }
+}

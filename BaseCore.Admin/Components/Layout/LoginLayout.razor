@@ -1,0 +1,107 @@
+@namespace BaseCore.Admin.Components.Layout
+@inherits LayoutComponentBase
+@implements IDisposable
+@inject UiBrandProvider Brand
+
+<HeadContent>
+    <title>@TitleText</title>
+    @* 登录页也要用配置里的主色：登录按钮、链接与聚焦态的取色都走这两个变量 *@
+    <style>
+        :root {
+            --bc-primary: @PrimaryColor;
+            --bc-primary-rgb: @PrimaryColorRgb;
+            --bs-primary: @PrimaryColor;
+            --bs-primary-rgb: @PrimaryColorRgb;
+            --bs-link-color: @PrimaryColor;
+            --bs-link-hover-color: @PrimaryColor;
+        }
+    </style>
+</HeadContent>
+
+<div class="bc-login-wrap">
+    <div class="bc-login-card">
+        <div class="bc-login-brand">
+            @if (!string.IsNullOrWhiteSpace(Profile?.Logo))
+            {
+                <img class="bc-brand-logo" src="@Profile!.Logo" alt="@TitleText" />
+            }
+            else
+            {
+                <span class="bc-brand-mark">@MarkText</span>
+            }
+            <span class="bc-brand-text">@TitleText</span>
+        </div>
+        @Body
+        @if (!string.IsNullOrWhiteSpace(Profile?.Footer))
+        {
+            <div class="bc-login-footer">@Profile!.Footer</div>
+        }
+    </div>
+</div>
+
+@code {
+    private UiProfileOut? Profile { get; set; }
+
+    /// <summary>界面名称：平台配置里改了就跟着变，登录页也要显示配置的品牌</summary>
+    private string TitleText => string.IsNullOrWhiteSpace(Profile?.Title) ? "管理后台" : Profile!.Title;
+
+    /// <summary>品牌主色（校验失败回落 Bootstrap 默认蓝）</summary>
+    private string PrimaryColor
+    {
+        get
+        {
+            var color = Profile?.PrimaryColor?.Trim();
+            return IsHexColor(color) ? color! : "#0d6efd";
+        }
+    }
+
+    /// <summary>主色对应的 rgb 三元组</summary>
+    private string PrimaryColorRgb
+    {
+        get
+        {
+            var color = PrimaryColor.TrimStart('#');
+            if (color.Length != 6)
+            {
+                return "13, 110, 253";
+            }
+
+            return $"{Convert.ToInt32(color[..2], 16)}, {Convert.ToInt32(color.Substring(2, 2), 16)}, {Convert.ToInt32(color.Substring(4, 2), 16)}";
+        }
+    }
+
+    private string MarkText
+    {
+        get
+        {
+            var title = TitleText.Trim();
+            if (title.Length == 0)
+            {
+                return "BC";
+            }
+
+            return char.IsAsciiLetter(title[0])
+                ? title[..Math.Min(2, title.Length)].ToUpperInvariant()
+                : title[..Math.Min(2, title.Length)];
+        }
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        Profile = await Brand.GetAsync();
+        Brand.Changed += OnBrandChanged;
+    }
+
+    /// <summary>品牌保存后立刻重渲染（登录页与外壳共用同一个作用域缓存）</summary>
+    private void OnBrandChanged()
+        => _ = InvokeAsync(async () =>
+        {
+            Profile = await Brand.GetAsync();
+            StateHasChanged();
+        });
+
+    private static bool IsHexColor(string? color)
+        => color is { Length: 7 } && color[0] == '#' && color.Skip(1).All(Uri.IsHexDigit);
+
+    public void Dispose() => Brand.Changed -= OnBrandChanged;
+}

@@ -1,0 +1,8 @@
+@page "/admin/plat/db-connection"
+
+@*
+    平台配置 → 数据库连接：平台身份（token 里的租户编码 = PLATFORM）自动只看到平台自己的行。
+*@
+<DbConnectionGrid Title="数据库连接（平台）"
+                  Description="维护平台侧可用的数据库服务。连接字符串保存时加密，保存后前端无法查询或复制（编辑时留空表示不修改）。"
+                  PermissionPrefix="plat_db_connection" />

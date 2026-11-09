@@ -1,0 +1,89 @@
+@page "/admin/plat/basedata/import"
+@implements IAsyncDisposable
+@inject UiApiClient Api
+
+@*
+    基础数据 → 导入配置：模板租户的「Excel 工作表 ↔ 实体字段」映射。
+    新租户审核通过时随菜单、配置、字典一起拷一份（见 TenantInitService.CopyImportConfigs）。
+*@
+<BaseDataNotice Text="维护的是模板的导入配置：一个配置对应实体的一张工作表，新租户初始化时会被拷贝。" />
+
+<MasterDetailPanel MasterTitle="基础数据 · 导入配置"
+                   MasterDescription="一个配置对应一个实体的一张工作表。Type 选「主表」是导入入口；子表配置把 ParentEntity 指向主表实体，并把 ParentKeyTitle 设成子表 Excel 里携带主表匹配值的那一列。"
+                   MasterController="SysImportConfig"
+                   MasterEntity="SysImportConfig"
+                   MasterPermissionPrefix="sys_import_config"
+                   MasterSearchField="code"
+                   MasterSearchPlaceholder="按配置编码模糊查询"
+                   MasterFields="@ConfigColumns"
+                   MasterFormFields="@ConfigEditFields"
+                   DetailTitle="字段映射"
+                   DetailDescription="标题 = Excel 里的列名；列名 = 实体字段。必填勾上后，空单元格会拦下整批导入。候选值二选一：「字典类型」选一个数据字典（模板下拉和导入/导出都按字典项的“值=名称”走），或者留空后在「枚举候选值」里手输 0=待审核,1=正常。"
+                   DetailController="SysImportConfigField"
+                   DetailEntity="SysImportConfigField"
+                   DetailPermissionPrefix="sys_import_config"
+                   DetailFields="@FieldColumns"
+                   DetailFormFields="@FieldEditFields"
+                   DetailParentField="mstId"
+                   PageSize="20" />
+
+@code {
+    // 身份开关归属标记：见 DisposeAsync 里的说明
+    private readonly string _actTenantOwner = "basedata-" + System.Guid.NewGuid().ToString("N");
+    private static readonly string[] ConfigColumns =
+    {
+        "code|配置编码", "name|配置名称", "entity|实体类名", "sheetName|工作表名",
+        "type|类型|select|||||dict:IMPORT_TYPE", "matchField|判重字段",
+        "allowUpdate|命中即更新", "importEnabled|支持导入", "exportEnabled|支持导出", "showButtons|显示按钮",
+        "parentEntity|主表实体", "parentKeyTitle|主表匹配列表头"
+    };
+
+    private static readonly string[] ConfigEditFields =
+    {
+        "code|配置编码|text||required", "name|配置名称|text||required", "entity|实体类名|text||required",
+        "sheetName|工作表名|text", "type|类型|select|||||dict:IMPORT_TYPE", "matchField|判重字段|text",
+        "allowUpdate|命中即更新|bool",
+        "importEnabled|支持导入|bool", "exportEnabled|支持导出|bool", "showButtons|显示按钮|bool",
+        "parentEntity|主表实体|text", "parentField|子表外键字段|text",
+        "parentMatchField|主表匹配字段|text", "parentKeyTitle|主表匹配列表头|text", "remark|说明|textarea"
+    };
+
+    private static readonly string[] FieldColumns =
+    {
+        "orderNo|顺序", "title|Excel 列标题", "column|实体字段", "required|必填",
+        // 关掉这一项：导出文件里这一列的值全部留空（敏感列，例如「初始密码」）
+        "exportEnabled|导出数据",
+        "defaultValue|默认值", "dictType|字典类型", "options|枚举候选值"
+    };
+
+    private static readonly string[] FieldEditFields =
+    {
+        "title|Excel 列标题|text||required", "column|实体字段|text||required", "required|必填|bool",
+        "orderNo|顺序|number", "defaultValue|默认值|text",
+        // 导出开关：密码/盐值这类敏感列应当关掉，导出时空着走
+        "exportEnabled|导出数据|bool",
+        // 「字典类型」和「枚举候选值」二选一：选了字典类型就按字典项生成候选值（值是字典项的 Value、名称是 Name），
+        // 留空才用手输的 0=待审核,1=正常。下拉来源 SysParamType:code:name:mstId!=0 —— 只列具体字典类型，不列模块。
+        "dictType|字典类型|select|||SysParamType:code:name:mstId!=0",
+        "options|枚举候选值|text", "remark|说明|textarea"
+    };
+
+    /// <inheritdoc />
+    protected override void OnInitialized()
+    {
+        Api.ActTenantId = "BASEDATA";
+        Api.ActTenantOwner = _actTenantOwner;
+    }
+
+    /// <summary>离开页面必须清掉身份开关</summary>
+    public ValueTask DisposeAsync()
+    {
+        // 只有归属仍是自己时才清：基础数据页之间跳转时旧页面在新页面之后 Dispose，无脑清空会让列表变空
+        if (string.Equals(Api.ActTenantOwner, _actTenantOwner, StringComparison.Ordinal))
+        {
+            Api.ActTenantId = null;
+            Api.ActTenantOwner = null;
+        }
+        return ValueTask.CompletedTask;
+    }
+}

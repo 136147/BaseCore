@@ -1,0 +1,38 @@
+@page "/admin/sys/tenant"
+
+@*
+    租户资料：租户侧只能维护自己的联系方式与备注。
+    开通、审核、到期、数据库类型、区域编码都属于“开通信息”，只能由平台管理员在 /admin/plat/tenant 修改；
+    服务层 SysTenantService.UpdCheckBeforeAsync 里还有一道守卫，直接调接口也改不动（会返回“租户状态只能由平台管理员修改！”）。
+*@
+<EntityCrud Title="租户资料"
+            Description="这里只维护本租户的联系人与备注。租户编码、名称、状态、到期时间、数据库类型属于开通信息，只能在平台端「租户管理」由平台管理员修改。"
+            Controller="SysTenant"
+            Entity="SysTenant"
+            PermissionPrefix="sys_tenant"
+            SearchField="name"
+            SearchPlaceholder="按租户名模糊查询"
+            Fields="@Columns"
+            FormFields="@EditFields"
+            AllowCreate="false"
+            AllowDelete="false"
+            LabelSpecs="@Labels" />
+
+@code {
+    private static readonly string[] Columns =
+    {
+        "code|租户编码", "name|租户名称", "status|状态|select|||||dict:TENANT_STATUS",
+        "expireTime|到期时间", "contactPerson|联系人", "contactPhone|联系电话", "contactEmail|联系邮箱", "remark|备注"
+    };
+
+    // 只留租户自己能决定的字段：联系人与备注。其余一律只读（上面 Columns 里照样能看到）。
+    private static readonly string[] EditFields =
+    {
+        "contactPerson|联系人", "contactPhone|联系电话", "contactEmail|联系邮箱", "remark|备注|textarea"
+    };
+
+    private static readonly string[] Labels =
+    {
+        "status=0=待审核,1=启用,2=试用中,3=已过期,4=已禁用,5=已注销,6=已驳回"
+    };
+}

@@ -1,0 +1,199 @@
+@page "/admin/plat/admin"
+@inject UiApiClient Api
+@inject UiPermissionService Permissions
+
+<EntityCrud Title="管理员管理"
+            Description="平台管理员是跨租户身份；「角色」按钮查看已分配的角色名称，编辑时平台角色会自动勾选；密码不在编辑弹窗里改，改密码走操作列的「修改密码」。"
+            Controller="PlatUser"
+            Entity="SysUser"
+            PermissionPrefix="plat_admin"
+            SearchField="userCode"
+            SearchPlaceholder="按账号模糊查询"
+            DeleteAction="Del"
+            DeleteMode="id"
+            Fields="@Columns"
+            FormFields="@EditFields"
+            LabelSpecs="@Labels"
+            MultiValueProvider="LoadSelectedRolesAsync">
+    <RowActions Context="row">
+        @* 查角色列表属于「分配角色」能力（plat_admin:assign_role），没有这个码就不显示按钮，
+           接口侧 /api/PlatUser/GetRoles 也由 JwtHandler 的自定义映射兜住。 *@
+        @if (_canAssignRole)
+        {
+            <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => ShowRolesAsync(row)">角色</button>
+        }
+        @* 平台管理员页面上的账号也只允许管理员改密码（组件内部按会话身份判断） *@
+        <ChangePasswordButton Row="row" />
+    </RowActions>
+</EntityCrud>
+
+@if (_rolesOpen)
+{
+    <div class="bc-modal-mask">
+        <div class="bc-modal">
+            <div class="bc-modal-head">
+                <h3>@_rolesTitle 的角色</h3>
+                <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="CloseRoles">关闭</button>
+            </div>
+            <div class="bc-modal-body">
+                @if (_rolesLoading)
+                {
+                    <div class="bc-muted">加载中…</div>
+                }
+                else if (_roleList.Count == 0)
+                {
+                    <div class="bc-muted">该管理员还没有分配平台角色。</div>
+                }
+                else
+                {
+                    <div class="bc-chips">
+                        @foreach (var name in _roleList)
+                        {
+                            <span class="bc-chip">@name</span>
+                        }
+                    </div>
+                }
+            </div>
+            <div class="bc-modal-foot">
+                <button type="button" class="btn btn-primary" @onclick="CloseRoles">知道了</button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private static readonly string[] Columns =
+    {
+        "userCode|账号", "userName|姓名", "nickName|昵称", "email|邮箱", "phone|手机号",
+        "status|状态|select|||||dict:USER_STATUS",
+        "userType|用户类型|select|||||dict:USER_TYPE"
+    };
+
+    private static readonly string[] EditFields =
+    {
+        "userCode|账号|text||required", "userName|姓名|text||required",
+        // 编辑弹窗不出现密码：改密码走操作列的「修改密码」（单独弹窗 + 二次确认），
+        // 新增时服务端取「系统配置 / 平台配置」里的默认密码（兜底 123456）。
+        "nickName|昵称", "email|邮箱", "phone|手机号",
+        "status|状态|select|||||dict:USER_STATUS",
+        // 平台管理员的用户类型由后端固定为「平台管理员」，这里只配平台角色
+        "roleIds|平台角色|multiselect|||PlatRole:id:name"
+    };
+
+    private static readonly string[] Labels =
+    {
+        "status=0=未审核,1=正常,2=禁用,3=锁定",
+        "userType=0=租户用户,1=平台管理员,2=超级管理员"
+    };
+
+    /// <summary>平台角色主键 → 名称（点「角色」时把 ID 换成名称显示）</summary>
+    private readonly Dictionary<decimal, string> _roleNameMap = new();
+
+    private bool _roleNameLoaded;
+
+    private bool _rolesOpen;
+    private bool _rolesLoading;
+
+    /// <summary>按钮级权限：分配/查看角色（plat_admin:assign_role）</summary>
+    private bool _canAssignRole;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _canAssignRole = await Permissions.CanAsync("plat_admin", "assign_role");
+    }
+
+    private string _rolesTitle = string.Empty;
+    private List<string> _roleList = new();
+
+    private async Task EnsureRoleNamesAsync()
+    {
+        if (_roleNameLoaded)
+        {
+            return;
+        }
+
+        var body = new Dictionary<string, object?>
+        {
+            ["pageIndex"] = 1,
+            ["pageSize"] = 500,
+            ["all"] = true,
+            ["queryParams"] = new Dictionary<string, object?> { ["filedParams"] = new List<object>() }
+        };
+
+        var result = await Api.PostAsync<UiPagedResult<Dictionary<string, JsonElement>>>("/api/PlatRole/List", body);
+        if (result.Succeeded && result.Data?.Datas is not null)
+        {
+            foreach (var item in result.Data.Datas)
+            {
+                if (!item.TryGetValue("id", out var idElement) || idElement.ValueKind != JsonValueKind.Number || !idElement.TryGetDecimal(out var id))
+                {
+                    continue;
+                }
+
+                _roleNameMap[id] = item.TryGetValue("name", out var nameElement) && nameElement.ValueKind == JsonValueKind.String
+                    ? nameElement.GetString() ?? id.ToString()
+                    : id.ToString();
+            }
+        }
+
+        _roleNameLoaded = true;
+    }
+
+    /// <summary>点「角色」：查出该管理员的角色主键，再翻译成角色名称展示</summary>
+    private async Task ShowRolesAsync(Dictionary<string, JsonElement> row)
+    {
+        if (!row.TryGetValue("id", out var idElement))
+        {
+            return;
+        }
+
+        _rolesTitle = row.TryGetValue("userCode", out var codeElement) && codeElement.ValueKind == JsonValueKind.String
+            ? codeElement.GetString() ?? string.Empty
+            : string.Empty;
+        _roleList = new List<string>();
+        _rolesOpen = true;
+        _rolesLoading = true;
+
+        await EnsureRoleNamesAsync();
+
+        var result = await Api.PostAsync<List<decimal>>("/api/PlatUser/GetRoles", new { userId = idElement.GetRawText() });
+        if (result.Succeeded)
+        {
+            _roleList = (result.Data ?? new List<decimal>())
+                .Select(id => _roleNameMap.TryGetValue(id, out var name) ? name : $"未知角色({id})")
+                .OrderBy(x => x, StringComparer.Ordinal)
+                .ToList();
+        }
+        else
+        {
+            _roleList = new List<string> { "查询失败：" + (result.Message ?? "未知错误") };
+        }
+
+        _rolesLoading = false;
+        StateHasChanged();
+    }
+
+    /// <summary>
+    /// 编辑弹窗回填平台角色：列表接口不返回 roleIds，这里单独查一次，
+    /// 否则编辑时所有角色勾选框都是空的（看起来像“角色没保存上”）。
+    /// </summary>
+    private async Task<Dictionary<string, List<string>>> LoadSelectedRolesAsync(Dictionary<string, JsonElement> row)
+    {
+        var selection = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+
+        if (!row.TryGetValue("id", out var idElement))
+        {
+            return selection;
+        }
+
+        var result = await Api.PostAsync<List<decimal>>("/api/PlatUser/GetRoles", new { userId = idElement.GetRawText() });
+        if (result.Succeeded && result.Data is { Count: > 0 })
+        {
+            selection["roleIds"] = result.Data.Select(x => x.ToString()).ToList();
+        }
+
+        return selection;
+    }
+
+    private void CloseRoles() => _rolesOpen = false;
+}

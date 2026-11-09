@@ -1,0 +1,71 @@
+@page "/admin/plat/basedata/org"
+@implements IAsyncDisposable
+@inject UiApiClient Api
+
+@*
+    基础数据 → 组织管理：平台管理员在这里维护「模板租户 BASEDATA」的组织架构，
+    新租户审核通过时以模板为准拷一份（见 TenantInitService）。
+    身份切换靠请求头 X-Act-Tenant= BASEDATA（服务端只接受这一个值，且必须是平台身份）。
+
+    字段规格与租户侧的组织管理（/admin/sys/org）保持完全一致 —— 两边是同一张 SysOrg 表，
+    唯一的区别就是这里工作在以 BASEDATA 为身份的租户作用域下。
+*@
+<BaseDataNotice Text="维护的是模板租户的组织架构：这里的内容会在新租户审核通过时被拷贝一份。" />
+
+<TreeDetailPanel Title="基础数据 · 组织管理"
+                 Description="模板租户的组织架构（树形），新租户审核通过后自动拷贝。"
+                 Controller="SysOrg"
+                 Entity="SysOrg"
+                 PermissionPrefix="sys_org"
+                 SearchField="code"
+                 SearchPlaceholder="按组织编码模糊查询"
+                 PageSize="20"
+                 Fields="@Columns"
+                 FormFields="@EditFields"
+                 TreeTitle="组织架构"
+                 TreeNameField="name"
+                 TreeIconField=""
+                 TreeParentField="mstId"
+                 ParentFilterField="mstId"
+                 RootLabel="顶级组织"
+                 RootIcon="fa-solid fa-sitemap"
+                 CurrentLabelPrefix="当前组织" />
+
+@code {
+    // 身份开关归属标记：见 DisposeAsync 里的说明
+    private readonly string _actTenantOwner = "basedata-" + System.Guid.NewGuid().ToString("N");
+
+    private static readonly string[] Columns =
+    {
+        "code|编码", "name|名称", "orgLevel|层级", "orgPath|路径", "description|描述"
+    };
+
+    /// <summary>
+    /// 新增/编辑表单字段：层级（orgLevel）由上级组织推导，用户不需要填。
+    /// </summary>
+    private static readonly string[] EditFields =
+    {
+        "mstId|上级组织|select|||SysOrg:id:name", "code|编码|text||required", "name|名称|text||required",
+        "description|描述|textarea"
+    };
+
+    /// <inheritdoc />
+    protected override void OnInitialized()
+    {
+        // 以模板租户身份工作：服务端据此把租户过滤收紧到 BASEDATA，新增行也落到 BASEDATA
+        Api.ActTenantId = "BASEDATA";
+        Api.ActTenantOwner = _actTenantOwner;
+    }
+
+    /// <summary>离开页面必须清掉身份开关，否则同一条电路里后续页面会带着它去读写模板租户</summary>
+    public ValueTask DisposeAsync()
+    {
+        // 只有归属仍是自己时才清：基础数据页之间跳转时旧页面在新页面之后 Dispose，无脑清空会让列表变空
+        if (string.Equals(Api.ActTenantOwner, _actTenantOwner, StringComparison.Ordinal))
+        {
+            Api.ActTenantId = null;
+            Api.ActTenantOwner = null;
+        }
+        return ValueTask.CompletedTask;
+    }
+}

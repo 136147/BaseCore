@@ -1,0 +1,81 @@
+@namespace BaseCore.Admin.Components.Shared
+@implements IDisposable
+@inject UiAlertService Alerts
+
+@*
+    框架「接口报错」对话框的渲染宿主：挂在 MainLayout 上一次，全站共用。
+    接口一失败，UiApiClient 就会调 Alerts.Show(...)，这里弹一个固定宽度的对话框：
+    第一行是「消息ID」（操作日志主键），下面是可滚动的错误原文。
+    为什么不复用 Toast：错误原文常常很长（唯一索引、SQL 片段），Toast 只有一条窄窄的气泡，
+    换行十几行反而看不清；固定宽度 + 内部滚动，行宽稳定、用户能把消息ID抄走。
+*@
+@if (Alerts.Current is { } request)
+{
+    <div class="bc-modal-mask" data-alert-mask="1">
+        <div class="bc-modal bc-alert-modal" role="alertdialog" aria-modal="true"
+             tabindex="-1" @ref="_dialog" @onkeydown="OnKeyDown">
+            <div class="bc-modal-head">
+                <h3 data-alert-title>@request.Title</h3>
+            </div>
+            <div class="bc-modal-body">
+                @if (!string.IsNullOrWhiteSpace(request.LogId))
+                {
+                    <div class="bc-alert-logid">
+                        <span class="bc-alert-logid-label">消息ID</span>
+                        <code data-alert-logid>@request.LogId</code>
+                        <span class="bc-alert-logid-hint">可在「操作日志」按该列精确查询</span>
+                    </div>
+                }
+                <div class="bc-alert-message" data-alert-message>@request.Message</div>
+            </div>
+            <div class="bc-modal-foot">
+                <button type="button" class="btn btn-sm btn-primary"
+                        data-alert-accept @ref="_acceptRef" @onclick="Alerts.Dismiss">@request.CloseText</button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private ElementReference _dialog;
+    private ElementReference _acceptRef;
+    private bool _focusPending;
+
+    protected override void OnInitialized() => Alerts.Changed += OnChanged;
+
+    private void OnChanged()
+        => _ = InvokeAsync(() =>
+        {
+            _focusPending = Alerts.Current is not null;
+            StateHasChanged();
+        });
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_focusPending || Alerts.Current is null)
+        {
+            return;
+        }
+
+        _focusPending = false;
+        try
+        {
+            // 焦点放到「知道了」：回车/Esc 都能关，键盘用户不用摸鼠标
+            await _acceptRef.FocusAsync();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException or JSException)
+        {
+            // 组件已销毁或 JS 尚未就绪：不影响鼠标操作
+        }
+    }
+
+    private void OnKeyDown(KeyboardEventArgs args)
+    {
+        if (args.Key is "Escape" or "Enter")
+        {
+            Alerts.Dismiss();
+        }
+    }
+
+    public void Dispose() => Alerts.Changed -= OnChanged;
+}

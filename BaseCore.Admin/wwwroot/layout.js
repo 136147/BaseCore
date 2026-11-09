@@ -1,0 +1,588 @@
+// 布局级浏览器端小工具（window.bcLayout）
+// 背景：.bc-content 是布局里持久存在的滚动容器，SPA 切换页签时 Blazor 只替换它的子内容，
+// 不会重置 scrollTop —— 上一页滚动过之后切到别的页签，新页会以“已经滚下去”的形态出现，
+// 表现为整块界面上移（和“基础数据页签切换时界面整体上移”的现象一致）。
+window.bcLayout = {
+    // 把内容区滚动位置归零（导航完成后调用）
+    resetContentScroll: function () {
+        var el = document.querySelector('.bc-content');
+        if (el && el.scrollTop !== 0) {
+            el.scrollTop = 0;
+        }
+        return true;
+    },
+
+    // 判断一个元素里的文字有没有被 CSS 截断（-webkit-line-clamp / 省略号）
+    // 供“提示条过长时给个『全文』入口”用：按实际排版结果判断，比按字数猜可靠
+    isClamped: function (el) {
+        if (!el) {
+            return false;
+        }
+        return el.scrollHeight > el.clientHeight + 1;
+    }
+};
+
+// 说明浮层（InfoHint 的 .bc-info-pop）的「点外面就关」。
+// 开关状态在组件里（_open），所以这里要把“点到了外面”这件事回传给 Blazor：
+// 用 document 捕获阶段的 pointerdown，判定点击是否落在 .bc-info 之内，落在外面才关。
+// 为什么不用遮罩层：感叹号常常排在标题栏/表格工具栏里，遮罩会把同一行的按钮盖住，
+// 想点「保存」就得先点一次遮罩，等于多一次点击。
+// 也不监听 click：pointerdown 更早，且不会因为浮层里的点击被 stopPropagation 挡住。
+window.bcInfo = {
+    // 浮层摆位：默认贴在感叹号右下方，但靠右边/靠底部的感叹号会把浮层挤出视口
+    // （现象：页面多出一条横向滚动条、文字下沿被裁掉）。这里按可用空间翻边：
+    //   右侧放不下 → 贴右边缘对齐（加 .bc-info-pop-left）
+    //   下方放不下 → 优先翻到上方（加 .bc-info-pop-top），上方也放不下就限高、浮层内部纵向滚动
+    place: function (el) {
+        if (!el) {
+            return false;
+        }
+
+        var pop = el.querySelector('[data-info-pop]');
+        if (!pop) {
+            return false;
+        }
+
+        var pad = 8;
+
+        var apply = function () {
+            var vw = window.innerWidth || document.documentElement.clientWidth;
+            var vh = window.innerHeight || document.documentElement.clientHeight;
+
+            pop.classList.remove('bc-info-pop-left', 'bc-info-pop-top');
+            pop.style.maxHeight = '';
+            pop.style.maxWidth = '';
+            pop.style.marginLeft = '0px';
+
+            var host = el.getBoundingClientRect();
+
+            // 1) 横向：右边放不下就整体左移（保持贴着感叹号），左移也放不下才收窄宽度
+            var rect = pop.getBoundingClientRect();
+            if (rect.right > vw - pad) {
+                var shift = Math.min(rect.right - (vw - pad), Math.max(0, host.left - pad));
+                if (shift > 0) {
+                    pop.style.marginLeft = -shift + 'px';
+                }
+
+                rect = pop.getBoundingClientRect();
+                if (rect.right > vw - pad) {
+                    pop.style.maxWidth = Math.max(220, vw - pad * 2) + 'px';
+                    rect = pop.getBoundingClientRect();
+                    if (rect.left < pad) {
+                        pop.style.marginLeft = (parseFloat(pop.style.marginLeft) || 0) + (pad - rect.left) + 'px';
+                    }
+                }
+            }
+
+            // 2) 纵向：下方放不下优先翻到上方，上方也放不下就限高、浮层内部纵向滚动
+            rect = pop.getBoundingClientRect();
+            if (rect.bottom > vh - pad) {
+                var below = vh - host.bottom - pad;
+                var above = host.top - pad;
+                if (above > below && above > 140) {
+                    pop.classList.add('bc-info-pop-top');
+                    rect = pop.getBoundingClientRect();
+                    if (rect.top < pad) {
+                        pop.style.maxHeight = Math.max(120, rect.height - (pad - rect.top)) + 'px';
+                    }
+                } else {
+                    pop.style.maxHeight = Math.max(120, below) + 'px';
+                }
+            }
+        };
+
+        // 先量一次，再在下一帧量一次：浮层刚插进来时字体/滚动条可能还没定，
+        // 只量一次会出现「横着挤出去 / 下沿被裁」的老问题。
+        apply();
+        if (window.requestAnimationFrame) {
+            window.requestAnimationFrame(apply);
+        }
+
+        return true;
+    },
+
+    // 打开时挂监听；同一个元素重复打开会先摘掉旧的，避免监听叠加
+    watchDismiss: function (el, dotNetRef) {
+        if (!el || !dotNetRef) {
+            return false;
+        }
+
+        window.bcInfo.unwatchDismiss(el);
+
+        var close = function () {
+            window.bcInfo.unwatchDismiss(el);
+            try {
+                dotNetRef.invokeMethodAsync('CloseFromOutside');
+            } catch (e) {
+                // 组件已释放（页面切走）：忽略
+            }
+        };
+
+        var onPointerDown = function (ev) {
+            var target = ev.target;
+            // 点在感叹号按钮或浮层文字里：交回组件自己处理（按钮负责切换，浮层里点哪都不该关）
+            if (target && el.contains(target)) {
+                return;
+            }
+            close();
+        };
+
+        var onKeyDown = function (ev) {
+            if (ev.key === 'Escape') {
+                close();
+            }
+        };
+
+        el.__bcInfoPointerDismiss = onPointerDown;
+        el.__bcInfoKeyDismiss = onKeyDown;
+        document.addEventListener('pointerdown', onPointerDown, true);
+        document.addEventListener('keydown', onKeyDown, true);
+        return true;
+    },
+
+    // 收起或组件销毁时摘掉监听
+    unwatchDismiss: function (el) {
+        if (!el) {
+            return false;
+        }
+        if (el.__bcInfoPointerDismiss) {
+            document.removeEventListener('pointerdown', el.__bcInfoPointerDismiss, true);
+            el.__bcInfoPointerDismiss = null;
+        }
+        if (el.__bcInfoKeyDismiss) {
+            document.removeEventListener('keydown', el.__bcInfoKeyDismiss, true);
+            el.__bcInfoKeyDismiss = null;
+        }
+        return true;
+    }
+};
+
+// 弹窗淡入淡出（配合 app.css 的 bc-mask-in / bc-panel-in / bc-mask-out / bc-panel-out）。
+// 为什么用 MutationObserver 克隆残影，而不是给每个组件加「正在关闭」状态：
+//   1) 全站弹窗都是 .bc-modal-mask + .bc-modal 这一套（确认框、提示框、行内弹窗、表单弹窗、
+//      生成流水号都算），逐个组件改造要动十几处 Razor 和它们各自的关闭路径；
+//   2) Blazor 关闭弹窗时是直接把节点从 DOM 里摘掉的，CSS 根本没有「还在、但要不透明度变 0」的阶段，
+//      只有等节点被摘掉的这一刻克隆一份出来，退场动画才有地方跑。
+// 克隆体 pointer-events:none、挂在 body 上，动画跑完自动删除；它不属于 Blazor 的节点树，
+// 组件状态不受影响，出任何异常也只是少一段退场动画。
+window.bcModalFx = (function () {
+    var EXIT_MS = 150;   // 与 app.css 里 bc-mask-out .14s 对齐
+    var started = false;
+
+    function spawnGhost(mask) {
+        try {
+            var clone = mask.cloneNode(true);
+            clone.classList.add('bc-modal-ghost');
+            clone.style.pointerEvents = 'none';
+            document.body.appendChild(clone);
+            window.setTimeout(function () {
+                if (clone.parentNode) {
+                    clone.parentNode.removeChild(clone);
+                }
+            }, EXIT_MS + 80);
+        } catch (e) {
+            // 克隆失败就退化成「直接消失」：功能不受影响
+        }
+    }
+
+    function collectMasks(node, out) {
+        if (!node || node.nodeType !== 1) {
+            return;
+        }
+        if (node.classList && node.classList.contains('bc-modal-mask')) {
+            out.push(node);
+            return;
+        }
+        if (!node.querySelectorAll) {
+            return;
+        }
+        var found = node.querySelectorAll('.bc-modal-mask');
+        for (var i = 0; i < found.length; i++) {
+            out.push(found[i]);
+        }
+    }
+
+    function start() {
+        if (started || !document.body) {
+            return;
+        }
+        started = true;
+        var observer = new MutationObserver(function (records) {
+            for (var r = 0; r < records.length; r++) {
+                var removed = records[r].removedNodes;
+                for (var i = 0; i < removed.length; i++) {
+                    var masks = [];
+                    collectMasks(removed[i], masks);
+                    for (var m = 0; m < masks.length; m++) {
+                        // 残影自己也会被移除，别再给残影造残影
+                        if (!masks[m].classList.contains('bc-modal-ghost')) {
+                            spawnGhost(masks[m]);
+                        }
+                    }
+                }
+            }
+        });
+        observer.observe(document.body, { childList: true, subtree: true });
+    }
+
+    if (document.body) {
+        start();
+    } else {
+        document.addEventListener('DOMContentLoaded', start);
+    }
+
+    return { start: start };
+})();
+
+// ===== 左侧菜单：收缩/展开 + 窄屏抽屉（window.bcSidebar）=====
+// 状态为什么挂在 <html data-bc-sidebar="collapsed"> / <html data-bc-sidebar-open="1"> 上，
+// 而不是放在 Blazor 组件字段里：
+//   1) 布局是 prerender: true 的 —— 服务端先吐一份 HTML，首帧 HTML 里没有用户上次的选择，
+//      等电路建好才加 class 的话，用户会看到侧栏「先 232px、再跳到 64px」闪一下。
+//      App.razor <head> 里有一段内联脚本，在 body 解析之前就把记忆里的状态打到 <html> 上；
+//   2) <html> 在 Blazor 渲染树之外，切页签 / 品牌刷新引起的重渲染不会把这个 class 抹掉。
+// CSS 只认上面两个属性钩子（见 app.css「左侧菜单：收缩/展开」段），Razor 里不出现收缩状态。
+window.bcSidebar = (function () {
+    var STORE_KEY = 'bc.sidebar.collapsed';
+    var MOBILE_QUERY = '(max-width: 900px)';
+    var root = document.documentElement;
+
+    function isMobile() {
+        return !!(window.matchMedia && window.matchMedia(MOBILE_QUERY).matches);
+    }
+
+    // localStorage 在隐私模式 / 被禁用时会抛异常：读不到就当展开，写不进去就只影响记忆
+    function storedCollapsed() {
+        try {
+            return window.localStorage.getItem(STORE_KEY) === '1';
+        } catch (e) {
+            return false;
+        }
+    }
+
+    function storeCollapsed(value) {
+        try {
+            window.localStorage.setItem(STORE_KEY, value ? '1' : '0');
+        } catch (e) {
+            // 存不下就算了：刷新后回到默认展开，不影响当前操作
+        }
+    }
+
+    function isCollapsed() {
+        return root.getAttribute('data-bc-sidebar') === 'collapsed';
+    }
+
+    function isDrawerOpen() {
+        return root.getAttribute('data-bc-sidebar-open') === '1';
+    }
+
+    function setCollapsed(value, persist) {
+        if (value) {
+            root.setAttribute('data-bc-sidebar', 'collapsed');
+        } else {
+            root.removeAttribute('data-bc-sidebar');
+        }
+        if (persist) {
+            storeCollapsed(value);
+        }
+        if (value) {
+            hideTip();
+        }
+        return value;
+    }
+
+    function setDrawer(open) {
+        if (open) {
+            root.setAttribute('data-bc-sidebar-open', '1');
+        } else {
+            root.removeAttribute('data-bc-sidebar-open');
+        }
+        return open;
+    }
+
+    // 断点来回切时对齐状态：桌面 = 记忆里的「收起」，窄屏 = 抽屉默认关着（窄屏没有「只剩图标」这回事）
+    function sync() {
+        if (isMobile()) {
+            root.removeAttribute('data-bc-sidebar');
+            setDrawer(false);
+        } else {
+            setDrawer(false);
+            setCollapsed(storedCollapsed(), false);
+        }
+        return isCollapsed();
+    }
+
+    function toggle() {
+        if (isMobile()) {
+            return setDrawer(!isDrawerOpen());
+        }
+        return setCollapsed(!isCollapsed(), true);
+    }
+
+    // 侧栏收起时点一级模块（NavMenu.razor 的 ToggleGroupAsync）：先展开整条侧栏并记住这个选择
+    function expand() {
+        setDrawer(false);
+        return setCollapsed(false, true);
+    }
+
+    // ---- 收起态图标悬浮名字 -------------------------------------------------
+    // 为什么不用原生 title：侧栏菜单在 .bc-sidebar-nav（overflow:auto）里，向右溢出的浮层会被裁掉；
+    // 原生 tooltip 不能定制样式、和后台整体观感也不搭。这里自己挂一个 fixed 浮标到 body 上。
+    var tipEl = null;
+    var tipHost = null;
+
+    function hideTip() {
+        if (tipEl && tipEl.parentNode) {
+            tipEl.parentNode.removeChild(tipEl);
+        }
+        tipEl = null;
+        tipHost = null;
+    }
+
+    function showTip(host, text) {
+        if (tipHost === host && tipEl) {
+            return;
+        }
+        hideTip();
+        if (!host || !text) {
+            return;
+        }
+        var tip = document.createElement('div');
+        tip.className = 'bc-rail-tip';
+        tip.textContent = text;
+        document.body.appendChild(tip);
+        var rect = host.getBoundingClientRect();
+        tip.style.top = Math.round(rect.top + rect.height / 2) + 'px';
+        tip.style.left = Math.round(rect.right + 10) + 'px';
+        tipEl = tip;
+        tipHost = host;
+    }
+
+    // 事件一律走 document 委托：菜单节点是 Blazor 渲染的，切页面时会整段重建，
+    // 直接绑在菜单项上的监听会跟着节点一起丢。
+    document.addEventListener('pointerover', function (ev) {
+        if (isMobile() || !isCollapsed()) {
+            return;
+        }
+        var target = ev.target;
+        if (!target || !target.closest) {
+            return;
+        }
+        var host = target.closest('.bc-sidebar [data-bc-tip]');
+        if (host) {
+            showTip(host, host.getAttribute('data-bc-tip'));
+        }
+    }, true);
+
+    document.addEventListener('pointerout', function (ev) {
+        if (!tipEl) {
+            return;
+        }
+        var target = ev.target;
+        var host = target && target.closest ? target.closest('.bc-sidebar [data-bc-tip]') : null;
+        if (!host) {
+            return;
+        }
+        // 在同一个图标内部移动（文字 ↔ 图标）不算离开
+        if (ev.relatedTarget && host.contains(ev.relatedTarget)) {
+            return;
+        }
+        hideTip();
+    }, true);
+
+    // 侧栏滚动 / 窗口缩放之后浮标位置就不对了，直接收掉（再 hover 会重新算）
+    document.addEventListener('scroll', hideTip, true);
+    window.addEventListener('resize', hideTip);
+
+    // ---- 点击：开关按钮、遮罩、窄屏里点了菜单就收抽屉 ------------------------
+    document.addEventListener('click', function (ev) {
+        var target = ev.target;
+        if (!target || !target.closest) {
+            return;
+        }
+
+        if (target.closest('[data-bc-sidebar-toggle]')) {
+            toggle();
+            return;
+        }
+
+        // 遮罩点一下就收起（不拦默认行为，遮罩本身没有可点内容）
+        if (target.closest('.bc-sidebar-mask')) {
+            setDrawer(false);
+            return;
+        }
+
+        // 窄屏抽屉：点了菜单里的链接就说明要去目标页，抽屉必须让开。
+        // 只认 a（真导航），模块折叠按钮不在此列——那是想继续看子菜单，不是离开。
+        if (isMobile() && isDrawerOpen() && target.closest('.bc-sidebar a')) {
+            setDrawer(false);
+        }
+    }, false);
+
+    // Esc 收起抽屉（键盘用户也得能关）
+    document.addEventListener('keydown', function (ev) {
+        // 品牌区是 div[role=button]（整块当开关用），原生 button 的 Enter/Space 浏览器已经帮它点过了，
+        // 这里只补 div 的键盘触发，否则会把「键盘点一次」变成切两次。
+        if ((ev.key === 'Enter' || ev.key === ' ' || ev.key === 'Spacebar') &&
+            ev.target && ev.target.closest &&
+            ev.target.closest('[data-bc-sidebar-toggle][role="button"]')) {
+            ev.preventDefault();
+            toggle();
+            return;
+        }
+        if (ev.key === 'Escape' && isDrawerOpen()) {
+            setDrawer(false);
+        }
+    }, false);
+
+    // 断点切换：matchMedia 的 change 只在真正跨过 900px 时触发
+    var wasMobile = isMobile();
+    function onViewportChange() {
+        var now = isMobile();
+        if (now === wasMobile) {
+            return;
+        }
+        wasMobile = now;
+        sync();
+    }
+
+    if (window.matchMedia) {
+        var mq = window.matchMedia(MOBILE_QUERY);
+        if (mq.addEventListener) {
+            mq.addEventListener('change', onViewportChange);
+        } else if (mq.addListener) {
+            mq.addListener(onViewportChange);
+        }
+    }
+
+    // 脚本跑到这里时 body 已解析完（layout.js 放在 </body> 前），把状态对齐一次：
+    // 窄屏下不能残留桌面态，桌面态则确认与 localStorage 一致（内联脚本可能被 CSP 之类拦掉）。
+    sync();
+
+    // ---- 跟随当前页定位菜单 -------------------------------------------------
+    // 点右边页签 / 直接输地址进来时，左侧那个菜单项可能在滚动区外（菜单一多就滚下去看不见），
+    // Blazor 侧（MainLayout）负责把它所在的父级分组都展开，这里只把高亮项滚进可视区。
+    // 只在 .bc-sidebar-nav 内部滚，不带整页跳；已经可见就不动，避免每次切页都轻微抖一下。
+    function revealActive() {
+        var nav = document.querySelector('.bc-sidebar-nav');
+        if (!nav) {
+            return false;
+        }
+        var active = nav.querySelector('.bc-menu-active');
+        if (!active) {
+            return false;
+        }
+        var navRect = nav.getBoundingClientRect();
+        var rect = active.getBoundingClientRect();
+        var pad = 8;
+        if (rect.top >= navRect.top + pad && rect.bottom <= navRect.bottom - pad) {
+            return true;
+        }
+        var delta = rect.top - navRect.top - (nav.clientHeight - rect.height) / 2;
+        var top = Math.max(0, nav.scrollTop + delta);
+        if (nav.scrollTo) {
+            nav.scrollTo({ top: top, behavior: 'smooth' });
+        } else {
+            nav.scrollTop = top;
+        }
+        return true;
+    }
+
+    return {
+        // 供 Blazor 调用（NavMenu.razor 的 ToggleGroupAsync / IsSidebarCollapsedAsync）
+        isCollapsed: isCollapsed,
+        expand: expand,
+        collapse: function () {
+            return setCollapsed(true, true);
+        },
+        toggle: toggle,
+        sync: sync,
+        // 供 Blazor 调用（MainLayout 切页/首屏后把当前菜单滚进可视区）
+        revealActive: revealActive
+    };
+})();
+
+// 「会话失效」提示去重：强制下线自己时，SignalR 的 forceLogout 覆盖层（internal-socket.js）
+// 与接口 401 引发的 Blazor 弹窗（MainLayout.OnSessionExpired）几乎同时到达，两边都弹就会出现两个弹窗。
+// 谁先弹谁调 mark() 占位，另一条路径调 isVisible() 看到已占位就跳过。
+window.bcSessionEnd = (function () {
+    var marked = false;
+    return {
+        mark: function () { marked = true; },
+        isVisible: function () {
+            return marked === true
+                || !!document.querySelector('[data-bc-socket-mask]')
+                || !!document.querySelector('.bc-session-modal');
+        }
+    };
+})();
+
+// ---- 页签关闭后清掉这个页面的网格现场 -------------------------------------
+// 关页签 = 这个页面的现场作废：下次再打开必须是空的查询框、重新查一次列表，
+// 不能把上次输入的条件和数据行又贴出来。
+// 服务端那份「页签现场」由 NavTabBar 顺手清（UiGridTabCache.RemoveByRoute），
+// 这里只负责 sessionStorage 里的两份：查询条件快照 bc:grid-state:{route}|... 与行缓存 bc:grid-rows:{账号}:bc:grid-state:{route}|...
+window.bcGridCache = (function () {
+    function normalize(route) {
+        var trimmed = String(route || '').trim();
+        if (trimmed.length > 1 && trimmed.charAt(trimmed.length - 1) === '/') {
+            trimmed = trimmed.substring(0, trimmed.length - 1);
+        }
+        return trimmed;
+    }
+
+    // 菜单里存的是 /plat/tenant，页面路由是 /admin/plat/tenant，两种都要能对上
+    function variants(route) {
+        var base = normalize(route);
+        if (!base) {
+            return [];
+        }
+        var list = [base];
+        if (base.indexOf('/admin') === 0) {
+            list.push(base.substring('/admin'.length));
+        } else if (base.charAt(0) === '/') {
+            list.push('/admin' + base);
+        }
+        return list;
+    }
+
+    return {
+        // 返回清掉的条数（排查用：切页签前关掉页面，日志里能看到清了几条）
+        clearRoute: function (route) {
+            var prefixes = [];
+            var list = variants(route);
+            for (var i = 0; i < list.length; i++) {
+                prefixes.push('bc:grid-state:' + list[i] + '|');
+            }
+
+            var removed = 0;
+            try {
+                var keys = [];
+                for (var k = 0; k < sessionStorage.length; k++) {
+                    keys.push(sessionStorage.key(k));
+                }
+
+                for (var j = 0; j < keys.length; j++) {
+                    var key = keys[j];
+                    if (!key) {
+                        continue;
+                    }
+
+                    for (var p = 0; p < prefixes.length; p++) {
+                        // 用 indexOf 而不是 startsWith：行缓存键前面还有 bc:grid-rows:{账号}: 一段
+                        if (key.indexOf(prefixes[p]) >= 0) {
+                            sessionStorage.removeItem(key);
+                            removed++;
+                            break;
+                        }
+                    }
+                }
+            } catch (e) {
+                return 0;
+            }
+
+            return removed;
+        }
+    };
+})();
+

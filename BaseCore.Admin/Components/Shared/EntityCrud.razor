@@ -1,0 +1,1019 @@
+@inject UiApiClient Api
+@inject UiSessionAccessor SessionAccessor
+@inject IJSRuntime JS
+@inject NavigationManager Navigation
+@inject UiToastService Toast
+@inject UiConfirmService Confirm
+@inject UiDictCache Dicts
+@inject UiGridTabCache GridTabCache
+@implements IDisposable
+
+<div class="bc-page">
+    <div class="bc-page-head">
+        <div class="bc-page-titles">
+            <h2>@Title</h2>
+            @if (!string.IsNullOrWhiteSpace(Description))
+            {
+                @* 说明收进感叹号浮层：长说明不再占标题栏高度、也不把右侧按钮挤换行 *@
+                <InfoHint Text="@Description" />
+            }
+        </div>
+        <div class="bc-page-actions">
+            @if (Toolbar is not null)
+            {
+                @Toolbar
+            }
+            @if (_canCreate)
+            {
+                <button type="button" class="btn btn-primary" @onclick="() => OpenFormAsync(null)">新增</button>
+            }
+            @* 列设置 / 查询设置与刷新同一行、同级：两者都是“网格自己的设置”，
+               一个管表格（列显隐/顺序/宽度/搜索行），一个管网格上方那组快捷查询控件。 *@
+            @if (AllowColumnSettings)
+            {
+                <button type="button" class="btn btn-outline-secondary" data-column-settings @onclick="OpenColumnPanel">列设置</button>
+            }
+            @if (AllowQueryBar && AllowQuerySettings)
+            {
+                <button type="button" class="btn btn-outline-secondary" data-query-settings @onclick="OpenQueryPanel">查询设置</button>
+            }
+            @if (!string.IsNullOrWhiteSpace(EffectiveTransferCode))
+            {
+                @* 给了导入配置编码，这个网格就有 Excel 导入导出能力（列映射在“导入配置”页维护）；
+                   三个按钮各自受 {前缀}:template / :export / :import 控制 *@
+                @if (_canTemplate)
+                {
+                    <button type="button" class="btn btn-outline-secondary" data-transfer="template" @onclick="TemplateAsync">模板</button>
+                }
+                @if (_canExport)
+                {
+                    <button type="button" class="btn btn-outline-secondary" data-transfer="export" @onclick="ExportAsync">导出</button>
+                }
+                @if (_canImport)
+                {
+                    <button type="button" class="btn btn-outline-secondary" data-transfer="import" disabled="@_transferBusy" @onclick="ImportAsync">@(_transferBusy ? "导入中…" : "导入")</button>
+                }
+            }
+            <button type="button" class="btn btn-outline-secondary" @onclick="ReloadAsync">刷新</button>
+            @* 垃圾站：恢复被软删除的数据。两层门槛都要过：
+               ① 服务端开关 SYS_CONFIG:sys.recycle（默认关，_recycleEnabled 由 /api/UiRecycle/Status 决定）；
+               ② 只给超管（_canRecycle）——恢复/永久删除是高危数据操作，权限码 ui_recycle:* 没有菜单承载，
+                  别的角色即便看见入口，一调接口也是 403「未授权访问接口 ui_recycle:list」，不如直接不给看。 *@
+            @if (AllowRecycle && _canRecycle && _recycleEnabled)
+            {
+                <button type="button" class="btn btn-outline-secondary" data-recycle @onclick="OpenRecycleAsync">垃圾站</button>
+            }
+        </div>
+    </div>
+
+    @* 操作结果（新增/修改/删除/导入/加载失败）一律走右下角 Toast：
+       以前在标题下面铺一条 .bc-alert 信息行，点一次删除就把页面顶下去一截，
+       而且提示会一直挂着，直到下一次操作把它覆盖——用户既看不清结果，也被挤了布局。 *@
+
+    @* 网格上方的快捷查询条（「查询设置」管这里）：
+       - 模糊查询框始终在（页面没声明 SearchField 时退回第一个可见文本列），不能关掉；
+       - 其余控件 = 当前可见列里用户勾选的那些，一个都没勾时这条里只剩模糊查询框；
+       - 值写回 _keyword / _enumFilters / _columnFilters，与表头下的查询行是同一份条件，
+         所以在上面快捷条改了，搜索行里同一个条件也跟着变，不会出现两套互相打架的过滤。 *@
+    <div class="bc-toolbar" data-quick-bar>
+        @if (AllowQueryBar && AllowSearch && !string.IsNullOrWhiteSpace(FuzzyFieldName))
+        {
+            @* 模糊查询框也套 ClearableField：× 画在输入框内部右端，点它只清关键字 *@
+            <ClearableField WrapClass="bc-clearable-search"
+                            HasValue="@(!string.IsNullOrWhiteSpace(_keyword))"
+                            Title="清空关键字"
+                            OnClear="ClearSearchAsync">
+                <input class="form-control bc-search" data-quick-fuzzy
+                       placeholder="@(string.IsNullOrWhiteSpace(SearchPlaceholder) ? "输入关键字后回车" : SearchPlaceholder)"
+                       @bind="_keyword" @bind:event="oninput" @bind:after="PersistTabConditionsAsync" @onkeyup="OnKeywordKeyUp" />
+            </ClearableField>
+        }
+        @if (AllowQueryBar)
+        {
+            @foreach (var field in QuickQueryFields())
+            {
+                var name = field.Name;
+                var mode = FilterModeOf(field);
+                <span class="bc-quick-item" data-quick-field="@name" title="@TitleOf(field)">
+                    <span class="bc-quick-label">@TitleOf(field)</span>
+                    @* 快捷查询条的控件同样统一套 ClearableField：× 在框内右端，清掉这一个条件 *@
+                    @if (mode == "select")
+                    {
+                        <ClearableField WrapClass="bc-clearable-select"
+                                        HasValue="@(!string.IsNullOrWhiteSpace(FilterValueOf(name)))"
+                                        OnClear="() => OnEnumFilterChangedAsync(name, null)">
+                            <select class="form-control bc-filter"
+                                    data-quick-select="@name"
+                                    value="@FilterValueOf(name)"
+                                    @onchange="e => OnEnumFilterChangedAsync(name, e.Value?.ToString())">
+                                <option value="">全部</option>
+                                @foreach (var option in FilterOptionsOf(field))
+                                {
+                                    <option value="@option.Key">@option.Value</option>
+                                }
+                            </select>
+                        </ClearableField>
+                    }
+                    else if (mode == "date")
+                    {
+                        <span class="bc-date-range">
+                            <ClearableField HasValue="@(!string.IsNullOrWhiteSpace(ColumnFilterOf(name)))"
+                                            Title="清空开始日期"
+                                            OnClear="() => SetColumnFilterAsync(name, null)">
+                                <input type="date" class="form-control" data-quick-date="@name"
+                                       value="@ColumnFilterOf(name)"
+                                       @onchange="e => SetColumnFilterAsync(name, e.Value?.ToString())" />
+                            </ClearableField>
+                            @if (DateModeOf(name) == "range")
+                            {
+                                <span class="bc-muted">~</span>
+                                <ClearableField HasValue="@(!string.IsNullOrWhiteSpace(ColumnFilterToOf(name)))"
+                                                Title="清空结束日期"
+                                                OnClear="() => SetColumnFilterToAsync(name, null)">
+                                    <input type="date" class="form-control" data-quick-date-to="@name"
+                                           value="@ColumnFilterToOf(name)"
+                                           @onchange="e => SetColumnFilterToAsync(name, e.Value?.ToString())" />
+                                </ClearableField>
+                            }
+                        </span>
+                    }
+                    else
+                    {
+                        <ClearableField HasValue="@(!string.IsNullOrWhiteSpace(ColumnFilterOf(name)))"
+                                        OnClear="() => ClearColumnFilterAsync(name)">
+                            <input type="@(mode == "number" ? "number" : "text")" class="form-control"
+                                   data-quick-text="@name"
+                                   value="@ColumnFilterOf(name)"
+                                   placeholder="@TitleOf(field)"
+                                   @oninput="e => SetColumnFilterText(name, e.Value?.ToString())"
+                                   @onchange="e => SetColumnFilterAsync(name, e.Value?.ToString())"
+                                   @onkeydown="OnColumnFilterKeyDownAsync" />
+                        </ClearableField>
+                    }
+                </span>
+            }
+            @* 「查询」紧挨着「重置」放：条件改完顺手就点它，两个按钮在同一处，不用在整条工具栏上找 *@
+            @if (AllowSearch)
+            {
+                <button type="button" class="btn btn-outline-primary" @onclick="SearchAsync">查询</button>
+            }
+            @* 重置一直在工具栏上：没有条件时置灰，用户不用猜“按钮去哪了”。
+               原来还有「清空」（只清关键字）和「清除查询」（只清快捷查询条）两个按钮，
+               三个按钮干的是同一件事的三种粒度，用户得先想清楚点哪个；现在合并成一个「重置」，
+               单列条件的清空交给控件里的 ×。 *@
+            <button type="button" class="btn btn-link" data-reset-filters
+                    disabled="@(!HasActiveFilters())"
+                    @onclick="ResetFiltersAsync">重置</button>
+        }
+        <span class="bc-muted">共 @_totalCount 条</span>
+    </div>
+
+    @if (_columnPanelOpen)
+    {
+        <div class="bc-modal-mask" @onclick="CloseColumnPanel">
+            <div class="bc-modal bc-column-modal" @onclick:stopPropagation="true">
+                <div class="bc-modal-head">
+                    <h3>列设置</h3>
+                    <button type="button" class="btn btn-sm btn-link" @onclick="CloseColumnPanel">×</button>
+                </div>
+                <div class="bc-modal-body">
+                    <p class="bc-muted bc-column-tip">勾选要显示的列；中间栏可改列名（留空用默认）；日期时间列还能改显示格式（留空用默认 yyyy-MM-dd HH:mm:ss），写法点「时间格式」右侧的 ! 看示例；宽度留空=自动（时间列 160px，其他列 100px，也能直接拖表头分隔线）；用 ↑ ↓ 调整顺序。设置按用户保存；管理员可以「设为默认」给全租户用，点「恢复默认」随时回到那套默认。</p>
+                    @if (_usingGridDefault)
+                    {
+                        <p class="bc-muted bc-column-default-hint">当前显示的是<b>管理员设置的默认列</b>；你在这里的任何改动都会存成你自己的列设置，之后管理员改默认不会再影响你（想重新跟随就点「恢复默认」）。</p>
+                    }
+                    <div class="bc-column-head">
+                        <span>显示</span>
+                        <span>列名</span>
+                        @* 格式示例整块只给一个「!」：放在表头上，点一次看全部写法，行内不再每行挂一个按钮 *@
+                        <span class="bc-column-head-date">
+                            <span>时间格式</span>
+                            <button type="button" class="btn btn-sm btn-link bc-column-date-help"
+                                    data-column-date-help
+                                    title="@DateFormatExamplesTitle"
+                                    @onclick="ShowDateFormatExamples">!</button>
+                        </span>
+                        <span>类型</span>
+                        <span>查询</span>
+                        <span>宽度</span>
+                        <span>排序</span>
+                    </div>
+                    <div class="bc-column-rows">
+                        @foreach (var column in _allFields)
+                        {
+                            var name = column.Name;
+                            <div class="bc-column-row">
+                                <label class="bc-checkbox" title="显示/隐藏这一列">
+                                    <input type="checkbox" checked="@IsColumnVisible(name)" @onchange="e => SetColumnVisibleAsync(name, e.Value is bool on && on)" />
+                                </label>
+                                <input class="form-control bc-column-name" data-column-name="@name"
+                                       value="@TitleOf(column)"
+                                       placeholder="@column.Title"
+                                       title="列显示名称（留空恢复默认：@column.Title）"
+                                       @onchange="e => SetColumnTitleAsync(name, e.Value)" />
+                                @* 只有「日期+时间」列给格式输入框：其它类型没有格式可言，留一个空位保持各行对齐
+                                   示例统一由表头的「!」给出（每行一个按钮太挤，用户也点不过来） *@
+                                <span class="bc-column-date-format">
+                                    @if (IsDateTimeColumn(column))
+                                    {
+                                        <input class="form-control bc-column-date-input" data-column-date-format="@name"
+                                               value="@(DateFormatOf(name) ?? string.Empty)"
+                                               placeholder="@UiFieldCatalog.DefaultDateTimeFormat"
+                                               title="@DateFormatHelpText(name)"
+                                               @onchange="e => SetColumnDateFormatAsync(name, e.Value)" />
+                                    }
+                                </span>
+                                @* 字段类型只读展示：查询行按类型决定控件（文本/数字/日期/下拉），用户不需要改也不该能改 *@
+                                <span class="bc-column-type" data-column-type="@name" title="字段类型（只读）">@TypeLabelOf(column)</span>
+                                <span class="bc-column-filter-group">
+                                    <label class="bc-checkbox bc-column-filter" title="这一列是否在表头下的查询行里出现查询框">
+                                        <input type="checkbox" data-column-filter="@name"
+                                               checked="@IsColumnFilterEnabled(name)"
+                                               @onchange="e => SetColumnFilterEnabledAsync(name, e.Value is bool on && on)" />
+                                        <span class="bc-muted">查询</span>
+                                    </label>
+                                    @* 时间列可以选查询方式：单个日期（当天）或起止日期范围 *@
+                                    @if (IsDateColumn(column))
+                                    {
+                                        <select class="form-control bc-column-date-mode" data-column-date-mode="@name"
+                                                title="时间字段的查询方式：按日期=只有一个日期框（当天）；按日期范围=起止两个日期框"
+                                                value="@DateModeOf(name)"
+                                                @onchange="e => SetColumnDateModeAsync(name, e.Value?.ToString())">
+                                            <option value="date">按日期</option>
+                                            <option value="range">按日期范围</option>
+                                        </select>
+                                    }
+                                </span>
+                                <span class="bc-column-width">
+                                    <input type="number" min="60" max="800" step="10" class="form-control"
+                                           placeholder="@WidthPlaceholder(name)"
+                                           value="@(WidthOf(name) > 0 ? WidthOf(name).ToString() : string.Empty)"
+                                           @onchange="e => SetColumnWidthAsync(name, e.Value)" />
+                                    <span class="bc-muted">px</span>
+                                </span>
+                                <span class="bc-column-order">
+                                    <button type="button" class="btn btn-sm btn-link" title="上移" @onclick="() => MoveColumnAsync(name, -1)">↑</button>
+                                    <button type="button" class="btn btn-sm btn-link" title="下移" @onclick="() => MoveColumnAsync(name, 1)">↓</button>
+                                    @if (IsManualColumn(name))
+                                    {
+                                        @* 手动添加的列才给移除；页面声明的列只让隐藏、不让删（删了刷新又回来） *@
+                                        <button type="button" class="btn btn-sm btn-link bc-column-remove"
+                                                data-column-remove="@name" title="移除这个手动添加的列"
+                                                @onclick="() => RemoveManualColumnAsync(name)">×</button>
+                                    }
+                                </span>
+                            </div>
+                        }
+                    </div>
+
+                    @* 手动维护模式：页面只声明了常用列，实体里其它字段（含审计列、备注类）也允许加成列 *@
+                    <div class="bc-column-manual">
+                        <div class="bc-column-manual-head">
+                            <strong>手动维护字段</strong>
+                            <span class="bc-muted">从当前接口的实体字段里挑，加进来就是一个新列（列名、宽度、查询开关跟其它列一样保存）</span>
+                        </div>
+                        <div class="bc-column-manual-row">
+                            @* 和查询控件一样套 ClearableField：选错了字段直接点框内 ×，不用再翻下拉选「选择要添加的字段…」 *@
+                            <ClearableField WrapClass="bc-clearable-select"
+                                            HasValue="@(!string.IsNullOrWhiteSpace(_manualFieldPick))"
+                                            Title="清空已选字段"
+                                            OnClear="() => _manualFieldPick = null">
+                                <select class="form-control" data-manual-field
+                                        value="@_manualFieldPick"
+                                        @onchange="e => _manualFieldPick = e.Value?.ToString()">
+                                    <option value="">选择要添加的字段…</option>
+                                    @foreach (var item in AvailableManualFields())
+                                    {
+                                        <option value="@item.Key">@item.Value.Title（@item.Key）</option>
+                                    }
+                                </select>
+                            </ClearableField>
+                            <button type="button" class="btn btn-sm btn-outline-primary" data-manual-add
+                                    disabled="@(string.IsNullOrWhiteSpace(_manualFieldPick) || !AvailableManualFields().Any())"
+                                    @onclick="AddManualColumnAsync">添加列</button>
+                        </div>
+                        <p class="bc-muted bc-column-manual-tip">已手动添加的列在右侧「排序」里点 × 可以移除；页面自带的列只能隐藏。</p>
+                    </div>
+                </div>
+                <div class="bc-modal-foot">
+                    <label class="bc-checkbox" title="整行查询行的显示开关（表头下面那一行输入框）">
+                        <input type="checkbox" data-filter-row-toggle
+                               checked="@_filterRowVisible"
+                               @onchange="e => SetFilterRowVisibleAsync(e.Value is bool on && on)" />
+                        <span class="bc-muted">显示查询行</span>
+                    </label>
+                    <button type="button" class="btn btn-sm btn-link" data-grid-reset @onclick="ResetColumnsAsync"
+                            title="清掉你自己的列设置，回到页面默认（管理员设过默认就套用那套）">恢复默认</button>
+                    @if (_isGridAdmin)
+                    {
+                        <button type="button" class="btn btn-sm btn-link" data-grid-save-default @onclick="SaveGridDefaultAsync"
+                                title="把当前列设置存为该页面的默认：没设过列设置的用户、以及点「恢复默认」的用户都会套用">设为默认</button>
+                        <button type="button" class="btn btn-sm btn-link" data-grid-reset-all @onclick="ResetAllColumnsAsync"
+                                title="清掉本页的管理员默认，以及本租户所有用户的列设置，全部回到页面声明的列（宽度全部自动）">恢复出厂</button>
+                    }
+                    <button type="button" class="btn btn-sm btn-primary" @onclick="CloseColumnPanel">完成</button>
+                </div>
+            </div>
+        </div>
+    }
+
+    @* 查询设置弹窗：只列「当前可见的列」（列设置里勾掉的不出现），勾上就多一个快捷查询控件。
+       与列设置分开存表（SYS_USER_QUERY_PREF），互相不影响：列设置管表格本身，这里管网格上方这排控件。 *@
+    @if (_queryPanelOpen)
+    {
+        <div class="bc-modal-mask" @onclick="CloseQueryPanel">
+            <div class="bc-modal bc-column-modal" @onclick:stopPropagation="true">
+                <div class="bc-modal-head">
+                    <h3>查询设置</h3>
+                    <button type="button" class="btn btn-sm btn-link" @onclick="CloseQueryPanel">×</button>
+                </div>
+                <div class="bc-modal-body">
+                    <p class="bc-muted bc-column-tip">
+                        勾选要在网格上方显示成快捷查询控件的列（只列当前可见的列，按类型自动生成控件：文本=包含、下拉=等值、日期=当天/日期范围）。
+                        模糊查询框始终显示，不需要勾；一个都不勾时就只有模糊查询框。设置按用户保存，下次进来还是这样。
+                    </p>
+                    <div class="bc-filter-config-rows">
+                        @if (!string.IsNullOrWhiteSpace(FuzzyFieldName))
+                        {
+                            <div class="bc-filter-config-row" data-quick-fuzzy-row>
+                                <label class="bc-checkbox" title="模糊查询框始终显示，不能关闭">
+                                    <input type="checkbox" checked disabled />
+                                </label>
+                                <span class="bc-filter-config-name">模糊查询</span>
+                                <span class="bc-column-type">@FuzzyFieldTitle（固定显示）</span>
+                            </div>
+                        }
+                        @foreach (var field in QuickConfigFields())
+                        {
+                            <div class="bc-filter-config-row">
+                                <label class="bc-checkbox" title="勾选后显示在网格上方的快捷查询条里">
+                                    <input type="checkbox" data-quick-toggle="@field.Name"
+                                           checked="@_quickFields.Contains(field.Name)"
+                                           @onchange="e => SetQuickFieldAsync(field.Name, e.Value is bool on && on)" />
+                                </label>
+                                <span class="bc-filter-config-name">@TitleOf(field)</span>
+                                <span class="bc-column-type">@TypeLabelOf(field)</span>
+                            </div>
+                        }
+                    </div>
+                    @if (!QuickConfigFields().Any())
+                    {
+                        <p class="bc-muted bc-column-tip">这个页面当前没有可以配成快捷查询的列（列都在「列设置」里被隐藏了，或类型不支持查询）。</p>
+                    }
+                </div>
+                <div class="bc-modal-foot">
+                    <button type="button" class="btn btn-sm btn-link" data-quick-reset @onclick="ResetQuickFieldsAsync">恢复默认</button>
+                    <button type="button" class="btn btn-sm btn-primary" @onclick="CloseQueryPanel">完成</button>
+                </div>
+            </div>
+        </div>
+    }
+
+    <div class="bc-table-wrap" style="@TableWrapStyle" data-rows-cache="@(_rowsFromCache ? "hit" : "miss")">
+        <table class="table table-sm table-hover bc-table@(ShowBusyOverlay ? " bc-actions-busy" : null)" @ref="_tableRef" style="@TableWidthStyle">
+            <colgroup>
+                @foreach (var field in _fields)
+                {
+                    @* 空态不给列写定宽：没有数据要排，留着定宽只会把表格撑得比容器宽（空网格的横向滚动就是这么来的）。 *@
+                    <col data-field="@field.Name" style="@(IsGridBodyEmpty ? null : ColumnWidthStyle(field.Name))" />
+                }
+                @* 操作列跟着数据一起出现：首次查询没返回之前不占列，否则会出现「表头有操作列、右边空一条」的样子 *@
+                @if (ShowActionsColumn)
+                {
+                    <col class="bc-col-actions" style="@(IsGridBodyEmpty ? null : "width:" + ActionsColumnWidth + "px")" />
+                }
+            </colgroup>
+            <thead>
+                <tr>
+                    @foreach (var field in _fields)
+                    {
+                        <th class="@SortClass(field.Name)" style="@(IsGridBodyEmpty ? null : ColumnMinStyle(field.Name))">
+                            @if (AllowSort)
+                            {
+                                <button type="button" class="bc-sort" title="@SortTitle(field.Name)" @onclick="() => ToggleSortAsync(field.Name)">
+                                    <span>@TitleOf(field)</span>
+                                    <span class="bc-sort-mark">@SortMark(field.Name)</span>
+                                </button>
+                            }
+                            else
+                            {
+                                <span>@TitleOf(field)</span>
+                            }
+                        </th>
+                    }
+                    @if (ShowActionsColumn)
+                    {
+                        <th class="bc-col-actions">操作</th>
+                    }
+                </tr>
+                @* 表头下的查询行：每个可查列一格，控件按字段类型决定（文本=包含、数字/下拉=等值、日期=当天范围） *@
+                @if (_filterRowVisible && AllowQueryBar)
+                {
+                    <tr class="bc-filter-row">
+                        @foreach (var field in _fields)
+                        {
+                            <th style="@(IsGridBodyEmpty ? null : ColumnMinStyle(field.Name))">
+                                @if (IsColumnFilterEnabled(field.Name))
+                                {
+                                    @* 每格都能只清这一列：× 画在控件内部右端（ClearableField），不再另占一格，
+                                       否则列一窄输入框就被挤成一小截。data-column-filter-clear 保留在 × 上给脚本用。 *@
+                                    @if (FilterModeOf(field) == "select")
+                                    {
+                                        @* 下拉把值写进 _columnFilters（SetColumnFilterAsync），所以「有没有条件」
+                                           要按整列看（HasColumnFilter 同时看 _columnFilters/_columnFilterTo/_enumFilters），
+                                           不能只看 _enumFilters —— 那是快捷查询条那条路径用的字典。 *@
+                                        <ClearableField WrapClass="bc-clearable-select"
+                                                        HasValue="@HasColumnFilter(field.Name)"
+                                                        Title="清除这一列的查询条件"
+                                                        ButtonClass="bc-filter-clear"
+                                                        ButtonAttributes="ClearButtonAttributes(field.Name)"
+                                                        OnClear="() => ClearColumnFilterAsync(field.Name)">
+                                            <select class="form-control bc-filter-cell" data-column-filter-input="@field.Name"
+                                                    value="@ColumnFilterOf(field.Name)"
+                                                    @onchange="e => SetColumnFilterAsync(field.Name, e.Value?.ToString())">
+                                                <option value="">全部</option>
+                                                @foreach (var option in FilterOptionsOf(field))
+                                                {
+                                                    <option value="@option.Key">@option.Value</option>
+                                                }
+                                            </select>
+                                        </ClearableField>
+                                    }
+                                    else if (FilterModeOf(field) == "date")
+                                    {
+                                        if (DateModeOf(field.Name) == "range")
+                                        {
+                                            // 日期范围：起止两个日期框，任一为空表示该侧不限制
+                                            <span class="bc-filter-range">
+                                                <ClearableField HasValue="@(!string.IsNullOrWhiteSpace(ColumnFilterOf(field.Name)))"
+                                                                Title="清除这一列的查询条件"
+                                                                ButtonClass="bc-filter-clear"
+                                                                ButtonAttributes="ClearButtonAttributes(field.Name)"
+                                                                OnClear="() => SetColumnFilterAsync(field.Name, null)">
+                                                    <input type="date" class="form-control bc-filter-cell" data-column-filter-input="@field.Name"
+                                                           value="@ColumnFilterOf(field.Name)"
+                                                           title="开始日期"
+                                                           @onchange="e => SetColumnFilterAsync(field.Name, e.Value?.ToString())" />
+                                                </ClearableField>
+                                                <span class="bc-muted">~</span>
+                                                <ClearableField HasValue="@(!string.IsNullOrWhiteSpace(ColumnFilterToOf(field.Name)))"
+                                                                Title="清除这一列的查询条件"
+                                                                ButtonClass="bc-filter-clear"
+                                                                ButtonAttributes="ClearButtonAttributes(field.Name)"
+                                                                OnClear="() => SetColumnFilterToAsync(field.Name, null)">
+                                                    <input type="date" class="form-control bc-filter-cell" data-column-filter-to="@field.Name"
+                                                           value="@ColumnFilterToOf(field.Name)"
+                                                           title="结束日期"
+                                                           @onchange="e => SetColumnFilterToAsync(field.Name, e.Value?.ToString())" />
+                                                </ClearableField>
+                                            </span>
+                                        }
+                                        else
+                                        {
+                                            <ClearableField HasValue="@(!string.IsNullOrWhiteSpace(ColumnFilterOf(field.Name)))"
+                                                            Title="清除这一列的查询条件"
+                                                            ButtonClass="bc-filter-clear"
+                                                            ButtonAttributes="ClearButtonAttributes(field.Name)"
+                                                            OnClear="() => SetColumnFilterAsync(field.Name, null)">
+                                                <input type="date" class="form-control bc-filter-cell" data-column-filter-input="@field.Name"
+                                                       value="@ColumnFilterOf(field.Name)"
+                                                       @onchange="e => SetColumnFilterAsync(field.Name, e.Value?.ToString())" />
+                                            </ClearableField>
+                                        }
+                                    }
+                                    else
+                                    {
+                                        // 文本/数字列：输入时先记进 _columnFilters 再按回车查，
+                                        // 否则「打字 → 直接回车」时 onchange 还没触发，查的会是空值。
+                                        <ClearableField HasValue="@(!string.IsNullOrWhiteSpace(ColumnFilterOf(field.Name)))"
+                                                        Title="清除这一列的查询条件"
+                                                        ButtonClass="bc-filter-clear"
+                                                        ButtonAttributes="ClearButtonAttributes(field.Name)"
+                                                        OnClear="() => ClearColumnFilterAsync(field.Name)">
+                                            <input class="form-control bc-filter-cell" data-column-filter-input="@field.Name"
+                                                   type="@(FilterModeOf(field) == "number" ? "number" : "text")"
+                                                   placeholder="@TypeLabelOf(field)"
+                                                   value="@ColumnFilterOf(field.Name)"
+                                                   @oninput="e => SetColumnFilterText(field.Name, e.Value?.ToString())"
+                                                   @onchange="e => SetColumnFilterAsync(field.Name, e.Value?.ToString())"
+                                                   @onkeydown="OnColumnFilterKeyDownAsync" />
+                                        </ClearableField>
+                                    }
+                                }
+                            </th>
+                        }
+                        @if (ShowActionsColumn)
+                        {
+                            <th class="bc-col-actions"></th>
+                        }
+                    </tr>
+                }
+            </thead>
+            <tbody>
+                @* 空数据 / 等待都不再塞进表格：塞成一行会被 .table-hover 的 tr:hover 染上悬停底色
+                   （鼠标划过「暂无数据」整行变灰，看着像个可点条目），各列定宽还会把空表撑出横向滚动条。
+                   两者都改成表格之上的覆盖层，见 </table> 之后那块 .bc-grid-overlay。 *@
+                @foreach (var row in _rows)
+                {
+                        var rowKey = IdOf(row);
+                        var isSelected = !string.IsNullOrWhiteSpace(SelectedRowKey)
+                                         && string.Equals(SelectedRowKey, rowKey, StringComparison.OrdinalIgnoreCase);
+                        <tr @key="@(rowKey + "|" + _dataVersion)" class="@(isSelected ? "bc-row-selected" : null)" data-row-key="@rowKey" @onclick="() => SelectRowAsync(row)">
+                            @foreach (var field in _fields)
+                            {
+                                @if (field.Kind == "icon")
+                                {
+                                    var iconClass = Cell(row, field);
+                                    <td class="bc-col-icon" title="@iconClass">
+                                        <i class="@UiIconCatalog.ClassOf(iconClass)"></i>
+                                    </td>
+                                }
+                                else
+                                {
+                                    var text = Cell(row, field);
+                                    <td title="@text">
+                                        <span class="bc-cell" style="@CellMaxStyle(field.Name)">@text</span>
+                                    </td>
+                                }
+                            }
+                            @if (ShowActionsColumn)
+                            {
+                                <td class="bc-col-actions" @onclick:stopPropagation="true">
+                                    @if (RowActions is not null)
+                                    {
+                                        @RowActions(row)
+                                    }
+                                    <button type="button" class="btn btn-sm btn-outline-secondary"
+                                            data-action="detail"
+                                            @onclick="() => OpenDetailAsync(row)">详情</button>
+                                    @if (_canEdit)
+                                    {
+                                        <button type="button" class="btn btn-sm btn-outline-primary" @onclick="() => OpenFormAsync(row)">编辑</button>
+                                    }
+                                    @if (_canDelete)
+                                    {
+                                        @* 按行可删：返回 false 的行按钮置灰且不响应点击（业务约束如「启用状态的租户不允许删除」）。
+                                           按钮保留而不是隐藏，是为了让人看得出“这里本来能删，是这个状态不让删”，原因写在 title 里。
+                                           点击后弹「确认删除」弹窗（框架自己的弹窗，见 UiConfirmHost），不再把按钮文字改成「确认删除」——
+                                           两段式按钮容易点错、也没有说明“删了就回不来”。 *@
+                                        var rowDeletable = IsRowDeletable(row);
+                                        <button type="button"
+                                                class="btn btn-sm @(rowDeletable ? "btn-outline-danger" : "btn-outline-secondary")"
+                                                disabled="@(!rowDeletable)"
+                                                title="@(rowDeletable ? null : RowDeleteDisabledHint)"
+                                                data-action="delete"
+                                                @onclick="() => DeleteAsync(row)">
+                                            删除
+                                        </button>
+                                    }
+                                </td>
+                            }
+                        </tr>
+                    }
+            </tbody>
+        </table>
+
+        @* 覆盖层（不参与表格布局，绝对定位盖在表头以下的区域上）：
+           - 等待：接口一发起就盖住，动图 + 「正在查询」，接口返回后再停留 500ms 才撤（见 HoldBusyOverlayAsync）；
+           - 空数据：查完了但一行都没有，插画 + 引导文案，居中在表头以下的剩余高度里。
+           插图全是内联 SVG：不引静态资源，离线/子路径部署都不会裂图，配色跟表头/边框同一套灰蓝。 *@
+        @if (ShowBusyOverlay)
+        {
+            <div class="bc-grid-overlay" data-grid-overlay="loading" role="status" aria-live="polite">
+                <svg class="bc-grid-art bc-grid-art-busy" viewBox="0 0 160 120" aria-hidden="true" focusable="false">
+                    <ellipse cx="80" cy="103" rx="44" ry="6.5" fill="#eef2f7" />
+                    <path d="M42 56 80 40l38 16v38l-38 18-38-18z" fill="#f8fafc" stroke="#dbe3ec" stroke-width="2" stroke-linejoin="round" />
+                    <path d="M42 56 80 40l38 16-38 16z" fill="#eef2f7" stroke="#dbe3ec" stroke-width="2" stroke-linejoin="round" />
+                    <path d="M42 56 80 72v40L42 94z" fill="#f1f5f9" stroke="#dbe3ec" stroke-width="2" stroke-linejoin="round" />
+                    <path d="M118 56 80 72v40l38-18z" fill="#e8eef6" stroke="#dbe3ec" stroke-width="2" stroke-linejoin="round" />
+                    @* 不放旋转圆环：接口要多久回来是不可预期的，圈圈一直转比不转更让人怀疑卡死；
+                       改成箱子上方三颗呼吸圆点，只表达「还在等」，不假装「有进度」。 *@
+                    <circle class="bc-busy-dot bc-busy-dot-1" cx="64" cy="22" r="3.2" fill="#cbd5e1" />
+                    <circle class="bc-busy-dot bc-busy-dot-2" cx="80" cy="22" r="3.2" fill="#cbd5e1" />
+                    <circle class="bc-busy-dot bc-busy-dot-3" cx="96" cy="22" r="3.2" fill="#cbd5e1" />
+                </svg>
+                <div class="bc-grid-title">正在查询…</div>
+                <div class="bc-grid-hint">正在请求接口，返回后自动收起。</div>
+            </div>
+        }
+        else if (IsEmptyGrid)
+        {
+            <div class="bc-grid-overlay" data-grid-overlay="empty" data-grid-empty="1" aria-live="polite">
+                <svg class="bc-grid-art" viewBox="0 0 160 120" aria-hidden="true" focusable="false">
+                    <ellipse cx="80" cy="103" rx="44" ry="6.5" fill="#eef2f7" />
+                    <path d="M42 54 80 38l38 16v40l-38 18-38-18z" fill="#f8fafc" stroke="#dbe3ec" stroke-width="2" stroke-linejoin="round" />
+                    <path d="M42 54 80 38l38 16-38 16z" fill="#eef2f7" stroke="#dbe3ec" stroke-width="2" stroke-linejoin="round" />
+                    <path d="M42 54 80 70v42L42 94z" fill="#f1f5f9" stroke="#dbe3ec" stroke-width="2" stroke-linejoin="round" />
+                    <path d="M118 54 80 70v42l38-18z" fill="#e8eef6" stroke="#dbe3ec" stroke-width="2" stroke-linejoin="round" />
+                    <path d="M58 79l14 6" stroke="#cbd5e1" stroke-width="3" stroke-linecap="round" stroke-dasharray="5 5" />
+                    <path d="M88 85l14-6" stroke="#cbd5e1" stroke-width="3" stroke-linecap="round" stroke-dasharray="5 5" />
+                    <path d="M80 89v9" stroke="#cbd5e1" stroke-width="3" stroke-linecap="round" stroke-dasharray="5 5" />
+                    <circle cx="46" cy="34" r="3.2" fill="#dbe3ec" />
+                    <circle cx="118" cy="30" r="2.4" fill="#e2e8f0" />
+                    <circle cx="35" cy="46" r="2" fill="#eef2f7" />
+                </svg>
+                <div class="bc-grid-title">暂无数据</div>
+                <div class="bc-grid-hint">@EmptyHintText</div>
+            </div>
+        }
+    </div>
+
+    <div class="bc-pager">
+        <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@(_pageIndex <= 1)" @onclick="PrevPageAsync">上一页</button>
+        <span class="bc-muted">第 @_pageIndex / @Math.Max(1, _totalPages) 页</span>
+        <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@(_pageIndex >= Math.Max(1, _totalPages))" @onclick="NextPageAsync">下一页</button>
+        @* 页数跳转：输入页码后回车或点「跳转」直达；越界自动夹到 1..总页数，非法输入回填当前页 *@
+        <label class="bc-page-jump">
+            <span class="bc-muted">跳至</span>
+            <input type="number"
+                   class="form-control form-control-sm"
+                   data-page-jump="1"
+                   min="1"
+                   max="@Math.Max(1, _totalPages)"
+                   aria-label="页码"
+                   title="输入页码后回车或点「跳转」"
+                   disabled="@(Math.Max(1, _totalPages) <= 1)"
+                   @bind="_jumpText"
+                   @bind:event="oninput"
+                   @onkeydown="OnJumpKeyDownAsync" />
+            <span class="bc-muted">页</span>
+            <button type="button" class="btn btn-sm btn-outline-secondary"
+                    data-action="goto-page"
+                    disabled="@(Math.Max(1, _totalPages) <= 1)"
+                    @onclick="GotoPageAsync">跳转</button>
+        </label>
+        @if (AllowPageSize)
+        {
+            <label class="bc-page-size">
+                <span class="bc-muted">每页</span>
+                <select class="form-select form-select-sm" value="@EffectivePageSize" @onchange="OnPageSizeChangedAsync">
+                    @foreach (var size in PageSizeOptions())
+                    {
+                        <option value="@size">@size</option>
+                    }
+                </select>
+                <span class="bc-muted">条</span>
+            </label>
+        }
+    </div>
+</div>
+
+@if (_formOpen)
+{
+    <div class="bc-modal-mask">
+        <div class="bc-modal">
+            <div class="bc-modal-head">
+                <h3>@(_editingId is null ? "新增" : "编辑")@Title</h3>
+                <button type="button" class="btn btn-link" @onclick="CloseForm">关闭</button>
+            </div>
+            <div class="bc-modal-body">
+                @foreach (var field in FormFieldList())
+                {
+                    <div class="bc-form-row">
+                        <label>@field.Title@(field.Required ? " *" : "")</label>
+                        @if (field.Kind == "switch")
+                        {
+                            <label class="bc-switch" data-field="@field.Name">
+                                <input type="checkbox"
+                                       role="switch"
+                                       checked="@IsSwitchOn(field.Name)"
+                                       @onchange="e => SetSwitch(field.Name, e.Value is bool on && on)" />
+                                <span class="bc-switch-track"><span class="bc-switch-thumb"></span></span>
+                                <span class="bc-switch-text">@(IsSwitchOn(field.Name) ? "启用" : "禁用")</span>
+                            </label>
+                        }
+                        else if (field.Kind == "bool")
+                        {
+                            <select class="form-control" data-field="@field.Name" @bind="FormValues[field.Name]">
+                                <option value="">—</option>
+                                <option value="true">是</option>
+                                <option value="false">否</option>
+                            </select>
+                        }
+                        else if (field.Kind == "icon")
+                        {
+                            @* 图标选择器：点左边的图标本身弹出浮层，浮层是绝对定位的 popup，不会把下面的表单字段顶开 *@
+                            <div class="bc-icon-picker" data-field="@field.Name">
+                                <button type="button" class="bc-icon-trigger" title="点击选择图标"
+                                        @onclick="() => ToggleIconBoard(field.Name)">
+                                    <span class="bc-icon-preview bc-icon-preview-lg"><i class="@UiIconCatalog.ClassOf(ValueOf(field.Name))"></i></span>
+                                    <span class="bc-icon-current">@UiIconCatalog.ClassOf(ValueOf(field.Name))</span>
+                                    <span class="bc-icon-caret">@(IsIconBoardOpen(field.Name) ? "▴" : "▾")</span>
+                                </button>
+                                <select class="form-control bc-icon-select" value="@(ValueOf(field.Name) ?? string.Empty)"
+                                        @onchange="e => SetValue(field.Name, e.Value?.ToString())">
+                                    <option value="">—</option>
+                                    @foreach (var option in UiIconCatalog.OptionsOf(ValueOf(field.Name)))
+                                    {
+                                        <option value="@option.Key">@option.Value</option>
+                                    }
+                                </select>
+                                @if (IsIconBoardOpen(field.Name))
+                                {
+                                    <div class="bc-icon-board bc-icon-popup" data-icon-board="@field.Name">
+                                        <div class="bc-icon-board-head">
+                                            <span>选择图标（共 @UiIconCatalog.All.Count 个）</span>
+                                            <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => ToggleIconBoard(field.Name)">关闭</button>
+                                        </div>
+                                        <div class="bc-icon-board-body">
+                                            @foreach (var icon in UiIconCatalog.All)
+                                            {
+                                                var selected = string.Equals(UiIconCatalog.ClassOf(ValueOf(field.Name)), icon.Key, StringComparison.OrdinalIgnoreCase);
+                                                <button type="button"
+                                                        class="bc-icon-option @(selected ? "bc-icon-option-active" : null)"
+                                                        title="@($"{icon.Value}（{icon.Key}）")"
+                                                        data-icon-class="@icon.Key"
+                                                        @onclick="() => PickIcon(field.Name, icon.Key)">
+                                                    <i class="@icon.Key"></i>
+                                                    <span>@icon.Value</span>
+                                                </button>
+                                            }
+                                        </div>
+                                    </div>
+                                }
+                            </div>
+                        }
+                        else if (field.Kind == "multiselect")
+                        {
+                            <div class="bc-checkbox-group" data-field="@field.Name">
+                                @if (_multiOptions.TryGetValue(field.Name, out var options) && options.Count > 0)
+                                {
+                                    @foreach (var option in options)
+                                    {
+                                        <label class="bc-checkbox">
+                                            <input type="checkbox"
+                                                   value="@option.Key"
+                                                   checked="@IsMultiChecked(field.Name, option.Key)"
+                                                   @onchange="e => ToggleMulti(field.Name, option.Key, e.Value is bool picked && picked)" />
+                                            <span>@option.Value</span>
+                                        </label>
+                                    }
+                                }
+                                else
+                                {
+                                    <span class="bc-muted">@(field.Source is null ? "无可选项" : "加载中…")</span>
+                                }
+                            </div>
+                        }
+                        else if (field.Kind == "select" && field.Source is not null)
+                        {
+                            <select class="form-control" data-field="@field.Name" @bind="FormValues[field.Name]">
+                                <option value="">—</option>
+                                @if (_multiOptions.TryGetValue(field.Name, out var dynamicOptions))
+                                {
+                                    @foreach (var option in dynamicOptions)
+                                    {
+                                        <option value="@option.Key">@option.Value</option>
+                                    }
+                                }
+                            </select>
+                        }
+                        else if (field.Kind == "select" && !string.IsNullOrWhiteSpace(field.DictType))
+                        {
+                            @* 数据字典下拉：候选项来自 SYS_PARAM_TYPE / SYS_PARAM，按 dict:编码 声明 *@
+                            <select class="form-control" data-field="@field.Name" @bind="FormValues[field.Name]">
+                                <option value="">—</option>
+                                @if (_dictOptions.TryGetValue(field.DictType!.Trim(), out var dictOptions))
+                                {
+                                    @foreach (var option in dictOptions)
+                                    {
+                                        <option value="@option.Key">@option.Value</option>
+                                    }
+                                }
+                            </select>
+                        }
+                        else if (field.Kind == "select" || field.Options.Count > 0)
+                        {
+                            <select class="form-control" data-field="@field.Name" @bind="FormValues[field.Name]">
+                                <option value="">—</option>
+                                @foreach (var option in field.Options)
+                                {
+                                    <option value="@option.Key">@option.Value</option>
+                                }
+                            </select>
+                        }
+                        else if (field.Kind == "date" || field.Kind == "datetime")
+                        {
+                            @* 日期控件：行里的 ISO 串先切成控件认识的格式（date→yyyy-MM-dd，datetime→yyyy-MM-ddTHH:mm） *@
+                            <input class="form-control"
+                                   type="@(field.Kind == "datetime" ? "datetime-local" : "date")"
+                                   data-field="@field.Name"
+                                   value="@DateValueOf(field.Name, field.Kind == "datetime")"
+                                   @onchange="e => SetValue(field.Name, e.Value?.ToString())" />
+                        }
+                        else if (field.Kind == "textarea")
+                        {
+                            <textarea class="form-control" data-field="@field.Name" rows="3" maxlength="@MaxLengthAttr(field)" @bind="FormValues[field.Name]"></textarea>
+                        }
+                        else if (field.Kind == "password")
+                        {
+                            <input class="form-control" type="password" data-field="@field.Name" autocomplete="new-password" maxlength="@MaxLengthAttr(field)" @bind="FormValues[field.Name]" />
+                        }
+                        else
+                        {
+                            <input class="form-control" type="text" data-field="@field.Name" maxlength="@MaxLengthAttr(field)" @bind="FormValues[field.Name]" />
+                        }
+                    </div>
+                }
+                @if (!string.IsNullOrWhiteSpace(_error))
+                {
+                    <div class="bc-alert bc-alert-danger">@_error</div>
+                }
+            </div>
+            <div class="bc-modal-foot">
+                <ModalCloseToggle @bind-Value="_formAutoClose" />
+                <button type="button" class="btn btn-outline-secondary" @onclick="CloseForm">取消</button>
+                <button type="button" class="btn btn-primary" disabled="@_saving" @onclick="SaveAsync">@(_saving ? "保存中…" : "保存")</button>
+            </div>
+        </div>
+    </div>
+}
+
+@if (_detailOpen)
+{
+    <div class="bc-modal-mask" @onclick="CloseDetail">
+        <div class="bc-modal bc-detail-modal" @onclick:stopPropagation="true">
+            <div class="bc-modal-head">
+                <h3>@Title 详情</h3>
+                <button type="button" class="btn btn-link" @onclick="CloseDetail">关闭</button>
+            </div>
+            <div class="bc-modal-body">
+                @* 只读：这里只展示审计字段，不允许编辑（要改数据走「编辑」） *@
+                <dl class="bc-detail-list">
+                    <div class="bc-detail-row">
+                        <dt>创建时间</dt>
+                        <dd data-detail="createdTime">@FormatTime(_detailRow, "createdTime")</dd>
+                    </div>
+                    <div class="bc-detail-row">
+                        <dt>创建人</dt>
+                        <dd data-detail="createdBy">@FormatPerson(_detailRow, "createdBy", "createdId")</dd>
+                    </div>
+                    <div class="bc-detail-row">
+                        <dt>修改人</dt>
+                        <dd data-detail="updatedBy">@FormatPerson(_detailRow, "updatedBy", "updatedId")</dd>
+                    </div>
+                    <div class="bc-detail-row">
+                        <dt>修改时间</dt>
+                        <dd data-detail="updatedTime">@FormatTime(_detailRow, "updatedTime")</dd>
+                    </div>
+                </dl>
+                @if (_detailNamesLoading)
+                {
+                    <div class="bc-muted">正在读取用户名称…</div>
+                }
+            </div>
+            <div class="bc-modal-foot">
+                <button type="button" class="btn btn-outline-secondary" @onclick="CloseDetail">关闭</button>
+            </div>
+        </div>
+    </div>
+}
+
+@* 垃圾站弹窗：列出这个实体的软删除数据，勾选后逐条恢复。
+   复用全站弹窗的 .bc-modal-mask / .bc-modal（自带淡入淡出），不要再另外写遮罩。 *@
+@if (_recycleOpen)
+{
+    <div class="bc-modal-mask" @onclick="CloseRecycle">
+        <div class="bc-modal bc-recycle-modal" data-recycle-modal @onclick:stopPropagation="true">
+            <div class="bc-modal-head">
+                <div class="bc-gen-head">
+                    <h3>垃圾站</h3>
+                    <span class="bc-gen-code">@Entity 的已删除数据 · 分页浏览</span>
+                </div>
+                <button type="button" class="btn btn-link" @onclick="CloseRecycle">关闭</button>
+            </div>
+            <div class="bc-modal-body">
+                @if (!string.IsNullOrWhiteSpace(_recycleError))
+                {
+                    <div class="bc-alert bc-alert-danger" data-recycle-error>@_recycleError</div>
+                }
+
+                <div class="bc-recycle-bar">
+                    <input class="form-control bc-recycle-search" data-recycle-search
+                           placeholder="按编码 / 名称过滤，回车查询"
+                           @bind="_recycleKeyword" @bind:event="oninput" @onkeyup="OnRecycleKeywordKeyUp" />
+                    <button type="button" class="btn btn-outline-secondary bc-recycle-refresh" data-recycle-refresh
+                            data-recycle-loading="@(_recycleLoading ? "true" : "false")"
+                            disabled="@(_recycleLoading || _recycleBusy)" @onclick="LoadRecycleAsync">@(_recycleLoading ? "刷新中…" : "刷新")</button>
+                    <label class="bc-recycle-all">
+                        <input type="checkbox" checked="@_recycleAllChecked" @onchange="OnRecycleAllChanged" />
+                        全选
+                    </label>
+                    <span class="bc-muted bc-recycle-selected">已选 @_recycleSelected.Count 条</span>
+                </div>
+
+                @* 固定高度容器：翻页 / 刷新时行数变化不再改变弹窗高度，从根上消掉「整块闪一下」。
+                   刷新期间保留已有行，只有本来就没有行时才显示占位文字。 *@
+                <div class="bc-table-wrap bc-recycle-list">
+                    @if (_recycleRows.Count == 0)
+                    {
+                        <div class="bc-recycle-empty">
+                            @(_recycleLoading ? "正在读取已删除数据…" : "这里没有已删除的数据。")
+                        </div>
+                    }
+                    else
+                    {
+                        <table class="bc-table">
+                            <thead>
+                                <tr>
+                                    <th class="bc-recycle-check"></th>
+                                    <th>主键</th>
+                                    <th>内容</th>
+                                    <th>删除时间</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var row in _recycleRows)
+                                {
+                                    <tr @key="row.Id" class="@(_recycleSelected.Contains(row.Id) ? "bc-row-selected" : null)"
+                                        @onclick="() => ToggleRecycleRow(row.Id)">
+                                        <td class="bc-recycle-check">
+                                            <input type="checkbox" checked="@_recycleSelected.Contains(row.Id)"
+                                                   @onchange="() => ToggleRecycleRow(row.Id)" @onclick:stopPropagation="true" />
+                                        </td>
+                                        <td>@row.Id</td>
+                                        <td>@row.Summary</td>
+                                        <td>@((row.UpdatedTime ?? row.CreatedTime)?.ToString("yyyy-MM-dd HH:mm:ss") ?? "—")</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    }
+                </div>
+
+                @* 分页条：左边「上一页 / 页码 / 下一页」，右边「跳至 + 每页条数」。
+                   弹窗内容区只有 50 多 rem，原来五组控件平铺一行、只靠「每页」的 margin-left:auto 顶到最右，
+                   页码一长（第 12 / 128 页（共 1278 条））整条就折成两行，看着很乱。
+                   现在按左右两组分开、整条不换行：页码信息是唯一的可伸缩项（.bc-recycle-page-info 带省略号兜底，
+                   完整文字在 title 上），固定控件永远挨在右侧。 *@
+                <div class="bc-pager bc-recycle-pager">
+                    <div class="bc-recycle-pager-main">
+                        <button type="button" class="btn btn-sm btn-outline-secondary"
+                                data-recycle-prev
+                                disabled="@(_recycleLoading || _recyclePageIndex <= 1)"
+                                @onclick="RecyclePrevPageAsync">上一页</button>
+                        <span class="bc-muted bc-recycle-page-info" data-recycle-page-info
+                              title="第 @_recyclePageIndex / @Math.Max(1, _recycleTotalPages) 页（共 @_recycleTotal 条）">
+                            第 @_recyclePageIndex / @Math.Max(1, _recycleTotalPages) 页（共 @_recycleTotal 条）
+                        </span>
+                        <button type="button" class="btn btn-sm btn-outline-secondary"
+                                data-recycle-next
+                                disabled="@(_recycleLoading || _recyclePageIndex >= Math.Max(1, _recycleTotalPages))"
+                                @onclick="RecycleNextPageAsync">下一页</button>
+                        @if (_recycleTruncated)
+                        {
+                            <span class="bc-muted bc-recycle-page-note" data-recycle-truncated>仅统计最近 2000 条</span>
+                        }
+                    </div>
+                    <div class="bc-recycle-pager-side">
+                        <label class="bc-page-jump">
+                            <span class="bc-muted">跳至</span>
+                            <input type="number"
+                                   class="form-control form-control-sm"
+                                   data-recycle-page-jump
+                                   min="1"
+                                   max="@Math.Max(1, _recycleTotalPages)"
+                                   aria-label="页码"
+                                   disabled="@(_recycleLoading || Math.Max(1, _recycleTotalPages) <= 1)"
+                                   @bind="_recycleJumpText"
+                                   @bind:event="oninput"
+                                   @onkeydown="OnRecycleJumpKeyDown" />
+                            <span class="bc-muted">页</span>
+                            <button type="button" class="btn btn-sm btn-outline-secondary"
+                                    data-recycle-goto
+                                    disabled="@(_recycleLoading || Math.Max(1, _recycleTotalPages) <= 1)"
+                                    @onclick="RecycleGotoPageAsync">跳转</button>
+                        </label>
+                        <label class="bc-page-size">
+                            <span class="bc-muted">每页</span>
+                            <select class="form-select form-select-sm"
+                                    data-recycle-page-size
+                                    value="@_recyclePageSize"
+                                    disabled="@_recycleLoading"
+                                    @onchange="OnRecyclePageSizeChangedAsync">
+                                @foreach (var size in RecyclePageSizeOptions)
+                                {
+                                    <option value="@size">@size</option>
+                                }
+                            </select>
+                        </label>
+                    </div>
+                </div>
+            </div>
+            <div class="bc-modal-foot">
+                @* 底部左侧给一句操作提示：三个按钮全挤在右边时左边一大片空白，看着像没做完。
+                   这里不再重复工具栏的「已选 N 条」，只说「能不能点 / 点了会怎样」。 *@
+                <span class="bc-muted bc-recycle-foot-hint">
+                    @(_recycleSelected.Count > 0 ? "恢复后回到原列表；永久删除不可撤销" : "勾选左侧的行后可恢复或永久删除")
+                </span>
+                <button type="button" class="btn btn-outline-secondary" @onclick="CloseRecycle">取消</button>
+                <button type="button" class="btn btn-outline-danger" data-recycle-purge
+                        disabled="@(_recycleBusy || _recycleLoading || _recycleSelected.Count == 0)"
+                        @onclick="PurgeRecycleAsync">@(_recycleBusyAction == "purge" ? "删除中…" : "永久删除")</button>
+                <button type="button" class="btn btn-primary" data-recycle-restore
+                        disabled="@(_recycleBusy || _recycleSelected.Count == 0)"
+                        @onclick="RestoreRecycleAsync">@(_recycleBusyAction == "restore" ? "恢复中…" : "恢复选中")</button>
+            </div>
+        </div>
+    </div>
+}

@@ -1,0 +1,39 @@
+@namespace BaseCore.Admin.Components
+@inject AuthenticationStateProvider AuthenticationStateProvider
+@inject NavigationManager Navigation
+
+@if (_denied)
+{
+    <div class="container p-5 text-center">
+        <h1 class="h4">没有访问权限</h1>
+        <p class="text-muted">当前登录身份不能进入该区域：平台身份只能访问平台管理区，租户身份只能访问系统管理区。</p>
+        <a class="btn btn-primary" href="@_homeUrl">回到首页</a>
+    </div>
+}
+else
+{
+    <div class="p-4 text-muted">正在跳转登录页…</div>
+}
+
+@code {
+    private bool _denied;
+    private string _homeUrl = "/admin/login";
+
+    protected override async Task OnInitializedAsync()
+    {
+        var state = await AuthenticationStateProvider.GetAuthenticationStateAsync();
+        if (state.User?.Identity?.IsAuthenticated == true)
+        {
+            // 已登录但策略不满足：说明走错了区域，给出明确提示而不是再跳登录（否则会死循环）
+            _denied = true;
+            _homeUrl = string.Equals(state.User.FindFirst(UiClaims.IsPlatformUser)?.Value, "true", StringComparison.OrdinalIgnoreCase)
+                ? "/admin/plat/home"
+                : "/admin/home";
+            return;
+        }
+
+        var relative = Navigation.ToBaseRelativePath(Navigation.Uri);
+        var returnUrl = Uri.EscapeDataString("/" + relative);
+        Navigation.NavigateTo("/admin/login?returnUrl=" + returnUrl, forceLoad: true);
+    }
+}

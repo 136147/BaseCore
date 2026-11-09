@@ -1,0 +1,26 @@
+@page "/admin/sys/job-log"
+
+<PageTitle>任务执行日志</PageTitle>
+
+<EntityCrud Title="任务执行日志"
+            Description="定时任务每次执行的明细：触发方式 / 开始与结束时间 / HTTP 状态 / 结果说明。日志由调度服务写入同一数据库，页面只读。"
+            Controller="SysJobLog"
+            Entity="SysJobLog"
+            PermissionPrefix="sys_job_log"
+            SearchField="jobCode"
+            SearchPlaceholder="按任务编码模糊查询"
+            PageSize="20"
+            AllowCreate="false"
+            AllowEdit="false"
+            AllowDelete="false"
+            Fields="@Columns" />
+
+@code {
+    private static readonly string[] Columns =
+    {
+        "jobCode|任务编码", "jobName|任务名称", "triggerType|触发方式",
+        "startTime|开始时间", "endTime|结束时间", "durationMs|耗时(毫秒)",
+        "statusCode|HTTP 状态", "isSuccess|成功|bool",
+        "fullUrl|完整请求地址", "requestParams|传入参数", "message|结果说明"
+    };
+}

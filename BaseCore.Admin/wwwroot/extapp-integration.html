@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>外部前端对接说明 · BaseCore</title>
+    <style>
+        :root {
+            --fg: #1f2937;
+            --muted: #6b7280;
+            --line: #e5e7eb;
+            --bg: #ffffff;
+            --soft: #f8fafc;
+            --brand: #2563eb;
+            --warn-bg: #fffbeb;
+            --warn-line: #fde68a;
+            --warn-fg: #92400e;
+            --ok-bg: #ecfdf5;
+            --ok-line: #a7f3d0;
+            --ok-fg: #065f46;
+            --bad-bg: #fef2f2;
+            --bad-line: #fecaca;
+            --bad-fg: #991b1b;
+        }
+
+        * { box-sizing: border-box; }
+
+        body {
+            margin: 0;
+            padding: 2rem 1.25rem 4rem;
+            background: var(--soft);
+            color: var(--fg);
+            font: 14px/1.75 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+        }
+
+        main {
+            max-width: 900px;
+            margin: 0 auto;
+            background: var(--bg);
+            border: 1px solid var(--line);
+            border-radius: 12px;
+            padding: 2rem 2.25rem 2.5rem;
+            box-shadow: 0 1px 2px rgba(15, 23, 42, .04);
+        }
+
+        h1 { font-size: 1.5rem; margin: 0 0 .35rem; }
+        h2 { font-size: 1.1rem; margin: 2rem 0 .6rem; padding-top: .6rem; border-top: 1px solid var(--line); }
+        h3 { font-size: .98rem; margin: 1.2rem 0 .4rem; }
+        p, li { color: var(--fg); }
+        .sub { color: var(--muted); margin: 0 0 1.2rem; }
+        code { background: #f3f4f6; border: 1px solid var(--line); border-radius: 4px; padding: 0 .3rem; font-size: .86em; }
+        pre {
+            background: #0f172a;
+            color: #e2e8f0;
+            padding: 1rem 1.1rem;
+            border-radius: 8px;
+            overflow: auto;
+            font-size: .82rem;
+            line-height: 1.6;
+        }
+        pre code { background: none; border: 0; color: inherit; padding: 0; }
+        table { width: 100%; border-collapse: collapse; margin: .6rem 0 1rem; font-size: .9rem; }
+        th, td { border: 1px solid var(--line); padding: .45rem .6rem; text-align: left; vertical-align: top; }
+        th { background: var(--soft); font-weight: 600; }
+        .note, .warn, .ok, .bad {
+            border-radius: 8px; padding: .7rem .9rem; margin: .8rem 0; font-size: .9rem;
+        }
+        .warn { background: var(--warn-bg); border: 1px solid var(--warn-line); color: var(--warn-fg); }
+        .ok { background: var(--ok-bg); border: 1px solid var(--ok-line); color: var(--ok-fg); }
+        .bad { background: var(--bad-bg); border: 1px solid var(--bad-line); color: var(--bad-fg); }
+        ol.steps { padding-left: 1.3rem; }
+        ol.steps > li { margin: .35rem 0; }
+        .flow { background: var(--soft); border: 1px dashed var(--line); border-radius: 8px; padding: .8rem 1rem; font-family: ui-monospace, Consolas, monospace; font-size: .82rem; white-space: pre; overflow: auto; }
+        .tag { display: inline-block; font-size: .72rem; padding: 0 .4rem; border-radius: 999px; background: #eef2ff; color: #3730a3; border: 1px solid #c7d2fe; vertical-align: 1px; }
+    </style>
+</head>
+<body>
+<main>
+    <h1>外部前端对接说明</h1>
+    <p class="sub">适用：在 BaseCore 后台「菜单管理」里把页签的「所属应用」指向一个<b>外部前端</b>服务后，该页面会被嵌入后台的 iframe 里打开。本页说明你的页面需要做哪些事。<span class="tag">方案 A：一次性票据 + 会话交换</span></p>
+
+    <div class="note">
+        <b>一句话版本：</b>后台不会把登录令牌给你的页面。后台给的是一张「一次性票据」（60 秒、只能用一次、绑定你的站点来源）；
+        你用这张票据 POST 到后台的兑换接口，换到访问令牌，之后带着 <code>Authorization: Bearer {token}</code> 调后台 API。
+    </div>
+
+    <h2>一、整体时序</h2>
+    <div class="flow">后台外壳（BaseCore 页面）                      你的外部前端页面
+─────────────────────────────                ─────────────────────────────
+点菜单 → 打开 /admin/extapp/{code}
+  │
+  ├─ POST /api/ExtAppTicket/Create ──▶（服务端签发票据）
+  │       { ticket, expiresInSeconds, exchangeUrl }
+  │
+  ├─ iframe src = 你的地址 + 菜单路由
+  │       + #Ticket=xxxx（fragment 不发给服务端）
+  │                                            页面加载
+  │                                            ├─ 读 location.hash 里的 Ticket（兜底）
+  │                                            └─ parent.postMessage({type:'bc-extapp-ready'}, '后台 origin')
+  ├─ postMessage({type:'bc-extapp-ticket', ticket, menu, exchangeUrl}, 你的 origin)
+  │                                            │
+  │                                            ├─ POST /api/ExtAppTicket/Exchange { ticket }
+  │                                            │      ← { token, tokenType, expiresInSeconds, ... }
+  │                                            └─ 之后调 API 带 Authorization: Bearer {token}
+  └────────────────────────────────────────────┘</div>
+
+    <p>两条通道都可用，<b>任选一条</b>即可；同一次打开，票据只能用一次，所以请只兑换一次（重复兑换会返回「票据已失效」）。</p>
+    <p><b>注意去重：</b>外壳为了兼容加载时序，可能会把同一张票据投递不止一次（iframe 的 load 事件、ready 握手、盲投都会触发，且之间有去抖）。
+    你的页面必须自己保证「只兑换一次」——例如用 <code>let exchanging = false;</code> 之类的开关，兑换成功或失败后就忽略后续票据。</p>
+
+    <h2>二、票据怎么拿到</h2>
+    <h3>方式 1：postMessage（推荐）</h3>
+    <p>页面加载完成后，先向父窗口报到，父窗口会把票据发给你：</p>
+    <pre><code>// 后台外壳的 origin，写成你自己的部署配置，例如 https://admin.example.com
+const HOST_ORIGIN = 'https://admin.example.com';
+
+// 1) 告诉外壳「我准备好了」
+//    外壳要等 iframe 渲染完才挂监听，可能比你晚一步，所以这条 ready 要「重发几次直到真的收到票据」：
+//    例如每 400ms 发一次、最多 20 次，收到 bc-extapp-ticket 就停。
+parent.postMessage({ type: 'bc-extapp-ready' }, HOST_ORIGIN);
+
+// 2) 接收票据
+window.addEventListener('message', (event) =&gt; {
+    if (event.origin !== HOST_ORIGIN) return;          // 只认外壳 origin
+    const data = event.data;
+    if (!data || data.type !== 'bc-extapp-ticket') return;
+    exchange(data.ticket);                             // 见第三节
+});</code></pre>
+
+    <h3>方式 2：从 fragment 读（兜底）</h3>
+    <p>地址形如 <code>https://your-app.example.com/sysout/test#Ticket=xxxxxxxx</code>：</p>
+    <pre><code>const hash = new URLSearchParams(location.hash.replace(/^#/, ''));
+const ticket = hash.get('Ticket');
+// 读完就清掉，别留在地址栏和浏览历史里
+history.replaceState(null, '', location.pathname + location.search);</code></pre>
+
+    <h3>投递消息的字段</h3>
+    <table>
+        <tr><th>字段</th><th>说明</th></tr>
+        <tr><td><code>type</code></td><td>固定 <code>bc-extapp-ticket</code></td></tr>
+        <tr><td><code>ticket</code></td><td>一次性票据（43 个字符左右）</td></tr>
+        <tr><td><code>menu</code></td><td>菜单编码，便于你按菜单区分落地页</td></tr>
+        <tr><td><code>exchangeUrl</code></td><td>兑换接口地址（相对后台，通常是 <code>/api/ExtAppTicket/Exchange</code>）</td></tr>
+        <tr><td><code>issuedAt</code></td><td>签发时间（Unix 秒）</td></tr>
+    </table>
+
+    <h2>三、兑换访问令牌</h2>
+    <p><b>接口：</b><code>POST {后台地址}/api/ExtAppTicket/Exchange</code>（匿名接口，无需登录态）</p>
+    <pre><code>POST /api/ExtAppTicket/Exchange
+Content-Type: application/json
+
+{ "ticket": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" }</code></pre>
+    <p>成功响应（外层是后台统一返回体，业务数据在 <code>data</code> 里）：</p>
+    <pre><code>{
+  "code": 200,
+  "succeeded": true,
+  "data": {
+    "token": "eyJhbGciOi...",       // 访问令牌
+    "tokenType": "Bearer",
+    "expiresInSeconds": 1200,       // 剩余有效期（秒）
+    "userId": 0,
+    "userName": "DEFAULTAdmin",
+    "tenantId": "DEFAULT",
+    "appCode": "crm",
+    "menuCode": "crm_order"
+  }
+}</code></pre>
+
+    <div class="warn">
+        <b>来源绑定：</b>兑换请求必须由「应用配置里填写的那个地址」发起（浏览器会自动带 <code>Origin</code> 头）。
+        如果你换了域名/端口，请让管理员到「应用配置」里同步修改应用地址，否则会得到「票据与请求来源不匹配」。
+    </div>
+
+    <div class="note">
+        <b>跨域：</b>后台的 CORS 默认允许任意来源 POST，所以你的页面可以直接 fetch 这个接口。
+        <code>Content-Type</code> 必须是 <code>application/json</code>（会触发预检请求，后台已放行）。
+    </div>
+
+    <h3>拿到令牌之后</h3>
+    <pre><code>const res = await fetch(`${ADMIN_ORIGIN}/api/ExtAppTicket/Exchange`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ticket })
+});
+const body = await res.json();
+const token = body.data.token;
+
+// 令牌放内存即可，不要写 localStorage / 不要拼进 URL
+const client = (path, init = {}) =&gt; fetch(`${ADMIN_ORIGIN}${path}`, {
+    ...init,
+    headers: {
+        ...(init.headers || {}),
+        'Authorization': `Bearer ${token}`,
+        'Content-Type': 'application/json'
+    }
+});</code></pre>
+
+    <h2>四、错误与排查</h2>
+    <table>
+        <tr><th>现象 / 消息</th><th>原因与处理</th></tr>
+        <tr><td>页面空白，12 秒后外壳提示「目标站点可能禁止被嵌入」</td><td>你的站点返回了 <code>X-Frame-Options: DENY/SAMEORIGIN</code>，或 CSP 里 <code>frame-ancestors</code> 没放行后台地址。改法：把后台地址加入 <code>Content-Security-Policy: frame-ancestors https://admin.example.com;</code>，并去掉 <code>X-Frame-Options</code>。<b>不要用 <code>frame-ancestors *</code></b>，只放行后台站点。</td></tr>
+        <tr><td><code>缺少票据：请从后台菜单里重新打开页面</code></td><td>没拿到票据就调了兑换。检查是否监听了 <code>message</code>、是否在 iframe 内（<code>window.parent !== window</code>）。</td></tr>
+        <tr><td><code>票据无效、已过期或已经使用过</code></td><td>票据 60 秒过期、只能兑换一次。避免页面里多处重复兑换（例如路由变化时又换一次）；刷新页面请让后台重新打开菜单。</td></tr>
+        <tr><td><code>票据与请求来源不匹配（票据绑定 A，本次来自 B）</code></td><td>应用配置里的地址与实际部署地址不一致（协议/域名/端口都要一致），或你用了代理转发更换了 Origin。</td></tr>
+        <tr><td><code>所属应用 xxx 不存在 / 已禁用</code></td><td>后台「应用配置」里的应用被删除或停用，联系管理员。</td></tr>
+        <tr><td>调用业务接口返回 401 / 403</td><td>令牌过期（<code>expiresInSeconds</code> 归零）或该账号没有对应权限码。过期后请让用户回到后台重新点开菜单。</td></tr>
+    </table>
+
+    <h2>五、安全要求（对接方必须做到）</h2>
+    <ol class="steps">
+        <li><b>令牌只放内存</b>，不要写 <code>localStorage</code>/<code>Cookie</code>，不要回显到页面 DOM、不要拼进 URL。</li>
+        <li><b>票据不落地</b>：兑换后立即清除地址栏 fragment（<code>history.replaceState</code>），不要上报到你的日志/埋点。</li>
+        <li><b>校验消息来源</b>：只接受 <code>event.origin === 后台 origin</code> 的 <code>bc-extapp-ticket</code> 消息，<code>parent.postMessage</code> 一定写具体 origin，不要用 <code>'*'</code>。</li>
+        <li><b>只兑换一次</b>：票据一次性，重复兑换会失败，还会让页面拿不到令牌。</li>
+        <li><b>帧策略</b>：<code>frame-ancestors</code> 只放行后台站点；<code>X-Frame-Options</code> 与之互斥，二者保留一个即可。</li>
+        <li><b>HTTPS</b>：后台是 https 时，你的页面也必须是 https，否则会被浏览器按混合内容拦截。</li>
+    </ol>
+
+    <div class="ok">
+        <b>联调清单：</b>① 应用配置里填对地址（http/https + 域名 + 端口）→ ② 菜单页签选该应用并填路由 → ③ 页面内监听 <code>message</code> 并<b>重发</b> <code>bc-extapp-ready</code> 直到收到票据 → ④ 兑换成功拿到 token（只兑换一次）→ ⑤ 带 token 调一个业务接口返回 200 → ⑥ 刷新/再次打开仍然正常（说明没有把票据缓存成长期凭证）。
+    </div>
+
+    <h2>六、最简可用示例（复制即用）</h2>
+    <pre><code>const ADMIN_ORIGIN = 'https://admin.example.com';   // 后台站点地址，按实际填
+const EXCHANGE = '/api/ExtAppTicket/Exchange';
+
+let token = null;   // 只放内存
+
+async function exchange(ticket) {
+    if (token) return token;                        // 已经兑换过就不重复兑换（票据一次性）
+    const res = await fetch(ADMIN_ORIGIN + EXCHANGE, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ticket })
+    });
+    const body = await res.json();
+    if (!body || !body.succeeded) {
+        throw new Error(body && body.message ? body.message : '票据兑换失败');
+    }
+    token = body.data.token;
+    // 清掉 fragment，避免票据留在地址栏/历史里
+    history.replaceState(null, '', location.pathname + location.search);
+    return token;
+}
+
+function bootstrap() {
+    // 兜底通道：fragment
+    const fromHash = new URLSearchParams(location.hash.replace(/^#/, '')).get('Ticket');
+    if (fromHash) {
+        exchange(fromHash).catch(console.error);
+    }
+
+    // 主通道：postMessage 握手
+    window.addEventListener('message', (event) =&gt; {
+        if (event.origin !== ADMIN_ORIGIN) return;
+        const data = event.data;
+        if (data && data.type === 'bc-extapp-ticket' && data.ticket) {
+            exchange(data.ticket).catch(console.error);
+        }
+    });
+
+    if (window.parent !== window) {
+        // ready 要重发：外壳的监听可能比你晚挂上。每 400ms 发一次，直到收到票据（或 20 次后放弃）
+        let tries = 0;
+        const shout = () =&gt; {
+            if (token || tries &gt;= 20) return;
+            tries += 1;
+            parent.postMessage({ type: 'bc-extapp-ready' }, ADMIN_ORIGIN);
+            setTimeout(shout, 400);
+        };
+        shout();
+    }
+}
+
+bootstrap();</code></pre>
+
+    <p class="sub" style="margin-top:2rem">相关文档：后台「系统管理 → 应用配置」维护前端服务清单（内部/外部）；《应用配置-风险与解决方案》记录本方案的风险与落地细节。</p>
+</main>
+</body>
+</html>

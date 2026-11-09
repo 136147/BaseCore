@@ -1,0 +1,94 @@
+@page "/admin/plat/home"
+@inject UiSessionAccessor SessionAccessor
+@inject UiApiClient Api
+
+<h1 class="h4 mb-4">平台首页</h1>
+
+<div class="row g-3">
+    <div class="col-md-6">
+        <div class="card h-100">
+            <div class="card-header">平台身份</div>
+            <div class="card-body">
+                @if (Session is null)
+                {
+                    <p class="text-muted mb-0">会话已失效，请重新登录。</p>
+                }
+                else
+                {
+                    <dl class="row mb-0">
+                        <dt class="col-4">账号</dt>
+                        <dd class="col-8">@Session.Account</dd>
+                        <dt class="col-4">显示名</dt>
+                        <dd class="col-8">@Session.DisplayName</dd>
+                        <dt class="col-4">超管</dt>
+                        <dd class="col-8">@(Session.IsSuperAdmin ? "是" : "否")</dd>
+                        <dt class="col-4">平台权限码</dt>
+                        <dd class="col-8">@Session.PermissionCodes.Count 个</dd>
+                    </dl>
+                }
+            </div>
+        </div>
+    </div>
+
+    <div class="col-md-6">
+        <div class="card h-100">
+            <div class="card-header">平台导航</div>
+            <div class="card-body">
+                <p class="mb-2">顶层节点：<strong>@(Session?.Menus.Count ?? 0)</strong> 个（来自 <code>/api/PlatMenu/MyMenus</code>）</p>
+                <ul class="mb-0">
+                    @foreach (var menu in Session?.Menus ?? new List<MenuTreeOut>())
+                    {
+                        <li>
+                            @menu.Name
+                            @if (menu.Children is { Count: > 0 })
+                            {
+                                <span class="text-muted">（@menu.Children.Count 个子项）</span>
+                            }
+                        </li>
+                    }
+                </ul>
+                @if (!string.IsNullOrWhiteSpace(_error))
+                {
+                    <div class="alert alert-warning py-2 mt-2 mb-0">@_error</div>
+                }
+            </div>
+        </div>
+    </div>
+</div>
+
+@code {
+    private UiSession? Session { get; set; }
+    private string? _error;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Session = await SessionAccessor.GetAsync();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+        {
+            return;
+        }
+
+        // 静态预渲染阶段没有 HttpContext，取不到会话也调不了带令牌的接口。
+        Session ??= await SessionAccessor.GetAsync();
+
+        // 触发一次真实调用，验证平台令牌 + 平台接口隔离都通了
+        var result = await Api.PostAsync<List<MenuTreeOut>>("/api/PlatMenu/MyMenus");
+        if (result.Succeeded)
+        {
+            if (Session is not null && result.Data is not null)
+            {
+                Session.Menus = result.Data;
+            }
+        }
+        else
+        {
+            _error = result.Message;
+        }
+
+        StateHasChanged();
+    }
+}

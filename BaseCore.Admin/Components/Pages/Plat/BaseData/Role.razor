@@ -1,0 +1,65 @@
+@page "/admin/plat/basedata/role"
+@using BaseCore.Admin.Components.Shared
+@implements IAsyncDisposable
+@inject UiApiClient Api
+
+@*
+    基础数据 → 租户角色：平台管理员在这里维护「模板租户 BASEDATA」的租户角色与授权，
+    新租户审核通过时这些角色会连同菜单授权一起拷一份给新租户（见 TenantInitService.CopyRoles），
+    并自动补一个「租户编号 + Admin」的管理员账号。
+    身份切换靠请求头 X-Act-Tenant= BASEDATA（服务端只接受这一个值，且必须是平台身份）。
+*@
+<BaseDataNotice Text="维护的是模板的租户角色：角色连同菜单授权会在新租户审核通过时被拷贝一份，「租户管理员」会自动关联到新租户的管理员账号。" />
+
+<EntityCrud Title="基础数据 · 租户角色"
+            Description="模板租户的租户角色：租户审核通过后按这里的角色与授权初始化新租户。"
+            Controller="SysRole"
+            Entity="SysRole"
+            PermissionPrefix="sys_role"
+            SearchField="name"
+            SearchPlaceholder="按角色名模糊查询"
+            Fields="@Columns"
+            FormFields="@EditFields">
+    <RowActions Context="row">
+        <RoleAuthorizeButton Row="row" />
+    </RowActions>
+</EntityCrud>
+
+@code {
+    // 身份开关归属标记：见 DisposeAsync 里的说明
+    private readonly string _actTenantOwner = "basedata-" + System.Guid.NewGuid().ToString("N");
+
+    private static readonly string[] Columns =
+    {
+        "name|角色名称",
+        "isSys|系统内置|bool", "isSuperAdmin|超级管理员|bool"
+    };
+
+    private static readonly string[] EditFields =
+    {
+        "name|角色名称|text||required",
+        // 模板里维护的只能是租户角色（RoleType=TenantRole）：服务端 AddCheckBefore 强制、修改时以库里为准，
+        // 默认列设置与表单都不再出现「角色类型」。
+        "isSys|系统内置|bool", "isSuperAdmin|超级管理员|bool"
+    };
+
+    /// <inheritdoc />
+    protected override void OnInitialized()
+    {
+        // 以模板租户身份工作：服务端据此把租户过滤收紧到 BASEDATA，新增行也落到 BASEDATA
+        Api.ActTenantId = "BASEDATA";
+        Api.ActTenantOwner = _actTenantOwner;
+    }
+
+    /// <summary>离开页面必须清掉身份开关，否则同一条电路里后续页面会带着它去读写模板租户</summary>
+    public ValueTask DisposeAsync()
+    {
+        // 只有归属仍是自己时才清：基础数据页之间跳转时旧页面在新页面之后 Dispose，无脑清空会让列表变空
+        if (string.Equals(Api.ActTenantOwner, _actTenantOwner, StringComparison.Ordinal))
+        {
+            Api.ActTenantId = null;
+            Api.ActTenantOwner = null;
+        }
+        return ValueTask.CompletedTask;
+    }
+}

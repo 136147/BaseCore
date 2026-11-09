@@ -1,0 +1,189 @@
+@namespace BaseCore.Admin.Components.Layout
+@inject IJSRuntime JS
+
+@if (IsRoot && Menus.Count == 0)
+{
+    <div class="bc-menu-empty">暂无可见菜单</div>
+}
+else if (Menus.Count > 0)
+{
+    <ul class="@(IsRoot ? "bc-menu" : "bc-submenu")">
+        @foreach (var item in Menus)
+        {
+            <li class="@MenuClass(item)">
+                @if (HasChildren(item))
+                {
+                    <button type="button"
+                            class="bc-menu-toggle"
+                            data-bc-tip="@item.Name"
+                            aria-label="@item.Name"
+                            aria-expanded="@(IsCollapsed(item) ? "false" : "true")"
+                            @onclick="() => ToggleGroupAsync(item)">
+                        @if (!string.IsNullOrWhiteSpace(item.Icon))
+                        {
+                            <i class="@item.Icon"></i>
+                        }
+                        <span class="bc-menu-text">@item.Name</span>
+                        <i class="fa-solid @(IsCollapsed(item) ? "fa-chevron-right" : "fa-chevron-down") bc-menu-caret"></i>
+                    </button>
+                }
+                else if (string.IsNullOrWhiteSpace(item.Path))
+                {
+                    <div class="bc-menu-title" data-bc-tip="@item.Name">
+                        @if (!string.IsNullOrWhiteSpace(item.Icon))
+                        {
+                            <i class="@item.Icon"></i>
+                        }
+                        <span class="bc-menu-text">@item.Name</span>
+                    </div>
+                }
+                else if (item.OpenMode == (int)SysMenuOpenModeEnum.NewWindow)
+                {
+                    @* 新窗口打开：不走 Blazor 路由，所以后台页签栏不会新增页签。
+                       rel 同时给 noopener（目标页拿不到 window.opener，防反向跳转劫持）与 noreferrer（不泄露来源地址）。*@
+                    <a class="bc-menu-link" href="@HrefOf(item)" data-bc-tip="@item.Name" target="_blank" rel="noopener noreferrer">
+                        @if (!string.IsNullOrWhiteSpace(item.Icon))
+                        {
+                            <i class="@item.Icon"></i>
+                        }
+                        <span class="bc-menu-text">@item.Name</span>
+                    </a>
+                }
+                else
+                {
+                    <NavLink class="bc-menu-link" href="@HrefOf(item)" data-bc-tip="@item.Name" ActiveClass="bc-menu-active">
+                        @if (!string.IsNullOrWhiteSpace(item.Icon))
+                        {
+                            <i class="@item.Icon"></i>
+                        }
+                        <span class="bc-menu-text">@item.Name</span>
+                    </NavLink>
+                }
+
+                @if (HasChildren(item) && !IsCollapsed(item))
+                {
+                    <NavMenu Menus="@item.Children" Prefix="@Prefix" State="@State" IsRoot="false" />
+                }
+            </li>
+        }
+    </ul>
+}
+
+@code {
+    /// <summary>导航树（来自登录时缓存的 MyMenus 结果）</summary>
+    [Parameter] public List<MenuTreeOut> Menus { get; set; } = new();
+
+    /// <summary>路由前缀，页面地址 = 前缀 + 菜单 Path</summary>
+    [Parameter] public string Prefix { get; set; } = "/admin";
+
+    /// <summary>折叠状态（由 MainLayout 持有，递归时原样传下去）</summary>
+    [Parameter] public NavMenuState State { get; set; } = new();
+
+    /// <summary>是否是最外层（决定空菜单提示与 ul 的样式类）</summary>
+    [Parameter] public bool IsRoot { get; set; } = true;
+
+    private static bool HasChildren(MenuTreeOut item) => item.Children is { Count: > 0 };
+
+    /// <summary>
+    /// 点一级模块：展开态就是常规的折叠/展开；侧栏收起（只剩图标）时先把整条侧栏展开，
+    /// 并保证这一组的子菜单是开着的——否则用户点完只看到侧栏弹出来、里面还是空的。
+    /// </summary>
+    private async Task ToggleGroupAsync(MenuTreeOut item)
+    {
+        var key = KeyOf(item);
+        if (await IsSidebarCollapsedAsync())
+        {
+            await JS.InvokeVoidAsync("bcSidebar.expand");
+            State.Expand(key);
+            return;
+        }
+
+        State.Toggle(key);
+    }
+
+    /// <summary>
+    /// 侧栏是否处于「收起只剩图标」状态（<c>&lt;html data-bc-sidebar="collapsed"&gt;</c>，由 layout.js 维护）。
+    /// 预渲染阶段没有浏览器运行时，按「未收起」处理即可（那时也点不了）。
+    /// </summary>
+    private async Task<bool> IsSidebarCollapsedAsync()
+    {
+        try
+        {
+            return await JS.InvokeAsync<bool>("bcSidebar.isCollapsed");
+        }
+        catch (Exception ex) when (ex is JSException or InvalidOperationException or NotSupportedException)
+        {
+            return false;
+        }
+    }
+
+    private bool IsCollapsed(MenuTreeOut item) => HasChildren(item) && State.IsCollapsed(KeyOf(item));
+
+    /// <summary>菜单项样式：有子节点、以及是否处于收起状态</summary>
+    private string MenuClass(MenuTreeOut item)
+    {
+        var css = "bc-menu-group";
+        if (HasChildren(item))
+        {
+            css += " bc-has-children";
+        }
+
+        if (IsCollapsed(item))
+        {
+            css += " bc-collapsed";
+        }
+
+        return css;
+    }
+
+    /// <summary>节点唯一键：优先用后台维护的 Code，没有 Code 时退回 Id</summary>
+    private static string KeyOf(MenuTreeOut item)
+        => string.IsNullOrWhiteSpace(item.Code) ? item.Id.ToString() : item.Code;
+
+    /// <summary>
+    /// 菜单链接地址。
+    /// <para>所属应用是「当前界面」（没配应用 / 内置 local 的 <c>/admin</c>）→ 走 Blazor 内置路由。</para>
+    /// <para>其他应用（外部站点的绝对地址，或另一个前端服务的相对前缀如 <c>/sysout</c>）→ 走承载页
+    /// <c>/admin/extapp/{code}</c>，由它把「应用地址 + 菜单路由 + Token」拼好塞进 iframe。</para>
+    /// </summary>
+    private string HrefOf(MenuTreeOut item)
+    {
+        if (IsExternalApp(item))
+        {
+            var code = string.IsNullOrWhiteSpace(item.Code) ? item.Id.ToString() : item.Code;
+            return Prefix + "/extapp/" + code;
+        }
+
+        return Prefix + item.Path;
+    }
+
+    /// <summary>
+    /// 是否交给 iframe 承载页打开。
+    /// 判定按“地址”而不是“内部/外部类型”：类型只是用途标注，真正决定能不能嵌进 Blazor 路由的是地址——
+    /// 指向本后台 <c>/admin</c> 的走内置路由，其余（绝对地址、或另一个前端服务的相对前缀）都要承载页。
+    /// </summary>
+    private static bool IsExternalApp(MenuTreeOut item)
+    {
+        if (string.IsNullOrWhiteSpace(item.AppCode))
+        {
+            // 没配所属应用 = 当前前端界面
+            return false;
+        }
+
+        var url = item.AppUrl?.Trim();
+        if (string.IsNullOrWhiteSpace(url))
+        {
+            // 配了应用但地址空：本地内置服务的另一种写法，走内置路由
+            return false;
+        }
+
+        if (string.Equals(item.AppCode, "local", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var normalized = url!.TrimEnd('/');
+        return !string.Equals(normalized, "/admin", StringComparison.OrdinalIgnoreCase)
+               && !string.Equals(normalized, "/", StringComparison.OrdinalIgnoreCase);
+    }
+}

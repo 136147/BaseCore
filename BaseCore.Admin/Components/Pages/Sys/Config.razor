@@ -1,0 +1,28 @@
+@page "/admin/sys/config"
+
+@* 「登录需要验证码」开关已移到「租户配置 → 功能开关」（与单点登录并列）：
+   那里能按平台/租户作用域读写 sys.loginCaptcha，页面本体会显隐验证码，配置留在这里会让用户找不到。 *@
+@* 安全设置（默认密码 / JWT 超时）已移到「租户配置」（品牌 → 安全设置 → 功能开关 的顺序）：
+    本页只保留 SYS_CONFIG 的键值网格，同一个输入项放两处会让人分不清哪份在生效。 *@
+
+@* 垃圾站（软删除恢复）开关已移到「租户配置 → 功能开关」（与单点登录、登录验证码并列），
+   平台侧对应开关在「平台配置」页：开关是按作用域存 SYS_CONFIG 的 sys.recycle 行，放两处会让人以为是同一个。 *@
+
+<EntityCrud Title="系统配置"
+            Description="键值型配置（Code + Value），业务代码通过 SysConfigService 读取。"
+            Controller="SysConfig"
+            Entity="SysConfig"
+            PermissionPrefix="sys_config"
+            SearchField="code"
+            SearchPlaceholder="按配置编码模糊查询"
+            Fields="@Columns"
+            FormFields="@EditFields" />
+
+@code {
+    private static readonly string[] Columns = { "code|配置编码", "name|配置名称", "value|配置值" };
+
+    private static readonly string[] EditFields =
+    {
+        "code|配置编码|text||required", "name|配置名称|text||required", "value|配置值|textarea"
+    };
+}

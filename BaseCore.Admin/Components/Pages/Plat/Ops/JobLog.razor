@@ -1,0 +1,27 @@
+@page "/admin/plat/ops/job-log"
+
+<PageTitle>任务执行日志（全租户）</PageTitle>
+
+<EntityCrud Title="任务执行日志（全租户）"
+            Description="跨租户查看定时任务的执行明细，用于判断某个任务是不是整体在失败。明细由调度服务写入，平台侧只读。"
+            Controller="PlatJobLog"
+            Entity="SysJobLog"
+            PermissionPrefix="plat_job_log"
+            SearchField="jobCode"
+            SearchPlaceholder="按任务编码模糊查询"
+            PageSize="20"
+            AllowCreate="false"
+            AllowEdit="false"
+            AllowDelete="false"
+            AllowRecycle="false"
+            Fields="@Columns" />
+
+@code {
+    private static readonly string[] Columns =
+    {
+        "tenantId|租户", "jobCode|任务编码", "jobName|任务名称", "triggerType|触发方式",
+        "startTime|开始时间", "endTime|结束时间", "durationMs|耗时(毫秒)",
+        "statusCode|HTTP 状态", "isSuccess|成功|bool",
+        "fullUrl|完整请求地址", "requestParams|传入参数", "message|结果说明"
+    };
+}

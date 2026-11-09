@@ -1,0 +1,38 @@
+@page "/admin/plat/basedata/db-connection"
+@implements IAsyncDisposable
+@inject UiApiClient Api
+
+@*
+    基础数据 → 数据库连接：维护「模板租户 BASEDATA」的连接配置，
+    新租户审核通过时以模板为准拷一份（见 TenantInitService.CopyDbConnections）。
+    身份切换靠请求头 X-Act-Tenant=BASEDATA（服务端只接受这一个值，且必须是平台身份）。
+*@
+<BaseDataNotice Text="维护的是模板租户的数据库连接：这里的内容会在新租户审核通过时被拷贝一份。" />
+
+<DbConnectionGrid Title="基础数据 · 数据库连接"
+                  Description="模板租户的数据库服务清单，新租户审核通过后自动拷贝。连接字符串保存时加密，保存后前端无法查询或复制。" />
+
+@code {
+    // 身份开关归属标记：见 DisposeAsync 里的说明
+    private readonly string _actTenantOwner = "basedata-" + System.Guid.NewGuid().ToString("N");
+
+    /// <inheritdoc />
+    protected override void OnInitialized()
+    {
+        // 以模板租户身份工作：服务端据此把租户过滤收紧到 BASEDATA，新增行也落到 BASEDATA
+        Api.ActTenantId = "BASEDATA";
+        Api.ActTenantOwner = _actTenantOwner;
+    }
+
+    /// <summary>离开页面必须清掉身份开关，否则同一条电路里后续页面会带着它去读写模板租户</summary>
+    public ValueTask DisposeAsync()
+    {
+        // 只有归属仍是自己时才清：基础数据页之间跳转时旧页面在新页面之后 Dispose，无脑清空会让列表变空
+        if (string.Equals(Api.ActTenantOwner, _actTenantOwner, StringComparison.Ordinal))
+        {
+            Api.ActTenantId = null;
+            Api.ActTenantOwner = null;
+        }
+        return ValueTask.CompletedTask;
+    }
+}

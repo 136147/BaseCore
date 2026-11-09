@@ -1,0 +1,201 @@
+@page "/admin/file"
+@inject UiApiClient Api
+@inject UiPermissionService Permissions
+@inject NavigationManager Navigation
+@inject UiToastService Toast
+
+@if (_canUpload)
+{
+    <div class="bc-card">
+        @* 标题与说明按钮必须包在 .bc-page-titles 里：h3 是块级元素，裸放会把感叹号挤到下一行 *@
+        <div class="bc-page-titles">
+            <h3>上传文件</h3>
+            <InfoHint Text="走 multipart/form-data 提交到 /api/File/Upload；选择「公开」后可直接用返回地址匿名访问。" />
+        </div>
+        <div class="bc-form-row">
+            <label>业务类型</label>
+            <input class="form-control" @bind="_bizType" placeholder="例如 avatar / contract" />
+        </div>
+        <div class="bc-form-row">
+            <label>存储方式</label>
+            @* 值与显示名都对着 FileStorageProviderEnum 写，避免再出现“库里是 2、界面显示 2” *@
+            <select class="form-control" @bind="_provider">
+                <option value="">跟随服务端配置</option>
+                <option value="Local">本地磁盘</option>
+                <option value="Minio">MinIO 对象存储</option>
+                <option value="AliyunOss">阿里云 OSS</option>
+                <option value="HuaweiObs">华为云 OBS</option>
+            </select>
+        </div>
+        <div class="bc-form-row">
+            <label>是否公开</label>
+            <select class="form-control" @bind="_isPublic">
+                <option value="false">私有（需登录访问）</option>
+                <option value="true">公开（可匿名访问）</option>
+            </select>
+        </div>
+        <InputFile OnChange="UploadAsync" class="form-control" />
+    </div>
+}
+
+@* 用 RefreshKey 而不是 @key：@key 会重建组件，重建后组件先从 sessionStorage 恢复上次的行，
+   上传完那一下根本不会再发 List 请求（看起来就像“传上去了但列表没变”）。
+   RefreshKey 走的是组件内的“查询指纹变了→重新拉列表”分支，本身已经带 200ms 的落地等待。 *@
+<EntityCrud Title="文件管理"
+            Description="SYS_FILE 元数据；私有文件匿名访问会返回 401。"
+            Controller="File"
+            Entity="SysFile"
+            PermissionPrefix="file"
+            SearchField="originalName"
+            SearchPlaceholder="按文件名模糊查询"
+            DeleteAction="Del"
+            RefreshKey="@_reloadToken.ToString()"
+            Fields="@Columns"
+            RowActions="@(_canPreview ? PreviewAction : null)"
+            AllowCreate="false"
+            AllowEdit="false" />
+
+@code {
+    private static readonly string[] Columns =
+    {
+        "originalName|文件名", "ext|扩展名", "size|大小(字节)", "bizType|业务类型",
+        "storageProvider|存储方式", "isPublic|是否公开|bool", "url|访问地址"
+    };
+
+    private string? _bizType = "ui";
+    private string? _provider = string.Empty;
+    private string _isPublic = "true";
+    private int _reloadToken;
+
+    /// <summary>上传按钮/卡片是否有权限（菜单权限码 file:upload；超级管理员恒为 true）</summary>
+    private bool _canUpload;
+
+    /// <summary>行内「预览」是否有权限（菜单权限码 file:preview）</summary>
+    private bool _canPreview;
+
+    /// <inheritdoc />
+    protected override async Task OnInitializedAsync()
+    {
+        // 上传：file:upload。老库/老模板里上传借用的是 file:add（“新增”），一起认，避免升级后按钮忽然消失。
+        _canUpload = await Permissions.CanAsync("file", "upload") || await Permissions.CanAsync("file", "add");
+        // 预览：file:preview。历史上预览挂在 file:list（查询）下，同样保留兼容。
+        _canPreview = await Permissions.CanAsync("file", "preview") || await Permissions.CanAsync("file", "list");
+    }
+
+    /// <summary>
+    /// 行内「预览」按钮：跳到独立预览页，不在弹窗里预览。
+    /// </summary>
+    /// <remarks>
+    /// 用新页面而不是弹窗：图片/PDF/视频要占满一屏，弹窗里看不全；而且预览常常要同时开几个
+    /// 文件对照，独立路由才有自己的页签。
+    /// </remarks>
+    private RenderFragment<Dictionary<string, JsonElement>> PreviewAction => row =>
+        @<button type="button" class="btn btn-sm btn-outline-secondary"
+                data-action="preview"
+                @onclick="() => OpenPreview(row)">预览</button>;
+
+    private void OpenPreview(Dictionary<string, JsonElement> row)
+    {
+        // 走主键路由（/admin/file/preview/{id}），主键取法与网格内部一致：RawOf 保留数字原文，
+        // 不会被格式化出千分位或小数尾巴。网格里的行一定带主键，取不到就不动。
+        if (!row.TryGetValue("id", out var value))
+        {
+            return;
+        }
+
+        var id = UiFieldCatalog.RawOf(value);
+        if (string.IsNullOrWhiteSpace(id))
+        {
+            return;
+        }
+
+        Navigation.NavigateTo("/admin/file/preview/" + id);
+    }
+
+    private async Task UploadAsync(InputFileChangeEventArgs args)
+    {
+        var file = args.File;
+        if (file is null)
+        {
+            return;
+        }
+
+        Toast.Show("正在上传…", UiToastLevel.Info, 2);
+
+        var fields = new Dictionary<string, string>
+        {
+            ["bizType"] = _bizType ?? string.Empty,
+            ["isPublic"] = string.Equals(_isPublic, "true", StringComparison.OrdinalIgnoreCase) ? "true" : "false"
+        };
+
+        if (!string.IsNullOrWhiteSpace(_provider))
+        {
+            fields["provider"] = _provider;
+        }
+
+        await using var stream = file.OpenReadStream(maxAllowedSize: 64L * 1024 * 1024);
+        var result = await Api.PostFormAsync<JsonElement>("/api/File/Upload", fields, stream, file.Name, file.ContentType);
+        if (result.Succeeded)
+        {
+            // 上传接口返回的是整个 SysFile 实体（含 fileKey、预签名 url、sha256、租户/时间戳等二十多个字段）。
+            // 以前直接拼进气泡，一次上传糊满半屏，用户其实只想知道「哪个文件传上去了、多大」；
+            // 明细本来就在下面的文件管理列表里，需要时可以自己看。
+            Toast.Success($"上传成功：{ReadFileName(result.Data, file.Name)}（{FormatSize(ReadFileSize(result.Data, file.Size))}），已加入下方文件管理列表。");
+            // 换刷新标记让网格重拉；200ms 的落地等待在 EntityCrud 的“外部刷新”分支里统一做，
+            // 这里再等一次只是把延迟翻倍，没必要。
+            _reloadToken++;
+        }
+        else
+        {
+            // Message 里已带「日志ID：…」：UiApiClient 会从响应头 X-Op-Log-Id 取回，
+            // 用户拿这个ID到「操作日志」按「消息ID」查，就能看到这次调用的接口与错误原因。
+            // 失败原因由 UiApiClient 统一弹「接口报错」对话框（固定宽度、带消息ID），这里不再弹气泡
+        }
+    }
+
+    /// <summary>返回体里的原始文件名（取不到就用浏览器给的文件名）</summary>
+    private static string ReadFileName(JsonElement data, string fallback)
+    {
+        if (data.ValueKind == JsonValueKind.Object
+            && data.TryGetProperty("originalName", out var name)
+            && name.ValueKind == JsonValueKind.String
+            && !string.IsNullOrWhiteSpace(name.GetString()))
+        {
+            return name.GetString()!;
+        }
+
+        return fallback;
+    }
+
+    /// <summary>返回体里的文件大小（字节；取不到就用浏览器给的大小）</summary>
+    private static long ReadFileSize(JsonElement data, long fallback)
+    {
+        if (data.ValueKind == JsonValueKind.Object
+            && data.TryGetProperty("size", out var size)
+            && size.ValueKind == JsonValueKind.Number
+            && size.TryGetInt64(out var bytes))
+        {
+            return bytes;
+        }
+
+        return fallback;
+    }
+
+    /// <summary>字节数换成好读的单位</summary>
+    private static string FormatSize(long bytes)
+    {
+        if (bytes < 1024)
+        {
+            return bytes + " B";
+        }
+
+        if (bytes < 1024 * 1024)
+        {
+            return (bytes / 1024.0).ToString("0.#") + " KB";
+        }
+
+        return (bytes / 1024.0 / 1024.0).ToString("0.##") + " MB";
+    }
+}
+
+

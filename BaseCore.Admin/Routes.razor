@@ -1,0 +1,27 @@
+@namespace BaseCore.Admin
+
+<Router AppAssembly="typeof(Routes).Assembly">
+    <Found Context="routeData">
+        <AuthorizeRouteView RouteData="routeData" DefaultLayout="typeof(MainLayout)">
+            <NotAuthorized>
+                <NoAuthorized />
+            </NotAuthorized>
+            <Authorizing>
+                <div class="p-4 text-muted">正在校验登录状态…</div>
+            </Authorizing>
+        </AuthorizeRouteView>
+        <FocusOnNavigate RouteData="routeData" Selector="h1" />
+    </Found>
+    <NotFound>
+        <LayoutView Layout="typeof(MainLayout)">
+            <div class="p-4">
+                <h1 class="h4">页面不存在</h1>
+                <p class="text-muted">地址 <code>@NavigationManager.Uri</code> 没有对应的页面。</p>
+            </div>
+        </LayoutView>
+    </NotFound>
+</Router>
+
+@code {
+    [Inject] private NavigationManager NavigationManager { get; set; } = default!;
+}

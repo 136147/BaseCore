@@ -1,0 +1,29 @@
+@page "/admin/plat/role"
+@using BaseCore.Admin.Components.Shared
+
+<EntityCrud Title="平台角色"
+            Description="平台角色决定跨租户后台的权限；SuperAdmin 拥有全部平台菜单。"
+            Controller="PlatRole"
+            Entity="PlatRole"
+            PermissionPrefix="plat_role"
+            SearchField="name"
+            SearchPlaceholder="按角色名模糊查询"
+            Fields="@Columns"
+            FormFields="@EditFields">
+    <RowActions Context="row">
+        <RoleAuthorizeButton Row="row" IsPlatform="true" />
+    </RowActions>
+</EntityCrud>
+
+@code {
+    private static readonly string[] Columns =
+    {
+        "code|角色编码", "name|角色名称", "isSys|系统内置|bool", "isSuperAdmin|超级管理员|bool", "description|描述"
+    };
+
+    private static readonly string[] EditFields =
+    {
+        "code|角色编码|text||required", "name|角色名称|text||required",
+        "isSys|系统内置|bool", "isSuperAdmin|超级管理员|bool", "description|描述|textarea"
+    };
+}

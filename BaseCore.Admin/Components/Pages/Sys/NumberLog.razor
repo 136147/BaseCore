@@ -1,0 +1,20 @@
+@page "/admin/sys/number-log"
+
+<EntityCrud Title="流水号日志"
+            Description="每次「生成」流水号都会在服务端留下一条日志：规则编码 / 起始号码 / 结束号码 / 生成数量 / 生成时间。日志随生成事务一起写入，页面只读，可清理历史记录。想在列表里按规则看，就点「流水号规则」页的「生成」，生成的号可以在这里核对。"
+            Controller="SysNumberLog"
+            Entity="SysNumberLog"
+            PermissionPrefix="sys_number_log"
+            SearchField="ruleCode"
+            SearchPlaceholder="按规则编码模糊查询"
+            PageSize="20"
+            Fields="@Columns"
+            AllowCreate="false"
+            AllowEdit="false" />
+
+@code {
+    private static readonly string[] Columns =
+    {
+        "createdTime|生成时间", "ruleCode|规则编码", "startNumber|起始号码", "endNumber|结束号码", "nums|生成数量"
+    };
+}

@@ -1,0 +1,42 @@
+@page "/admin/sys/param"
+
+@*
+    左右结构：左边是字典类型树，右边只列“当前类型下的字典项”。
+    类型是这一页的主数据，字典项必须挂在某个类型下，所以左树取 SysParamType、右侧列表取 SysParam 并按 mstId 过滤。
+*@
+<TreeDetailPanel Title="数据字典"
+                 Description="左边选字典类型，右边维护该类型下的字典项：Value 是入库值，Name 是显示文案。"
+                 Controller="SysParam"
+                 Entity="SysParam"
+                 PermissionPrefix="sys_param"
+                 SearchField="code"
+                 SearchPlaceholder="按字典项编码模糊查询"
+                 PageSize="20"
+                 Fields="@ItemColumns"
+                 FormFields="@ItemEditFields"
+                 TreeTitle="字典类型"
+                 TreeController="SysParamType"
+                 TreeNameField="name"
+                 TreeIconField=""
+                 TreeParentField="mstId"
+                 ParentFilterField="mstId"
+                 RootLabel="顶级类型"
+                 RootIcon="fa-solid fa-book"
+                 CurrentLabelPrefix="当前类型"
+                 RootIncludesDescendants="true"
+                 AllowTreeEdit="true"
+                 TransferCode="sys_param_item"
+                 TreeTransferCode="sys_param" />
+
+@code {
+    private static readonly string[] ItemColumns =
+    {
+        "code|字典编码", "name|显示名称", "value|字典值", "description|描述"
+    };
+
+    private static readonly string[] ItemEditFields =
+    {
+        "mstId|所属类型|select||required|SysParamType:id:name", "code|字典编码|text||required", "name|显示名称|text||required",
+        "value|字典值||required", "description|描述|textarea"
+    };
+}

@@ -1,0 +1,135 @@
+@page "/admin/sys/import-config"
+
+@*
+    导入配置：上面一条配置 = 一个实体的一张 Excel 工作表；选中一行后，下面维护“Excel 列标题 ↔ 实体字段”的映射。
+    主子表靠两条配置建立：主表配置 Type=0；子表配置 Type=1 且 ParentEntity 指回主表实体，
+    再用 ParentField/ParentMatchField/ParentKeyTitle 描述“子表哪一列存主表哪个字段的值”。
+    用上下结构（MasterDetailPanel）而不是左树，是因为配置本身有十来个属性要编辑，树节点只能带编码和名称。
+*@
+<MasterDetailPanel MasterTitle="导入配置"
+                   MasterDescription="一个配置对应一个实体的一张工作表。Type 选「主表」是导入入口；子表配置把 ParentEntity 指向主表实体，并把 ParentKeyTitle 设成子表 Excel 里携带主表匹配值的那一列。"
+                   MasterController="SysImportConfig"
+                   MasterEntity="SysImportConfig"
+                   MasterPermissionPrefix="sys_import_config"
+                   MasterSearchField="code"
+                   MasterSearchPlaceholder="按配置编码模糊查询"
+                   MasterFields="@ConfigColumns"
+                   MasterFormFields="@ConfigEditFields"
+                   DetailTitle="字段映射"
+                   DetailDescription="标题 = Excel 里的列名；列名 = 实体字段（属性名或数据库列名都认）。必填勾上后，空单元格会拦下整批导入。候选值二选一：「字典类型」选一个数据字典（模板下拉、导入、导出都按字典项的“值=名称”走），或者留空后在「枚举候选值」里手输 0=待审核,1=正常。"
+                   DetailController="SysImportConfigField"
+                   DetailEntity="SysImportConfigField"
+                   DetailPermissionPrefix="sys_import_config"
+                   DetailFields="@FieldColumns"
+                   DetailFormFields="@FieldEditFields"
+                   DetailParentField="mstId"
+                   PageSize="20">
+    @*
+        模板是按“这一条配置”生成的（不同实体、不同工作表），所以入口只能放在主表每一行上，
+        工具栏放一个固定的下载按钮没有意义。
+        子表配置（Type=1）不是导入入口：它的工作表是跟着主表配置一起产出/一起导入的，
+        单独给子表生成模板只会得到一张没人能导入的表，所以这里不给按钮。
+    *@
+    <MasterRowActions Context="row">
+        @if (_canTemplate && IsMasterRow(row))
+        {
+            <button type="button" class="btn btn-sm btn-outline-secondary" data-config-template @onclick="() => DownloadTemplateAsync(row)">下载模板</button>
+        }
+    </MasterRowActions>
+</MasterDetailPanel>
+
+@code {
+    [Inject] private NavigationManager Navigation { get; set; } = default!;
+    [Inject] private UiPermissionService Permissions { get; set; } = default!;
+
+    /// <summary>是否有「下载模板」权限（菜单权限码 sys_import_config:template；超级管理员恒为 true）</summary>
+    private bool _canTemplate;
+
+    /// <inheritdoc />
+    protected override async Task OnInitializedAsync()
+    {
+        _canTemplate = await Permissions.CanAsync("sys_import_config", "template");
+    }
+
+    private static readonly string[] ConfigColumns =
+    {
+        "code|配置编码", "name|配置名称", "entity|实体类名", "sheetName|工作表名",
+        "type|类型|select|||||dict:IMPORT_TYPE", "matchField|判重字段",
+        "allowUpdate|命中即更新", "importEnabled|支持导入", "exportEnabled|支持导出", "showButtons|显示按钮",
+        "parentEntity|主表实体", "parentKeyTitle|主表匹配列表头"
+    };
+
+    private static readonly string[] ConfigEditFields =
+    {
+        "code|配置编码|text||required", "name|配置名称|text||required", "entity|实体类名|text||required",
+        "sheetName|工作表名|text", "type|类型|select|||||dict:IMPORT_TYPE", "matchField|判重字段|text",
+        "allowUpdate|命中即更新|bool",
+        // 关掉之后，页面上不再出现「模板 / 导出 / 导入」三个按钮（例如数据字典左侧的字典类型树只做导航）
+        "importEnabled|支持导入|bool", "exportEnabled|支持导出|bool", "showButtons|显示按钮|bool",
+        "parentEntity|主表实体|text", "parentField|子表外键字段|text",
+        "parentMatchField|主表匹配字段|text", "parentKeyTitle|主表匹配列表头|text", "remark|说明|textarea"
+    };
+
+    private static readonly string[] FieldColumns =
+    {
+        "orderNo|顺序", "title|Excel 列标题", "column|实体字段", "required|必填",
+        // 关掉这一项：导出文件里这一列的值全部留空（敏感列，例如「初始密码」）
+        "exportEnabled|导出数据",
+        "defaultValue|默认值", "dictType|字典类型", "options|枚举候选值"
+    };
+
+    private static readonly string[] FieldEditFields =
+    {
+        "title|Excel 列标题|text||required", "column|实体字段|text||required", "required|必填|bool",
+        "orderNo|顺序|number", "defaultValue|默认值|text",
+        // 导出开关：密码/盐值这类敏感列应当关掉，导出时空着走
+        "exportEnabled|导出数据|bool",
+        // 候选值两种来源，二选一：
+        // ①「字典类型」选一个数据字典（SysParamType 的编码），候选值 = 字典项的 Value=Name，跨租户拷贝也稳定；
+        // ②留空后手输 0=待审核,1=正常 这样一组“值=名称”。
+        // 导入时中文名自动换回值，导出时值自动换回中文名（都不填就是普通列）。
+        "dictType|字典类型|select|||SysParamType:code:name:mstId!=0",
+        "options|枚举候选值|text", "remark|说明|textarea"
+    };
+
+    /// <summary>是不是主表配置（Type=0）。子表配置不单独下载模板。</summary>
+    private static bool IsMasterRow(Dictionary<string, JsonElement> row)
+    {
+        if (!row.TryGetValue("type", out var element))
+        {
+            return false;
+        }
+
+        return element.ValueKind switch
+        {
+            JsonValueKind.Number => element.TryGetInt32(out var number) && number == 0,
+            JsonValueKind.String => string.Equals(element.GetString(), "0", StringComparison.Ordinal),
+            _ => false
+        };
+    }
+
+    /// <summary>下载这一条配置的导入模板（表头 + 默认值示例）</summary>
+    private void DownloadTemplateAsync(Dictionary<string, JsonElement> row)
+    {
+        if (!row.TryGetValue("code", out var codeElement))
+        {
+            return;
+        }
+
+        var code = codeElement.ValueKind == JsonValueKind.String ? codeElement.GetString() : codeElement.GetRawText();
+        if (string.IsNullOrWhiteSpace(code))
+        {
+            return;
+        }
+
+        // 与网格里的“模板”按钮一样走 /admin/api/transfer/* 代理：Cookie 身份只对 /admin/** 有效。
+        // 文件名用这条配置的名称（业务名），不再用表名/实体编码
+        var title = row.TryGetValue("name", out var nameElement) && nameElement.ValueKind == JsonValueKind.String
+            ? nameElement.GetString()
+            : null;
+        Navigation.NavigateTo(
+            $"/admin/api/transfer/template?code={Uri.EscapeDataString(code)}" +
+            (string.IsNullOrWhiteSpace(title) ? string.Empty : $"&title={Uri.EscapeDataString(title!)}"),
+            forceLoad: true);
+    }
+}

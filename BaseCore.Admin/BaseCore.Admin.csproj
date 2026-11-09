@@ -1,0 +1,73 @@
+<Project Sdk="Microsoft.NET.Sdk.Razor">
+
+  <!--
+    BaseCore.Admin —— 可选的后台管理界面（Razor 类库 / RCL）。
+    设计约束（改动前务必先读）：
+    1) 界面只是“客户端的另一种形态”，数据一律走框架的 HTTP 接口：
+       Blazor 交互式渲染没有 HttpContext，直接注入 ISys*Service 会让
+       HttpContextHelper.TenantId 变空、租户过滤器失效，造成跨租户泄漏。
+    2) 本包不引用任何 BaseCore.* 框架程序集（只引用 DTO 程序集），
+       打包时以 BaseCore 包作为依赖（见 BaseCore.Admin.nuspec）；
+       这样框架包和界面包可以各自升版本、也可以单独引用界面包。
+    3) 宿主只需两行接线：builder.AddBaseCoreAdmin() / app.MapBaseCoreAdmin()。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <!-- RemoveAllResilienceHandlers 在 .NET 10 标了“仅用于评估”，界面客户端不需要重试策略，这里显式关掉该诊断 -->
+    <NoWarn>$(NoWarn);EXTEXP0001</NoWarn>
+    <IsPackable>true</IsPackable>
+    <PackageId>BaseCore.Admin</PackageId>
+    <RootNamespace>BaseCore.Admin</RootNamespace>
+    <Description>BaseCore 可选后台管理界面（Blazor + BootstrapBlazor）：系统管理与平台管理双区域，按登录身份区分权限。</Description>
+    <AddRazorSupportForMvc>false</AddRazorSupportForMvc>
+    <StaticWebAssetBasePath>_content/BaseCore.Admin</StaticWebAssetBasePath>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <!--
+      与 BaseCore 包同一套路：走自定义 nuspec（BaseCore.Admin.nuspec），
+      这样才能把 BaseCore 写成包依赖（SDK 自动生成的依赖清单里加不进去），
+      并把 wwwroot 静态资源与 StaticWebAssets 的 build props 一并打进包。
+      nuspec 模式下 SDK 收不到符号文件，IncludeSymbols 必须关掉（否则 NU5005）。
+    -->
+    <IncludeSymbols>false</IncludeSymbols>
+    <NuspecFile>$(MSBuildProjectDirectory)\BaseCore.Admin.nuspec</NuspecFile>
+    <NuspecBasePath>$(MSBuildProjectDirectory)</NuspecBasePath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 版本由 Directory.Packages.props 集中管理 -->
+    <PackageReference Include="BootstrapBlazor" />
+    <PackageReference Include="BootstrapBlazor.FontAwesome" />
+    <!--
+      跨实例（多服务）广播用：内部 Socket 的踢人指令经 Redis 频道扩散到其他实例。
+      只用到 IConnectionMultiplexer / ISubscriber——宿主已在 AddRedis() 里注册了同一个单例连接，
+      这里既不新建连接也不读连接串；宿主没接 Redis 时注入为 null，广播自动退化为进程内推送。
+    -->
+    <PackageReference Include="StackExchange.Redis" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!--
+      只引用 DTO 程序集：界面需要的菜单树 / 登录 / 分页等类型都在这里，不碰实体与服务。
+      PrivateAssets=all 表示“编译期用源码项目、打包时不写这条依赖”——DTO 程序集不是独立包，
+      它由 BaseCore 包一起分发；真正的包依赖在下面的 AddBaseCorePackageDependency 里注入。
+    -->
+    <ProjectReference Include="..\BaseCore.DBCore\BaseCore.DBCore.ViewModel\BaseCore.DBCore.ViewModel.csproj" PrivateAssets="all" />
+  </ItemGroup>
+
+  <!--
+    nuspec 里的 $version$ / $configuration$ 占位符在这里替换。
+    不能在项目体的 PropertyGroup 里写 NuspecProperties：$(PackageVersion) 由
+    NuGet.Build.Tasks.Pack.targets 在项目体之后导入，那时取值恒为空。
+  -->
+  <Target Name="SetNuspecProperties" BeforeTargets="GenerateNuspec">
+    <PropertyGroup>
+      <NuspecProperties>version=$(PackageVersion);configuration=$(Configuration)</NuspecProperties>
+    </PropertyGroup>
+  </Target>
+
+</Project>

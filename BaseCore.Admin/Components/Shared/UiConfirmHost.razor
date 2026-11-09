@@ -1,0 +1,77 @@
+@namespace BaseCore.Admin.Components.Shared
+@implements IDisposable
+@inject UiConfirmService Confirm
+
+@*
+    框架确认弹窗的渲染宿主：挂在 MainLayout 上一次，全站共用。
+    谁都能 await Confirm.AskAsync(...) 弹一个确认框，样式与表格里的编辑弹窗同一套（.bc-modal-mask / .bc-modal），
+    不用浏览器原生 confirm —— 原生弹窗样式不受控、会被浏览器当“页面弹窗”拦、还不可自动化测试。
+*@
+@if (Confirm.Current is { } request)
+{
+    <div class="bc-modal-mask" data-confirm-mask="1">
+        <div class="bc-modal bc-confirm-modal" role="alertdialog" aria-modal="true"
+             tabindex="-1" @ref="_dialog" @onkeydown="OnKeyDown">
+            <div class="bc-modal-head">
+                <h3 data-confirm-title>@request.Title</h3>
+            </div>
+            <div class="bc-modal-body">
+                <p class="bc-confirm-text" data-confirm-message>@request.Message</p>
+            </div>
+            <div class="bc-modal-foot">
+                <button type="button" class="btn btn-sm btn-outline-secondary" data-confirm-cancel @onclick="Confirm.Cancel">@request.CancelText</button>
+                <button type="button" class="btn btn-sm @(request.Danger ? "btn-danger" : "btn-primary")"
+                        data-confirm-accept @ref="_acceptRef" @onclick="Confirm.Accept">@request.ConfirmText</button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private ElementReference _dialog;
+    private ElementReference _acceptRef;
+    private bool _focusPending;
+
+    protected override void OnInitialized() => Confirm.Changed += OnChanged;
+
+    private void OnChanged()
+        => _ = InvokeAsync(() =>
+        {
+            _focusPending = Confirm.Current is not null;
+            StateHasChanged();
+        });
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_focusPending || Confirm.Current is null)
+        {
+            return;
+        }
+
+        _focusPending = false;
+        try
+        {
+            // 焦点放到「确认」按钮：回车直接确认、Esc 取消（由 OnKeyDown 处理），键盘用户不用再摸鼠标
+            await _acceptRef.FocusAsync();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException or JSException)
+        {
+            // 组件已销毁或 JS 尚未就绪：不影响鼠标操作
+        }
+    }
+
+    private void OnKeyDown(KeyboardEventArgs args)
+    {
+        switch (args.Key)
+        {
+            case "Escape":
+                Confirm.Cancel();
+                break;
+            case "Enter":
+                Confirm.Accept();
+                break;
+        }
+    }
+
+    public void Dispose() => Confirm.Changed -= OnChanged;
+}

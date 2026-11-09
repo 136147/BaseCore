@@ -1,0 +1,234 @@
+@*
+    数据库连接网格：租户页 / 平台页 / 基础数据页三处共用一份字段与列定义。
+    连接字符串列在实体上标了 [JsonIgnore]，读接口一律不回传，页面上永远只有密文（新增/编辑时填明文）。
+    操作列额外给一个「测试连接」：走后端解密 + 真实建连，避免把连接串送到浏览器来测。
+*@
+@inject UiApiClient Api
+@inject UiPermissionService Permissions
+@inject UiToastService Toast
+
+<EntityCrud Title="@Title"
+            Description="@Description"
+            Controller="SysDbConnection"
+            Entity="SysDbConnection"
+            PermissionPrefix="@PermissionPrefix"
+            SearchField="code"
+            SearchPlaceholder="按连接编码模糊查询"
+            Fields="@Columns"
+            FormFields="@EditFields"
+            LabelSpecs="@Labels">
+    <RowActions Context="row">
+        @if (_canTest)
+        {
+            <button type="button"
+                    class="btn btn-sm btn-outline-secondary"
+                    data-dbconn-test
+                    disabled="@(_testingId is not null)"
+                    @onclick="() => TestAsync(row)">
+                @(IsTesting(row) ? "测试中…" : "测试连接")
+            </button>
+        }
+    </RowActions>
+</EntityCrud>
+
+@code {
+    /// <summary>卡片标题</summary>
+    [Parameter] public string Title { get; set; } = "数据库连接";
+
+    /// <summary>卡片说明</summary>
+    [Parameter] public string Description { get; set; } = "维护可连接的数据库服务。连接字符串保存时自动加密，列表与编辑弹窗都不会回显（编辑时留空表示不修改）。";
+
+    /// <summary>权限前缀：租户/基础数据页用 sys_db_connection，平台页用 plat_db_connection</summary>
+    [Parameter] public string PermissionPrefix { get; set; } = "sys_db_connection";
+
+    private bool _canTest;
+
+    /// <summary>正在测试的行主键（同一时间只允许测一条，按钮会一起禁用）</summary>
+    private decimal? _testingId;
+
+    private static readonly string[] Columns =
+    {
+        "code|连接编码", "name|连接名称", "dbType|数据库类型", "host|服务器",
+        "databaseName|数据库", "isDefault|默认连接|bool", "isEnabled|是否启用|bool",
+        "remark|备注", "createdTime|创建时间"
+    };
+
+    private static readonly string[] EditFields =
+    {
+        "code|连接编码|text||required",
+        "name|连接名称|text",
+        "dbType|数据库类型|select|PostgreSQL=PostgreSQL,MySql=MySql,SqlServer=SqlServer,Oracle=Oracle,SQLite=SQLite|required",
+        "host|服务器地址|text",
+        "databaseName|数据库名|text",
+        "connectionStringInput|连接字符串|password",
+        "isDefault|默认连接|bool",
+        "isEnabled|是否启用|bool",
+        "remark|备注|textarea"
+    };
+
+    private static readonly string[] Labels =
+    {
+        "dbType=数据库类型，与连接字符串匹配",
+        "host=可留空，保存时从连接字符串自动解析",
+        "databaseName=可留空，保存时从连接字符串自动解析",
+        "connectionStringInput=保存时加密；编辑时留空表示不修改原连接串",
+        "isDefault=同一作用域只保留一个默认连接"
+    };
+
+    /// <summary>
+    /// 读取「测试连接」按钮权限（超管直通）
+    /// </summary>
+    protected override async Task OnInitializedAsync()
+    {
+        _canTest = await Permissions.CanAsync(PermissionPrefix, "test");
+    }
+
+    /// <summary>
+    /// 本次渲染是否正在测这一行
+    /// </summary>
+    private bool IsTesting(Dictionary<string, System.Text.Json.JsonElement> row)
+    {
+        var id = IdOf(row);
+        return id is not null && _testingId == id;
+    }
+
+    /// <summary>
+    /// 测试连接：后端解密已保存的连接串并真实建连，界面只收成功/失败消息
+    /// </summary>
+    private async Task TestAsync(Dictionary<string, System.Text.Json.JsonElement> row)
+    {
+        var id = IdOf(row);
+        if (id is null || _testingId is not null)
+        {
+            return;
+        }
+
+        _testingId = id;
+        StateHasChanged();
+        try
+        {
+            var response = await Api.PostAsync<System.Text.Json.JsonElement>(
+                "/api/SysDbConnection/Test",
+                new Dictionary<string, object?> { ["id"] = id.Value });
+            var result = response.Data;
+
+            var ok = GetBool(result, "ok");
+            var message = GetString(result, "message");
+            var elapsed = GetInt(result, "elapsedMs") ?? 0;
+            if (ok)
+            {
+                Toast.Success($"{message}（{elapsed} ms）");
+            }
+            else
+            {
+                Toast.Danger(string.IsNullOrWhiteSpace(message) ? "连接失败。" : $"连接失败：{message}");
+            }
+        }
+        catch (Exception ex)
+        {
+            Toast.Danger($"测试连接失败：{ex.Message}");
+        }
+        finally
+        {
+            _testingId = null;
+            StateHasChanged();
+        }
+    }
+
+    /// <summary>
+    /// 取行主键（decimal 兼容 number / string 两种序列化）
+    /// </summary>
+    private static decimal? IdOf(Dictionary<string, System.Text.Json.JsonElement> row)
+    {
+        if (!row.TryGetValue("id", out var element))
+        {
+            return null;
+        }
+
+        if (element.ValueKind == System.Text.Json.JsonValueKind.Number && element.TryGetDecimal(out var number))
+        {
+            return number;
+        }
+
+        return element.ValueKind == System.Text.Json.JsonValueKind.String
+               && decimal.TryParse(element.GetString(), out var parsed)
+            ? parsed
+            : null;
+    }
+
+    /// <summary>
+    /// 取属性（后端 JSON 大小写可能不同，统一忽略大小写）
+    /// </summary>
+    private static bool TryGetProperty(System.Text.Json.JsonElement data, string name, out System.Text.Json.JsonElement value)
+    {
+        value = default;
+        if (data.ValueKind != System.Text.Json.JsonValueKind.Object)
+        {
+            return false;
+        }
+
+        if (data.TryGetProperty(name, out value))
+        {
+            return true;
+        }
+
+        foreach (var property in data.EnumerateObject())
+        {
+            if (string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase))
+            {
+                value = property.Value;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static string? GetString(System.Text.Json.JsonElement data, string name)
+    {
+        if (!TryGetProperty(data, name, out var value))
+        {
+            return null;
+        }
+
+        return value.ValueKind switch
+        {
+            System.Text.Json.JsonValueKind.String => value.GetString(),
+            System.Text.Json.JsonValueKind.Null or System.Text.Json.JsonValueKind.Undefined => null,
+            _ => value.ToString()
+        };
+    }
+
+    private static bool GetBool(System.Text.Json.JsonElement data, string name)
+    {
+        if (!TryGetProperty(data, name, out var value))
+        {
+            return false;
+        }
+
+        return value.ValueKind switch
+        {
+            System.Text.Json.JsonValueKind.True => true,
+            System.Text.Json.JsonValueKind.String => bool.TryParse(value.GetString(), out var parsed) && parsed,
+            _ => false
+        };
+    }
+
+    private static int? GetInt(System.Text.Json.JsonElement data, string name)
+    {
+        if (!TryGetProperty(data, name, out var value))
+        {
+            return null;
+        }
+
+        if (value.ValueKind == System.Text.Json.JsonValueKind.Number && value.TryGetInt32(out var number))
+        {
+            return number;
+        }
+
+        return value.ValueKind == System.Text.Json.JsonValueKind.String
+               && int.TryParse(value.GetString(), out var parsed)
+            ? parsed
+            : null;
+    }
+}

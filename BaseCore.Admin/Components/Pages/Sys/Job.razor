@@ -1,0 +1,257 @@
+@page "/admin/sys/job"
+@inject UiApiClient Api
+@inject UiPermissionService Permissions
+@inject UiToastService Toast
+
+@*
+    定时任务：只维护「接口级调度配置」（Quartz 由独立宿主 BaseCore.JobHost 或 AutoStart 时的宿主进程执行），
+    页面本身不跑任何任务。方法名 SetStatus 不是约定动词，权限码在 JwtHandler.CustomActionPermissions 里显式登记。
+*@
+<EntityCrud Title="定时任务"
+            Description="按 Cron 定时调用本系统的接口：填好任务编码、Cron 表达式、接口地址与参数即可，调度服务每隔一段时间拉一次配置。任务 URL 写相对路径（如 /api/SysUser/List）会按调度宿主的 ApiBaseUrl 拼成完整地址；参数在 POST/PUT 时作为 JSON 请求体，在 GET/DELETE 时作为查询串。启用/停用、最近结果与执行明细见操作列。"
+            Controller="SysJob"
+            Entity="SysJob"
+            PermissionPrefix="sys_job"
+            SearchField="code"
+            SearchPlaceholder="按任务编码模糊查询"
+            Fields="@Columns"
+            FormFields="@EditFields"
+            RefreshKey="@_refreshKey">
+    <RowActions Context="row">
+        @if (_canTrigger)
+        {
+            <button type="button" class="btn btn-sm btn-outline-primary"
+                    data-job-run="@RowId(row)"
+                    disabled="@IsRunning(row)"
+                    @onclick="() => TriggerAsync(row)">立即执行</button>
+        }
+        @if (_canSetStatus)
+        {
+            <button type="button" class="btn btn-sm @(IsEnabled(row) ? "btn-outline-danger" : "btn-outline-success")"
+                    data-job-toggle="@RowId(row)"
+                    @onclick="() => ToggleAsync(row)">@(IsEnabled(row) ? "停用" : "启用")</button>
+        }
+        <button type="button" class="btn btn-sm btn-outline-secondary"
+                data-job-log="@RowId(row)"
+                @onclick="() => OpenLogsAsync(row)">执行日志</button>
+    </RowActions>
+</EntityCrud>
+
+@if (_logsOpen)
+{
+    <div class="bc-modal-mask" @onclick="CloseLogs">
+        <div class="bc-modal" data-job-log-modal @onclick:stopPropagation="true">
+            <div class="bc-modal-head">
+                <h3>执行日志 · @_logJobName</h3>
+                <button type="button" class="btn btn-link" @onclick="CloseLogs">关闭</button>
+            </div>
+            <div class="bc-modal-body">
+                @if (_logsLoading)
+                {
+                    <p class="bc-muted">正在加载…</p>
+                }
+                else if (_logs.Count == 0)
+                {
+                    <p class="bc-muted">还没有执行记录。任务首次触发要等 Cron 到点，调度服务也需要先拉一次配置（默认 30 秒一轮）。</p>
+                }
+                else
+                {
+                    <div class="bc-table-wrap">
+                        <table class="bc-table" data-job-log-table>
+                            <thead>
+                                <tr>
+                                    <th>开始时间</th>
+                                    <th>结果</th>
+                                    <th>HTTP</th>
+                                    <th>耗时</th>
+                                    <th>触发</th>
+                                    <th>完整请求地址</th>
+                                    <th>传入参数</th>
+                                    <th>信息</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var log in _logs)
+                                {
+                                    <tr>
+                                        <td>@log.StartTime?.ToString("yyyy-MM-dd HH:mm:ss")</td>
+                                        <td>@(log.IsSuccess ? "成功" : "失败")</td>
+                                        <td>@log.StatusCode</td>
+                                        <td>@log.DurationMs ms</td>
+                                        <td>@log.TriggerType</td>
+                                        <td class="bc-job-url" title="@log.FullUrl">@(string.IsNullOrWhiteSpace(log.FullUrl) ? log.Url : log.FullUrl)</td>
+                                        <td class="bc-job-params" title="@log.RequestParams">@(string.IsNullOrWhiteSpace(log.RequestParams) ? "—" : log.RequestParams)</td>
+                                        <td title="@log.Message">@log.Message</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                }
+            </div>
+            <div class="bc-modal-foot">
+                <button type="button" class="btn btn-primary" @onclick="CloseLogs">关闭</button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private static readonly string[] Columns =
+    {
+        "code|任务编码", "name|任务名称", "core|归属核心", "jobGroup|任务分组",
+        "cron|Cron", "httpMethod|方法", "baseUrl|服务地址", "url|接口地址", "authTypeText|授权",
+        "isEnabled|启用|bool", "runtimeStatusText|状态",
+        "lastStatusText|最近结果", "lastRunTime|最近执行",
+        "nextRunTime|下次执行", "runCount|执行次数",
+        "lastMessage|最近信息", "remark|说明"
+    };
+
+    private static readonly string[] EditFields =
+    {
+        "code|任务编码|text||required",
+        "name|任务名称|text||required",
+        "core|归属核心|text",
+        "jobGroup|任务分组|text",
+        "cron|Cron 表达式|text||required",
+        // 六段式 Quartz Cron：秒 分 时 日 月 周（可再加年）。例：0 0/5 * * * ? = 每 5 分钟
+        // 服务地址：调外部系统时填完整前缀（IP:端口 + 可选路径），接口地址写相对路径即可；留空 = 用调度服务的 JobHost:ApiBaseUrl
+        "baseUrl|服务地址|text",
+        "url|接口地址|text||required",
+        "httpMethod|请求方法|select|GET=GET,POST=POST,PUT=PUT,DELETE=DELETE",
+        "params|参数|textarea",
+        "headers|请求头|textarea",
+        // 目标接口要授权时，令牌去「系统管理 → 接口令牌」签发（Scope 勾「定时任务 · 全部业务接口」或具体接口），
+        // 把明文粘到「授权凭据」；列表回显成掩码，留空/掩码都表示沿用原值。
+        "authType|授权方式|select|0=无,1=Bearer 令牌,2=自定义请求头,3=Basic 认证",
+        "authToken|授权凭据|text",
+        "authHeaderName|授权头名称|text",
+        "timeoutSeconds|超时（秒）|number",
+        "retryCount|失败重试次数|number",
+        "remark|说明|textarea"
+    };
+
+    private bool _canSetStatus;
+    private bool _canTrigger;
+    private string _refreshKey = "0";
+    private bool _logsOpen;
+    private bool _logsLoading;
+    private string _logJobName = string.Empty;
+    private readonly List<SysJobLogOutDto> _logs = [];
+
+    protected override async Task OnInitializedAsync()
+    {
+        _canSetStatus = await Permissions.CanAsync("sys_job", "setstatus");
+        _canTrigger = await Permissions.CanAsync("sys_job", "upd") || await Permissions.CanAsync("sys_job", "add");
+    }
+
+    private static decimal RowId(Dictionary<string, JsonElement> row)
+    {
+        if (row.TryGetValue("id", out var value))
+        {
+            if (value.ValueKind == JsonValueKind.Number && value.TryGetDecimal(out var number))
+            {
+                return number;
+            }
+
+            if (value.ValueKind == JsonValueKind.String && decimal.TryParse(value.GetString(), out var parsed))
+            {
+                return parsed;
+            }
+        }
+
+        return 0;
+    }
+
+    private static bool IsEnabled(Dictionary<string, JsonElement> row)
+        => !row.TryGetValue("isEnabled", out var value) || value.ValueKind != JsonValueKind.False;
+
+    /// <summary>是否正在执行（RuntimeStatus = 1 时按钮禁用，避免重复点）。</summary>
+    private static bool IsRunning(Dictionary<string, JsonElement> row)
+        => row.TryGetValue("runtimeStatus", out var value)
+           && value.ValueKind == JsonValueKind.Number
+           && value.TryGetInt32(out var status)
+           && status == 1;
+
+    private async Task TriggerAsync(Dictionary<string, JsonElement> row)
+    {
+        var id = RowId(row);
+        if (id <= 0)
+        {
+            Toast.Danger("没有拿到任务主键，请刷新后重试。");
+            return;
+        }
+
+        // 只写库里的「手动触发时间」，调度服务几秒内认领并执行（认领后才变成「执行中」）
+        var result = await Api.PostAsync<bool>("/api/SysJob/Trigger", new { id });
+        if (!result.Succeeded || !result.Data)
+        {
+            Toast.Danger(result.Message ?? "提交立即执行失败。");
+            return;
+        }
+
+        Toast.Success("已提交执行，几秒后刷新即可看到「执行中」与最新结果");
+
+        // 认领默认 3 秒一轮，等一拍再重建网格，用户能立刻看到状态变化
+        await Task.Delay(TimeSpan.FromSeconds(2));
+        _refreshKey = Guid.NewGuid().ToString("N");
+    }
+
+    private async Task ToggleAsync(Dictionary<string, JsonElement> row)
+    {
+        var id = RowId(row);
+        if (id <= 0)
+        {
+            Toast.Danger("没有拿到任务主键，请刷新后重试。");
+            return;
+        }
+
+        var result = await Api.PostAsync<bool>("/api/SysJob/SetStatus", new { id, enabled = !IsEnabled(row) });
+        if (result.Succeeded)
+        {
+            Toast.Success("任务状态已更新");
+            // 重建网格：启用状态与「最近结果」都要跟着刷新
+            _refreshKey = Guid.NewGuid().ToString("N");
+        }
+        else
+        {
+            Toast.Danger(result.Message ?? "修改任务状态失败。");
+        }
+    }
+
+    private async Task OpenLogsAsync(Dictionary<string, JsonElement> row)
+    {
+        _logJobName = row.TryGetValue("name", out var name) && name.ValueKind == JsonValueKind.String
+            ? name.GetString() ?? string.Empty
+            : string.Empty;
+        _logs.Clear();
+        _logsOpen = true;
+        _logsLoading = true;
+
+        try
+        {
+            var result = await Api.PostAsync<UiPagedResult<SysJobLogOutDto>>("/api/SysJobLog/List", new
+            {
+                jobId = RowId(row),
+                pageIndex = 1,
+                pageSize = 50,
+                all = true,
+            });
+
+            if (result.Succeeded && result.Data is not null)
+            {
+                _logs.AddRange(result.Data.Datas ?? []);
+            }
+            else
+            {
+                Toast.Danger(result.Message ?? "加载执行日志失败。");
+            }
+        }
+        finally
+        {
+            _logsLoading = false;
+        }
+    }
+
+    private void CloseLogs() => _logsOpen = false;
+}

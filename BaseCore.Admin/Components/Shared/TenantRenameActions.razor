@@ -1,0 +1,169 @@
+@namespace BaseCore.Admin.Components.Shared
+@using System.Text.Json
+@inject UiApiClient Api
+@inject UiPermissionService Permissions
+
+@* 租户改名按钮 + 弹窗（需求：列表上要能改名，但租户编号不允许改）。
+   为什么单独一个组件/接口：租户编码是租户的唯一标识，菜单权限码、基础数据初始化、租户管理员账号
+   都按 Code 绑定，改了编码等于换了个租户；框架的 Upd 是补丁语义、能带的列太多，
+   所以这里只调用 /api/PlatTenant/Rename，入参只有 id + name（见 TenantRenameDto）。 *@
+
+@if (_canRename)
+{
+    <button type="button" class="btn btn-sm btn-outline-primary" data-tenant-rename @onclick="Open">修改</button>
+}
+
+@if (_open)
+{
+    <div class="bc-modal-mask" @onclick="Close">
+        <div class="bc-modal" @onclick:stopPropagation="true">
+            <div class="bc-modal-head">
+                <h3>修改租户名称</h3>
+                <button type="button" class="btn btn-link" @onclick="Close">关闭</button>
+            </div>
+            <div class="bc-modal-body">
+                <div class="bc-form-row">
+                    <label>租户编码</label>
+                    <div>
+                        @* 编码只读展示：不用表单控件回传，避免被篡改，也明确告诉用户“这个改不了” *@
+                        <input class="form-control" type="text" value="@_code" data-tenant-rename-code readonly disabled />
+                        <div class="bc-muted">租户编码是租户的唯一标识，开通后不可修改。</div>
+                    </div>
+                </div>
+                <div class="bc-form-row">
+                    <label>租户名称</label>
+                    <div>
+                        <input class="form-control" type="text" maxlength="20" data-tenant-rename-name
+                               @bind="_name" @bind:event="oninput" />
+                        <div class="bc-muted">名称最多 20 个字符，用于列表与登录页展示。</div>
+                    </div>
+                </div>
+                @if (!string.IsNullOrWhiteSpace(_error))
+                {
+                    <div class="bc-alert bc-alert-danger" data-tenant-rename-error>@_error</div>
+                }
+            </div>
+            <div class="bc-modal-foot">
+                <ModalCloseToggle @bind-Value="_autoClose" />
+                <button type="button" class="btn btn-outline-secondary" @onclick="Close">取消</button>
+                <button type="button" class="btn btn-primary" data-tenant-rename-confirm disabled="@_busy" @onclick="ConfirmAsync">@(_busy ? "保存中…" : "确定")</button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    /// <summary>当前行（EntityCrud 的行数据）</summary>
+    [Parameter] public Dictionary<string, JsonElement> Row { get; set; } = new();
+
+    /// <summary>改名成功后的回调（父页面用它刷新网格）</summary>
+    [Parameter] public EventCallback OnChanged { get; set; }
+
+    /// <summary>改名权限码：plat_tenant:upd（与列表上其它维护动作一致）</summary>
+    private bool _canRename;
+    private bool _open;
+    private bool _busy;
+    /// <summary>「交互关闭」：勾选时保存成功即关闭弹窗，取消勾选则留在弹窗里继续修改</summary>
+    private bool _autoClose = true;
+    private decimal _id;
+    private string _code = string.Empty;
+    private string _originalName = string.Empty;
+    private string? _name;
+    private string? _error;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _canRename = await Permissions.CanAsync("plat_tenant", "upd");
+        SyncFromRow();
+    }
+
+    /// <summary>网格重拉数据后组件实例会被复用，这里按最新行同步（弹窗打开期间不动，别覆盖用户正在输入的名字）</summary>
+    protected override void OnParametersSet()
+    {
+        if (_open)
+        {
+            return;
+        }
+
+        SyncFromRow();
+    }
+
+    private void SyncFromRow()
+    {
+        _id = decimal.TryParse(ReadString("id"), out var id) ? id : 0;
+        _code = ReadString("code");
+        _originalName = ReadString("name");
+    }
+
+    private void Open()
+    {
+        _name = _originalName;
+        _error = null;
+        _busy = false;
+        _autoClose = true;
+        _open = true;
+    }
+
+    private void Close()
+    {
+        _open = false;
+        _busy = false;
+        _error = null;
+    }
+
+    private async Task ConfirmAsync()
+    {
+        var name = _name?.Trim();
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            _error = "租户名称不能为空";
+            return;
+        }
+
+        if (name.Length > 20)
+        {
+            _error = "租户名称不能超过 20 个字符";
+            return;
+        }
+
+        // 名字没改就别打扰后端：直接关掉，避免无意义的更新时间变动
+        if (string.Equals(name, _originalName, StringComparison.Ordinal))
+        {
+            if (_autoClose)
+            {
+                _open = false;
+            }
+
+            return;
+        }
+
+        _busy = true;
+        _error = null;
+
+        var result = await Api.PostAsync<bool>("/api/PlatTenant/Rename", new Dictionary<string, object?>
+        {
+            ["id"] = _id,
+            ["name"] = name
+        });
+        _busy = false;
+
+        if (!result.Succeeded)
+        {
+            _error = string.IsNullOrWhiteSpace(result.Message) ? "保存失败" : result.Message;
+            return;
+        }
+
+        if (_autoClose)
+        {
+            _open = false;
+        }
+
+        if (OnChanged.HasDelegate)
+        {
+            await OnChanged.InvokeAsync();
+        }
+    }
+
+    private string ReadString(string name)
+        => Row.TryGetValue(name, out var element) ? UiFieldCatalog.RawOf(element) : string.Empty;
+}

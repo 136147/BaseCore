@@ -1,0 +1,3731 @@
+/* BaseCore 管理后台基础样式（BootstrapBlazor 的 bundle 提供组件样式，这里只补外壳布局） */
+:root {
+    --bc-sidebar-bg: #1f2937;
+    --bc-sidebar-fg: #cbd5e1;
+    --bc-sidebar-active: #2563eb;
+    --bc-topbar-bg: #ffffff;
+    --bc-content-bg: #f5f6f8;
+    /* 左侧菜单两个宽度：展开 / 收起（只剩图标）。新代码要用宽度一律取这里的变量，
+       别再把 232px 写死——收起态是靠改这两个变量驱动的（见下面「左侧菜单：收缩/展开」段）。 */
+    --bc-sidebar-w: 232px;
+    --bc-sidebar-w-rail: 64px;
+    --bc-sidebar-timing: .22s cubic-bezier(.4, 0, .2, 1);
+}
+
+html, body {
+    height: 100%;
+}
+
+.bc-admin {
+    display: flex;
+    /* 高度必须是“确定值”而不是 min-height：.bc-content 是 flex:1 + overflow:auto，
+       外层一旦只有 min-height:100vh，flex 容器高度就由内容决定，docx/大表格这类高内容
+       会把 .bc-content 自己撑高，整页照样出纵向滚动条（实测 Word 页 docScrollH 1447 > 900）。 */
+    height: 100vh;
+    min-height: 100vh;
+    overflow: hidden;
+    background: var(--bc-content-bg);
+}
+
+/* 侧栏结构固定三件：.bc-brand（固定头）+ .bc-sidebar-nav（唯一滚动容器）+ 菜单。
+   min-height:0 是「内部能滚」的前提 —— flex 子项默认 min-height:auto，不写这条时里面那个
+   overflow:auto 永远不会生效；.bc-admin 又是 overflow:hidden，菜单多到超出一屏就是被直接裁掉，
+   看着就是「左边菜单超出界面却没有滚动条」（用户报过的问题）。 */
+.bc-sidebar {
+    width: var(--bc-sidebar-w);
+    flex: 0 0 var(--bc-sidebar-w);
+    min-height: 0;
+    background: var(--bc-sidebar-bg);
+    color: var(--bc-sidebar-fg);
+    display: flex;
+    flex-direction: column;
+    /* 收起动画过程中把溢出的文字裁掉，否则过渡那一瞬间会出现横向滚动条 */
+    overflow: hidden;
+    transition: width var(--bc-sidebar-timing), flex-basis var(--bc-sidebar-timing);
+}
+
+.bc-brand {
+    display: flex;
+    align-items: center;
+    gap: .5rem;
+    padding: 1rem 1rem 1rem 1.1rem;
+    font-weight: 600;
+    color: #fff;
+    border-bottom: 1px solid rgba(255, 255, 255, .08);
+    /* 固定头：不参与压缩，也不随菜单滚动 */
+    flex: 0 0 auto;
+    min-width: 0;
+    /* 整块是「收起/展开」的开关（桌面）：把可点区域铺满整行，右侧箭头只是视觉提示 */
+    cursor: pointer;
+    -webkit-user-select: none;
+    user-select: none;
+    transition: background-color .15s ease;
+}
+
+.bc-brand:hover {
+    background-color: rgba(255, 255, 255, .06);
+}
+
+.bc-brand:focus-visible {
+    outline: 2px solid rgba(255, 255, 255, .7);
+    outline-offset: -2px;
+}
+
+/* 菜单栏右上角的箭头：与平台名称同一水平面，紧跟品牌名右侧 */
+.bc-brand-toggle {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.6rem;
+    height: 1.6rem;
+    margin-left: .25rem;
+    border-radius: .35rem;
+    color: rgba(255, 255, 255, .62);
+    font-size: .8rem;
+    line-height: 1;
+    transition: background-color .15s ease, color .15s ease;
+}
+
+.bc-brand:hover .bc-brand-toggle {
+    background-color: rgba(255, 255, 255, .14);
+    color: #fff;
+}
+
+/* 顶栏那个开关只在窄屏抽屉形态下出现（桌面用品牌区 / 右上角箭头）。
+   用两个类提高优先级：下面的 .bc-sidebar-toggle{display:inline-flex} 在文件更后面，
+   单类选择器同优先级会把它又盖回来（实测顶栏按钮在 1440 宽度下仍然显示）。 */
+@media (min-width: 901px) {
+    .bc-sidebar-toggle.bc-sidebar-toggle-mobile {
+        display: none;
+    }
+}
+
+.bc-brand-mark {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 6px;
+    background: var(--bc-sidebar-active);
+    color: #fff;
+    font-size: .8rem;
+    flex: 0 0 auto;
+}
+
+/* 品牌名超长就省略：界面名称是平台配置里手填的，长名字会把品牌头撑宽、顶出横向滚动条 */
+.bc-brand-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bc-menu {
+    list-style: none;
+    margin: 0;
+    padding: .5rem 0;
+}
+
+.bc-menu-group {
+    margin: 0;
+}
+
+.bc-menu-title,
+.bc-menu-link {
+    display: flex;
+    align-items: center;
+    gap: .5rem;
+    padding: .5rem 1rem;
+    color: var(--bc-sidebar-fg);
+    text-decoration: none;
+    font-size: .9rem;
+    line-height: 1.45;
+}
+
+/* 图标固定宽度：各图标本身宽窄不一，不固定就会让每行文字的左边界错开，看着“大小怪” */
+.bc-menu-toggle > i,
+.bc-menu-link > i,
+.bc-menu-title > i {
+    flex: 0 0 auto;
+    width: 1.05rem;
+    font-size: .95em;
+    text-align: center;
+}
+
+.bc-menu-title {
+    color: #94a3b8;
+    font-size: .85rem;
+    font-weight: 600;
+    line-height: 1.45;
+}
+
+.bc-menu-link:hover {
+    background: rgba(255, 255, 255, .06);
+    color: #fff;
+}
+
+.bc-menu-active {
+    background: rgba(37, 99, 235, .25);
+    color: #fff !important;
+    border-left: 3px solid var(--bc-sidebar-active);
+    padding-left: calc(1rem - 3px);
+}
+
+.bc-menu-empty {
+    padding: 1rem;
+    color: #94a3b8;
+    font-size: .85rem;
+}
+
+/* 可折叠菜单：一级模块是按钮，箭头指示展开状态；子菜单缩进 */
+.bc-submenu {
+    list-style: none;
+    margin: 0;
+    padding: 0 0 .25rem 0;
+}
+
+.bc-menu-toggle {
+    display: flex;
+    align-items: center;
+    gap: .5rem;
+    width: 100%;
+    padding: .5rem 1rem;
+    border: 0;
+    background: transparent;
+    color: #94a3b8;
+    font-size: .9rem;
+    font-weight: 600;
+    line-height: 1.45;
+    text-align: left;
+    cursor: pointer;
+}
+
+.bc-menu-toggle:hover {
+    background: rgba(255, 255, 255, .06);
+    color: #f8fafc;
+}
+
+.bc-menu-caret {
+    margin-left: auto;
+    font-size: .7rem;
+    opacity: .7;
+    transition: transform .15s ease-in-out;
+}
+
+.bc-menu-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bc-submenu .bc-menu-link {
+    padding-left: 2.25rem;
+    font-size: .88rem;
+}
+
+.bc-submenu .bc-menu-active {
+    padding-left: calc(2.25rem - 3px);
+}
+
+.bc-submenu .bc-menu-toggle {
+    padding-left: 1.75rem;
+    text-transform: none;
+    letter-spacing: 0;
+    font-size: .88rem;
+    font-weight: 500;
+}
+
+.bc-submenu .bc-submenu .bc-menu-link {
+    padding-left: 3.25rem;
+    font-size: .86rem;
+}
+
+/* ===== 左侧菜单：滚动容器（框架约定，新增侧栏区块必须遵守） =====
+   .bc-sidebar = 固定头（.bc-brand）+ 可滚动区（.bc-sidebar-nav）+ 页脚（可选）。
+   任何新内容要么放进固定头，要么放进 .bc-sidebar-nav；直接挂到 .bc-sidebar 上就等于
+   让它跟菜单抢同一份高度，多几行就会被 .bc-admin 的 overflow:hidden 裁掉、且没有滚动条。 */
+.bc-sidebar-nav {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    /* 滚到菜单尽头不要把整页带着一起滚（触控板上一滑就整屏抖） */
+    overscroll-behavior: contain;
+    padding-bottom: .5rem;
+    /* 深色底上的细滚动条：Firefox 用这两条，WebKit 走下面的伪元素 */
+    scrollbar-width: thin;
+    scrollbar-color: rgba(148, 163, 184, .35) transparent;
+}
+
+.bc-sidebar-nav:hover {
+    scrollbar-color: rgba(148, 163, 184, .6) transparent;
+}
+
+.bc-sidebar-nav::-webkit-scrollbar {
+    width: 8px;
+}
+
+.bc-sidebar-nav::-webkit-scrollbar-track {
+    background: transparent;
+}
+
+.bc-sidebar-nav::-webkit-scrollbar-thumb {
+    /* 透明边框 + background-clip 把 8px 的轨道裁成 4px 的细条：不挡文字，也不硌手 */
+    border: 2px solid transparent;
+    border-radius: 999px;
+    background-color: rgba(148, 163, 184, .35);
+    background-clip: content-box;
+}
+
+.bc-sidebar-nav::-webkit-scrollbar-thumb:hover {
+    background-color: rgba(148, 163, 184, .6);
+}
+
+/* ===== 左侧菜单：顶栏的收缩/展开开关 ===== */
+.bc-sidebar-toggle {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.9rem;
+    height: 1.9rem;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: .4rem;
+    background: transparent;
+    color: #4b5563;
+    font-size: .95rem;
+    line-height: 1;
+    cursor: pointer;
+    transition: background .15s ease, color .15s ease;
+}
+
+.bc-sidebar-toggle:hover {
+    background: #eef2f7;
+    color: var(--bc-primary, #0d6efd);
+}
+
+.bc-sidebar-toggle:focus-visible {
+    outline: 2px solid var(--bc-primary, #0d6efd);
+    outline-offset: 1px;
+}
+
+/* 两个图标二选一：没收起时显示「向左收」，收起后显示「向右展」（CSS 切，Blazor 不用管状态） */
+.bc-toggle-icon-collapsed {
+    display: none;
+}
+
+html[data-bc-sidebar="collapsed"] .bc-toggle-icon-expanded {
+    display: none;
+}
+
+html[data-bc-sidebar="collapsed"] .bc-toggle-icon-collapsed {
+    display: inline-block;
+}
+
+/* ===== 左侧菜单：收缩/展开（只剩图标） =====
+   状态钩子是 <html data-bc-sidebar="collapsed">（layout.js 的 window.bcSidebar 维护，
+   记忆在 localStorage['bc.sidebar.collapsed']，首帧由 App.razor <head> 的内联脚本先打上）。
+   「只剩图标」只对桌面（>900px）有意义；窄屏是抽屉，见本节末尾的 @media (max-width:900px)。 */
+@media (min-width: 901px) {
+    html[data-bc-sidebar="collapsed"] .bc-sidebar {
+        width: var(--bc-sidebar-w-rail);
+        flex: 0 0 var(--bc-sidebar-w-rail);
+    }
+
+    html[data-bc-sidebar="collapsed"] .bc-brand {
+        justify-content: center;
+        padding-left: 0;
+        padding-right: 0;
+    }
+
+    /* 64px 轨里放不下「图标 + 箭头」，箭头隐掉：整块品牌区仍是开关（点图标即展开） */
+    html[data-bc-sidebar="collapsed"] .bc-brand-toggle {
+        display: none;
+    }
+
+    /* 文字、箭头、子菜单在收起态一律不显示（子菜单状态没丢：展开回来还是原来的折叠情况） */
+    html[data-bc-sidebar="collapsed"] .bc-brand-text,
+    html[data-bc-sidebar="collapsed"] .bc-menu-text,
+    html[data-bc-sidebar="collapsed"] .bc-menu-caret,
+    html[data-bc-sidebar="collapsed"] .bc-submenu {
+        display: none;
+    }
+
+    /* 图标居中：内外边距归零、gap 归零，否则图标会被 1rem 左内距推得偏右 */
+    html[data-bc-sidebar="collapsed"] .bc-menu-title,
+    html[data-bc-sidebar="collapsed"] .bc-menu-link,
+    html[data-bc-sidebar="collapsed"] .bc-menu-toggle {
+        justify-content: center;
+        gap: 0;
+        padding-left: 0;
+        padding-right: 0;
+        min-height: 2.5rem;
+    }
+
+    /* 收起态没有文字，左边缘那条 3px 竖条看着像写歪了：换成内侧阴影，图标仍然水平居中 */
+    html[data-bc-sidebar="collapsed"] .bc-menu-active,
+    html[data-bc-sidebar="collapsed"] .bc-submenu .bc-menu-active {
+        padding-left: 0;
+        border-left-width: 0;
+        box-shadow: inset 3px 0 0 var(--bc-sidebar-active);
+    }
+
+    html[data-bc-sidebar="collapsed"] .bc-menu-toggle > i,
+    html[data-bc-sidebar="collapsed"] .bc-menu-link > i,
+    html[data-bc-sidebar="collapsed"] .bc-menu-title > i {
+        width: auto;
+        font-size: 1.02rem;
+    }
+}
+
+/* 收起态图标的悬浮名字：由 layout.js 创建并挂到 body 上（侧栏是滚动容器，浮层放里面会被裁） */
+.bc-rail-tip {
+    position: fixed;
+    z-index: 1300;
+    transform: translateY(-50%);
+    max-width: 16rem;
+    padding: .25rem .55rem;
+    border-radius: .35rem;
+    background: #111827;
+    color: #f8fafc;
+    font-size: .8rem;
+    line-height: 1.35;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    box-shadow: 0 6px 18px rgba(15, 23, 42, .25);
+    pointer-events: none;
+    animation: bc-rail-tip-in .12s ease-out both;
+}
+
+@keyframes bc-rail-tip-in {
+    from { opacity: 0; transform: translateY(-50%) translateX(-4px); }
+    to   { opacity: 1; transform: translateY(-50%) translateX(0); }
+}
+
+/* ===== 左侧菜单：窄屏（<=900px）改为抽屉 =====
+   手机 / 平板上 232px 的侧栏会把内容区挤没，这里改成默认藏在屏幕左侧、按顶栏开关滑出，
+   遮罩点一下 / Esc / 点了菜单链接都会收起（处理在 layout.js 的事件委托里）。 */
+.bc-sidebar-mask {
+    display: none;
+}
+
+@media (max-width: 900px) {
+    .bc-sidebar {
+        position: fixed;
+        top: 0;
+        bottom: 0;
+        left: 0;
+        z-index: 1040;
+        width: min(var(--bc-sidebar-w), 82vw);
+        flex: 0 0 auto;
+        padding-bottom: 0;
+        transform: translateX(-100%);
+        transition: transform var(--bc-sidebar-timing);
+        box-shadow: 0 12px 32px rgba(15, 23, 42, .3);
+    }
+
+    html[data-bc-sidebar-open="1"] .bc-sidebar {
+        transform: none;
+    }
+
+    html[data-bc-sidebar-open="1"] .bc-sidebar-mask {
+        display: block;
+        position: fixed;
+        inset: 0;
+        z-index: 1030;
+        background: rgba(15, 23, 42, .45);
+        animation: bc-mask-in .16s ease-out both;
+    }
+
+    .bc-main {
+        width: 100%;
+    }
+}
+
+/* 系统开了「减少动态效果」就不做宽度/位移过渡（浮标淡入也去掉） */
+@media (prefers-reduced-motion: reduce) {
+    .bc-sidebar,
+    .bc-rail-tip {
+        transition: none;
+        animation: none;
+    }
+}
+
+.bc-main {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+}
+
+.bc-topbar {
+    height: 56px;
+    background: var(--bc-topbar-bg);
+    border-bottom: 1px solid #e5e7eb;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 1rem;
+}
+
+.bc-topbar-left,
+.bc-topbar-right {
+    display: flex;
+    align-items: center;
+    gap: .75rem;
+}
+
+.bc-tag {
+    display: inline-block;
+    padding: .1rem .45rem;
+    border-radius: 4px;
+    background: #eef2ff;
+    color: #3730a3;
+    font-size: .75rem;
+}
+
+.bc-badge-super {
+    display: inline-block;
+    padding: .1rem .45rem;
+    border-radius: 4px;
+    background: #fef3c7;
+    color: #92400e;
+    font-size: .75rem;
+}
+
+.bc-tenant,
+.bc-user {
+    font-size: .9rem;
+    color: #374151;
+}
+
+.bc-content {
+    flex: 1 1 auto;
+    /* 上下留白收窄：1.25rem 会让页头上面、分页条下面各空出 20px，页面看起来散 */
+    padding: .35rem 1rem .2rem;
+    overflow: auto;
+}
+
+.bc-login-wrap {
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: linear-gradient(135deg, #0f172a, #1e40af);
+    padding: 1rem;
+}
+
+.bc-login-card {
+    width: 100%;
+    max-width: 420px;
+    background: #fff;
+    border-radius: .75rem;
+    box-shadow: 0 24px 60px rgba(15, 23, 42, .35);
+    padding: 1.75rem;
+}
+
+.bc-login-brand {
+    display: flex;
+    align-items: center;
+    gap: .5rem;
+    font-weight: 600;
+    margin-bottom: 1.25rem;
+    color: #111827;
+}
+
+.bc-login-hint {
+    margin-top: 1.25rem;
+    font-size: .8rem;
+    color: #6b7280;
+    line-height: 1.6;
+}
+.bc-account {
+    margin-left: .35rem;
+    font-size: .75rem;
+    color: #9ca3af;
+}
+
+/* ---------- 业务页面（通用 CRUD 面板） ---------- */
+.bc-page {
+    display: flex;
+    flex-direction: column;
+    /* 页面区块之间收窄：以前 .75rem，查询栏和网格之间空得太开，占地方 */
+    gap: .3rem;
+}
+
+.bc-page-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 1.25rem;
+}
+
+.bc-page-head {
+    display: flex;
+    /* 居中对齐：flex-start 时页头高度由按钮组撑到 35px，标题下面多出一段空白 */
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+}
+
+.bc-page-head h2 {
+    margin: 0;
+    font-size: 1.15rem;
+    color: #111827;
+}
+
+.bc-page-actions {
+    display: flex;
+    align-items: center;
+    gap: .5rem;
+    flex-wrap: wrap;
+}
+
+.bc-muted {
+    color: #6b7280;
+    font-size: .85rem;
+    margin: 0;
+}
+
+.bc-toolbar {
+    display: flex;
+    align-items: center;
+    /* 查询栏整体压扁：控件高度统一 1.9rem，行间距 .35rem，避免占掉半屏 */
+    gap: .35rem;
+    flex-wrap: wrap;
+    font-size: .84rem;
+}
+
+.bc-toolbar .form-control,
+.bc-toolbar .form-select {
+    height: 1.9rem;
+    min-height: 1.9rem;
+    padding: .12rem .45rem;
+    font-size: .82rem;
+}
+
+.bc-toolbar .btn {
+    padding: .18rem .55rem;
+    font-size: .8rem;
+    line-height: 1.3;
+}
+
+/* 模糊查询框：宽度定在 ClearableField 外壳上，输入框自己填满外壳（壳里还要塞 ×） */
+.bc-clearable-search {
+    flex: 0 1 auto;
+    width: 12.5rem;
+    max-width: 260px;
+}
+
+.bc-clearable-search .bc-search {
+    max-width: none;
+}
+
+/* 快捷查询条（网格上方、「查询设置」管的那组控件）：标签 + 控件成对出现，整对不换行 */
+.bc-quick-item {
+    display: inline-flex;
+    align-items: center;
+    gap: .25rem;
+    flex: 0 0 auto;
+    white-space: nowrap;
+}
+
+.bc-quick-label {
+    color: #4b5563;
+    font-size: .8rem;
+}
+
+/* 宽度定在 .bc-clearable 外壳上（控件被 ClearableField 包了一层），输入框自己 width:100% */
+.bc-quick-item .bc-clearable {
+    flex: 0 0 auto;
+    width: 9rem;
+    min-width: 6rem;
+}
+
+.bc-quick-item .bc-date-range .bc-clearable {
+    width: 9.6rem;
+    min-width: 9.6rem;
+}
+
+/* 创建时间范围：两个日期框 + 「~」必须在同一行，别被 flex 挤成上下两行 */
+.bc-date-range {
+    display: inline-flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: .35rem;
+    flex: 0 0 auto;
+    white-space: nowrap;
+}
+
+.bc-date-range .bc-clearable {
+    flex: 0 0 auto;
+    width: 9.6rem;
+    min-width: 9.6rem;
+}
+
+.bc-date-range .bc-muted {
+    flex: 0 0 auto;
+}
+
+/* 表头查询行里的日期范围：一格放两个日期框 + 「~」，宽度不够时等比压缩而不是换行 */
+.bc-filter-range {
+    display: inline-flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: .2rem;
+    width: 100%;
+    min-width: 0;
+}
+
+.bc-filter-range .bc-clearable {
+    flex: 1 1 0;
+    min-width: 0;
+}
+
+.bc-filter-range .bc-clearable > .form-control {
+    padding-left: .25rem;
+    /* × 画在框内右端，右侧要留出它的位置 */
+    padding-right: 1.05rem;
+}
+
+.bc-filter-range .bc-muted {
+    flex: 0 0 auto;
+}
+
+/* 列设置里时间列的查询方式下拉 */
+.bc-column-date-mode {
+    flex: 0 0 auto;
+    width: 6.4rem;
+    padding: .15rem .3rem;
+    font-size: .8rem;
+}
+
+/* ===== 查询控件统一外壳 ClearableField（Components/Shared/ClearableField.razor）=====
+   以前表头查询行是「控件 + 右侧另起一格的小 ×」(.bc-filter-wrap / .bc-filter-clear)：
+   × 自己占掉一格宽度，列一窄输入框就被挤成一小截；快捷查询条里则干脆没有清除按钮。
+   现在 × 绝对定位画在输入框内部右端，控件本体仍占满整格，有没有值只切透明度不切布局。 */
+.bc-clearable {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    min-width: 0;
+    max-width: 100%;
+    vertical-align: middle;
+}
+
+.bc-clearable > .form-control,
+.bc-clearable > .form-select {
+    width: 100%;
+    min-width: 0;
+    /* 给框内的 × 让位，否则输入内容会被按钮压住 */
+    padding-right: 1.35rem;
+}
+
+/* 下拉右侧还有箭头，× 再往左让一点 */
+.bc-clearable-select > .form-control,
+.bc-clearable-select > .form-select {
+    padding-right: 2.15rem;
+}
+
+/* 原生下拉箭头的位置各浏览器不一致（无头 Edge 甚至不画），× 就摆不准。
+   这里统一切掉原生箭头、自己画一个，× 落点与箭头间距就是确定的。 */
+.bc-clearable-select > select.form-control,
+.bc-clearable-select > .form-select {
+    -webkit-appearance: none;
+    appearance: none;
+    background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 6'%3E%3Cpath fill='%2364748b' d='M0 0h10L5 6z'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right .42rem center;
+    background-size: .5rem .32rem;
+}
+
+/* 日期框：Chrome 原生日历图标也在右端，会和新加的 × 叠在一起。
+   把原生指示器铺满整个控件（透明），点框内任意位置都能打开日历；× 靠 z-index 盖在它上面。 */
+.bc-clearable > input[type="date"]::-webkit-calendar-picker-indicator {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    opacity: 0;
+    cursor: pointer;
+}
+
+/* 框内清除按钮：不做「灰色圆盘」，那在白色输入框里像贴了一颗脏点。
+   改成淡色圆角方块 + 更细的 ×，悬停才浮出底色，视觉重量与输入框文字一致。 */
+.bc-clearable-x {
+    position: absolute;
+    right: .2rem;
+    top: 50%;
+    transform: translateY(-50%);
+    z-index: 2;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.05rem;
+    height: 1.05rem;
+    padding: 0;
+    border: none;
+    border-radius: .28rem;
+    background: transparent;
+    color: #94a3b8;
+    font-size: .66rem;
+    line-height: 1;
+    cursor: pointer;
+    /* 没内容时隐形但不摘 DOM：输入/清空时控件宽度不会跳 */
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity .12s ease, background-color .12s ease, color .12s ease;
+}
+
+.bc-clearable-select > .bc-clearable-x {
+    right: 1.1rem;
+}
+
+/* 没有内容时 × 同时是 disabled（回归脚本断言这个状态）：样式与「透明 + 不吃点击」保持一致，
+   不然浏览器会给禁用按钮加一层灰，看着像常驻的装饰点。 */
+.bc-clearable-x:disabled {
+    opacity: 0;
+    pointer-events: none;
+    cursor: default;
+}
+
+.bc-clearable-filled > .bc-clearable-x {
+    opacity: 1;
+    pointer-events: auto;
+}
+
+.bc-clearable-x:hover {
+    background: #eef2f7;
+    color: #334155;
+}
+
+.bc-clearable-x:active {
+    background: #e2e8f0;
+}
+
+.bc-clearable-x:focus-visible {
+    outline: 2px solid #bfdbfe;
+    outline-offset: 1px;
+}
+
+/* 查询行固定：表头 sticky 在 top:0，查询行贴在表头下沿（高度由 grid.js 量化成 --bc-head-h） */
+/* 注意：Bootstrap 的 .table 带 border-collapse: collapse，Chrome 下 collapse 会让 thead th 的
+   sticky 完全失效（实测滚动 220px 表头跟着跑掉），这里覆盖成 separate 才能真正固定。 */
+.bc-table-wrap .bc-table {
+    border-collapse: separate;
+    border-spacing: 0;
+}
+
+.bc-table thead tr.bc-filter-row th {
+    position: sticky;
+    top: var(--bc-head-h, 2.2rem);
+    z-index: 2;
+    background: #fff;
+    border-bottom: 1px solid #e5e7eb;
+    padding: .15rem .25rem;
+}
+
+/* 查询行里的控件再减一档：高度 1.7rem、字号 .78rem，整行不超两行高度 */
+.bc-table thead tr.bc-filter-row .form-control,
+.bc-table thead tr.bc-filter-row .form-select {
+    height: 1.7rem;
+    min-height: 1.7rem;
+    padding: .05rem .3rem;
+    font-size: .78rem;
+    line-height: 1.2;
+}
+
+.bc-table thead tr.bc-filter-row input[type="date"] {
+    width: 100%;
+    min-width: 0;
+}
+
+/* 查询行里的框内 × 也缩一档：控件高 1.7rem，× 给 .85rem，右侧留白跟着收窄 */
+.bc-table thead tr.bc-filter-row .bc-clearable {
+    /* 一格就是一整列宽：外壳撑满 th，控件自己 width:100% */
+    width: 100%;
+}
+
+.bc-table thead tr.bc-filter-row .bc-clearable > .form-control,
+.bc-table thead tr.bc-filter-row .bc-clearable > .form-select {
+    /* 1.15rem = 18.4px：框内 × 从右侧 2.5px 起、宽 .85rem，再留 1px 空隙，文字不会被压住 */
+    padding-right: 1.15rem;
+}
+
+.bc-table thead tr.bc-filter-row .bc-clearable-select > .form-control {
+    padding-right: 1.9rem;
+    /* 紧凑档的箭头也跟着缩小、贴边，省的吃掉本就不多的文字宽度 */
+    background-position: right .3rem center;
+    background-size: .42rem .27rem;
+}
+
+.bc-table thead tr.bc-filter-row .bc-clearable-x {
+    right: .16rem;
+    width: .85rem;
+    height: .85rem;
+    font-size: .52rem;
+}
+
+.bc-table thead tr.bc-filter-row .bc-clearable-select > .bc-clearable-x {
+    right: .85rem;
+}
+
+.bc-table-wrap {
+    background: #fff;
+    border: 1px solid #e5e7eb;
+    border-radius: .5rem;
+    overflow: auto;
+}
+
+.bc-table {
+    margin: 0;
+    /* 网格字号/行距：比正文略小，但行高留够，避免密不透风；单元格内边距见 th/td */
+    font-size: .84rem;
+    line-height: 1.45;
+    color: #1f2937;
+}
+
+/* 列宽必须“定宽”：auto 布局下浏览器仍按最长内容把列撑宽，列设置里填的 100px 形同虚设。
+   fixed 布局只认 <col>/首行单元格的宽度。
+   宽度用 100% 铺满容器：容器更宽时多出来的空间按列宽比例摊给各列（不留白）；
+   表格自身的 min-width（=各列定宽之和，由 EntityCrud 的行内 style 给出）保证窄屏时不压缩列宽，
+   放不下就由 .bc-table-wrap 横向滚动。*/
+.bc-table-wrap .bc-table {
+    table-layout: fixed;
+    width: 100%;
+    max-width: none;
+}
+
+/* 定宽列里超出宽度的内容截断成省略号，不要溢出到相邻列。
+   单元格默认是 content-box，width:100px 会再叠加左右 padding(0.7rem×2) 和 1px 边框，
+   实测显示宽度变成 124px；改成 border-box 后「填 100 就是 100」。*/
+.bc-table-wrap .bc-table th,
+.bc-table-wrap .bc-table td {
+    box-sizing: border-box;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.bc-table-wrap .bc-table .bc-cell {
+    max-width: 100%;
+}
+
+.bc-table th {
+    white-space: nowrap;
+    background: #f9fafb;
+    color: #4b5563;
+    font-weight: 600;
+    font-size: .82rem;
+    letter-spacing: .01em;
+    /* 表头行压扁：查询栏到表格文字之间不再空一大截 */
+    padding: .34rem .6rem;
+    border-bottom: 1px solid #e5e7eb;
+}
+
+.bc-table td {
+    vertical-align: middle;
+    white-space: nowrap;
+    padding: .45rem .7rem;
+    border-bottom: 1px solid #f1f5f9;
+}
+
+/* 斑马纹很淡，只为让长表格横向读数不串行 */
+.bc-table tbody tr:nth-child(even) > td {
+    background: #fcfdff;
+}
+
+.bc-table tbody tr:hover > td {
+    background: #f4f7fb;
+}
+
+.bc-table tbody tr:last-child > td {
+    border-bottom: none;
+}
+
+.bc-col-actions {
+    /* 宽度交给 <col style="width:190px">：这里再写 width:1% 会在定宽布局下把操作列压扁 */
+    white-space: nowrap;
+}
+
+.bc-table td.bc-col-actions {
+    display: table-cell;
+}
+
+/* 操作列按钮统一紧凑一档，行高不再被按钮撑高 */
+.bc-col-actions .btn {
+    padding: .16rem .5rem;
+    font-size: .78rem;
+    line-height: 1.3;
+}
+
+/* 按钮间距用「相邻兄弟」给：行内弹窗（TenantStatusActions 的禁用/启用/有效期）是渲染在
+   同一个 td 里的，DOM 顺序是 [修改][禁用][有效期][弹窗遮罩][详情][删除]。遮罩虽然
+   position:fixed 不占位，却把 有效期→详情 的相邻关系打断了，于是详情/删除各左移 4px
+   （用户报的「点了禁用，详情按钮会偏移」就是这个）。
+   所以遮罩后面的那颗按钮也要补同一间距；不用 :first-child 覆盖，因为弹窗位置变了会翻车。 */
+.bc-col-actions .btn + .btn,
+.bc-col-actions .bc-modal-mask + .btn {
+    margin-left: .25rem;
+}
+
+/* 在线用户页的「设备 ID」列：值是定长十六进制指纹（mf_xxxxxxxxxxxxxxxx），等宽字体更容易比对；
+   字号跟随表格正文（.84rem = 13.44px，与标准列表页 td 一致），不再缩小以免行高与其它页面不一致；
+   单元格太窄时省略，完整值放在 title 里，鼠标停一下就能看全 */
+.bc-col-device {
+    font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* 在线用户页列宽：表格是 table-layout:fixed（宽度取第一行单元格），不加定宽就会九列平分，
+   指纹、账号和令牌都会被省略号截断。这里给出各列的实际需要宽度，总和刚好铺满内容区 */
+.bc-table .bc-col-device { width: 10.5rem; }
+/* 时间列：定长 19 字符（yyyy-MM-dd HH:mm:ss），按正文字号（13.44px）算需要 10.5rem 才放得下 */
+.bc-table .bc-col-time { width: 10rem; }
+.bc-table .bc-col-ip { width: 6rem; }
+/* Token 列：只显示掩码（前 14 位 + 后 6 位，共 21 个等宽字符），要 12.5rem 才不会被省略号截断 */
+.bc-col-token {
+    font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.bc-table .bc-col-token { width: 11.25rem; }
+.bc-table .bc-col-type { width: 5rem; }
+.bc-table .bc-col-account { width: 7.5rem; }
+.bc-table .bc-col-name { width: 6.5rem; }
+/* 操作列只放一个「强制下线」按钮，给按钮本身宽度即可，多出来的空间留给账号/姓名 */
+.bc-table[data-online-table] .bc-col-actions { width: 6.5rem; }
+
+.bc-pager {
+    display: flex;
+    align-items: center;
+    /* 窄面板（大树形页的主子表区域）里元素放不下时换行，而不是把「每页」下拉挤出可见区 */
+    flex-wrap: wrap;
+    column-gap: .6rem;
+    row-gap: .35rem;
+    font-size: .84rem;
+}
+
+.bc-pager .btn {
+    padding: .18rem .55rem;
+    font-size: .8rem;
+}
+
+.bc-alert {
+    padding: .55rem .75rem;
+    border-radius: .4rem;
+    font-size: .88rem;
+}
+
+.bc-alert-info {
+    background: #eff6ff;
+    color: #1d4ed8;
+    border: 1px solid #bfdbfe;
+}
+
+.bc-alert-danger {
+    background: #fef2f2;
+    color: #b91c1c;
+    border: 1px solid #fecaca;
+}
+
+/* 基础数据页的「模板租户」维护提示条（Shared/BaseDataNotice.razor）。
+   以前五个页签各铺一条 .bc-alert 通栏，蓝底大块且与下面的列表卡片紧贴，
+   页面顶部显得拥挤；这里改成带标签的细条，并由 margin-bottom 与卡片拉开间距。 */
+.bc-basedata-notice {
+    display: flex;
+    align-items: center;
+    gap: .6rem;
+    flex: 0 0 auto;
+    margin: 0 0 .75rem;
+    padding: .45rem .75rem;
+    border: 1px solid #dbeafe;
+    border-left: 3px solid #3b82f6;
+    border-radius: .45rem;
+    background: #f8fbff;
+    color: #1e3a8a;
+    font-size: .85rem;
+    line-height: 1.5;
+}
+
+.bc-basedata-tag {
+    flex: 0 0 auto;
+    padding: .1rem .5rem;
+    border-radius: .35rem;
+    background: #dbeafe;
+    color: #1d4ed8;
+    font-size: .76rem;
+    font-weight: 600;
+    letter-spacing: .01rem;
+    white-space: nowrap;
+}
+
+.bc-basedata-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    /* 说明文字最多两行，超出部分省略号截断：提示条高度稳定，不再随文案长短把页面顶来顶去；
+       完整文案仍可从 title 悬停看到，或点右侧「全文」用气泡提示展开。 */
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* 「全文」入口：只在文案被截断时才出现，做成低调的文字按钮 */
+.bc-basedata-more {
+    flex: 0 0 auto;
+    padding: 0 .15rem;
+    border: none;
+    background: none;
+    color: #2563eb;
+    font-size: .8rem;
+    line-height: 1.5;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.bc-basedata-more:hover {
+    text-decoration: underline;
+}
+
+/* 窄屏时标签和说明改成上下两行，别把说明挤成一条竖线 */
+@media (max-width: 640px) {
+    .bc-basedata-notice {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: .35rem;
+    }
+}
+
+/* 气泡提示（Toast）：Shared/UiToastHost.razor + Infrastructure/UiToastService.cs。
+   固定在右下角一列，最多 4 条；正文可换行但整体有最大宽度，不会把页面撑出横向滚动条。 */
+.bc-toast-host {
+    position: fixed;
+    right: 1.15rem;
+    bottom: 1.15rem;
+    z-index: 1080;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: .5rem;
+    width: min(26rem, calc(100vw - 2.3rem));
+    pointer-events: none;
+}
+
+.bc-toast {
+    display: flex;
+    align-items: flex-start;
+    gap: .55rem;
+    width: 100%;
+    padding: .6rem .7rem;
+    border: 1px solid #e5e7eb;
+    border-left: 3px solid #3b82f6;
+    border-radius: .5rem;
+    background: #fff;
+    color: #1f2937;
+    font-size: .86rem;
+    line-height: 1.5;
+    box-shadow: 0 10px 24px rgba(15, 23, 42, .14);
+    pointer-events: auto;
+    animation: bc-toast-in .18s ease-out;
+}
+
+.bc-toast-info {
+    border-left-color: #3b82f6;
+}
+
+.bc-toast-success {
+    border-left-color: #16a34a;
+}
+
+.bc-toast-danger {
+    border-left-color: #dc2626;
+}
+
+.bc-toast-icon {
+    flex: 0 0 auto;
+    width: 1.15rem;
+    height: 1.15rem;
+    margin-top: .1rem;
+    border-radius: 50%;
+    background: #eff6ff;
+    color: #1d4ed8;
+    font-size: .72rem;
+    font-weight: 700;
+    line-height: 1.15rem;
+    text-align: center;
+}
+
+.bc-toast-success .bc-toast-icon {
+    background: #ecfdf5;
+    color: #15803d;
+}
+
+.bc-toast-danger .bc-toast-icon {
+    background: #fef2f2;
+    color: #b91c1c;
+}
+
+.bc-toast-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    word-break: break-word;
+}
+
+.bc-toast-close {
+    flex: 0 0 auto;
+    padding: 0 .1rem;
+    border: none;
+    background: none;
+    color: #9ca3af;
+    font-size: 1rem;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.bc-toast-close:hover {
+    color: #4b5563;
+}
+
+@keyframes bc-toast-in {
+    from {
+        opacity: 0;
+        transform: translateY(6px);
+    }
+
+    to {
+        opacity: 1;
+        transform: none;
+    }
+}
+
+.bc-card {
+    background: #fff;
+    border: 1px solid #e5e7eb;
+    border-radius: .5rem;
+    padding: 1rem 1.15rem;
+    display: flex;
+    flex-direction: column;
+    gap: .6rem;
+}
+
+.bc-card h3 {
+    margin: 0;
+    font-size: 1rem;
+    color: #111827;
+}
+
+.bc-form-row {
+    display: flex;
+    align-items: center;
+    gap: .75rem;
+}
+
+.bc-form-row > label {
+    flex: 0 0 120px;
+    margin: 0;
+    font-size: .88rem;
+    color: #374151;
+    text-align: right;
+}
+
+.bc-form-row > .form-control {
+    flex: 1 1 auto;
+}
+
+/* 一行里有多行内容时的对齐方式：控件是 textarea，或输入框下面还挂着说明文字，
+   行高会到 80~120px。此时标签若按 align-items:center 居中，会飘在左侧中间，
+   和输入框第一行差着大半个行高——「禁用 / 驳回」弹窗里那个「原因」就是这样。
+   顶端对齐 + 一点内边距，标签就贴住输入框的第一行。 */
+.bc-form-row-top {
+    align-items: flex-start;
+}
+
+.bc-form-row-top > label {
+    padding-top: .45rem;
+}
+
+.bc-form-row-top > div {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.bc-form-row-top textarea.form-control {
+    display: block;
+    width: 100%;
+    resize: vertical;
+}
+
+.bc-modal-mask {
+    position: fixed;
+    inset: 0;
+    background: rgba(15, 23, 42, .45);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1rem;
+    z-index: 1050;
+}
+
+.bc-modal {
+    width: 100%;
+    max-width: 560px;
+    max-height: 88vh;
+    display: flex;
+    flex-direction: column;
+    background: #fff;
+    border-radius: .6rem;
+    box-shadow: 0 24px 60px rgba(15, 23, 42, .35);
+}
+
+/* 行内弹窗是挂在表格操作列（.bc-col-actions 有 white-space:nowrap）里渲染的，
+   nowrap 会继承到弹窗内部：提示文本变成不可换行的一整行，把 .bc-form-row 撑宽，
+   .bc-modal-body（overflow:auto）就冒出横向滚动条（「启用 · FAF」的有效期就是这样）。
+   在弹窗根节点重置一次即可；内部自己声明了 nowrap 的元素不受影响。 */
+.bc-modal {
+    white-space: normal;
+}
+
+/* 弹窗动效：遮罩淡入 + 面板轻微上浮，关闭时的淡出由 layout.js 的退出残影负责
+   （Blazor 关弹窗是直接把节点从 DOM 里摘掉，CSS 没机会跑退场动画）。
+   量级刻意做小：160~200ms、位移 8px —— 网格里开关弹窗很频繁，动作大了显得拖沓。 */
+@keyframes bc-mask-in {
+    from { opacity: 0; }
+    to   { opacity: 1; }
+}
+
+@keyframes bc-panel-in {
+    from { opacity: 0; transform: translateY(8px) scale(.985); }
+    to   { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes bc-mask-out {
+    from { opacity: 1; }
+    to   { opacity: 0; }
+}
+
+@keyframes bc-panel-out {
+    from { opacity: 1; transform: translateY(0) scale(1); }
+    to   { opacity: 0; transform: translateY(-4px) scale(.99); }
+}
+
+.bc-modal-mask {
+    animation: bc-mask-in .16s ease-out both;
+}
+
+.bc-modal {
+    animation: bc-panel-in .2s cubic-bezier(.2, .8, .25, 1) both;
+}
+
+/* 关闭残影：layout.js 在弹窗节点被移除的瞬间克隆一份挂到 body 上跑退场动画。
+   必须挂 body（而不是原位置），行内弹窗原本被 sticky 单元格的层叠上下文困住，
+   挂 body 才能盖住整个视口、和它在屏幕上看到的位置一致。 */
+.bc-modal-ghost {
+    position: fixed;
+    inset: 0;
+    z-index: 4000;
+    pointer-events: none;
+    animation: bc-mask-out .14s ease-in both;
+}
+
+.bc-modal-ghost .bc-modal {
+    animation: bc-panel-out .14s ease-in both;
+}
+
+/* 系统里开了「减少动态效果」就不动 */
+@media (prefers-reduced-motion: reduce) {
+    .bc-modal-mask,
+    .bc-modal,
+    .bc-modal-ghost,
+    .bc-modal-ghost .bc-modal {
+        animation: none;
+    }
+}
+
+.bc-modal-head,
+.bc-modal-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: .85rem 1.15rem;
+}
+
+.bc-modal-head {
+    border-bottom: 1px solid #e5e7eb;
+}
+
+.bc-modal-head h3 {
+    margin: 0;
+    font-size: 1rem;
+}
+
+.bc-modal-body {
+    padding: 1rem 1.15rem;
+    overflow: auto;
+    display: flex;
+    flex-direction: column;
+    gap: .6rem;
+}
+
+.bc-modal-foot {
+    border-top: 1px solid #e5e7eb;
+    justify-content: flex-end;
+    gap: .5rem;
+}
+
+/* ===== 租户状态流转弹窗（Shared/TenantStatusActions.razor 的「禁用 / 启用 / 有效期 / 审核」）=====
+   原来是通用白卡：标题一行「禁用 · 某某公司」+ 两行裸表单 + 一个蓝色「确定」，
+   既有表单标签（flex:0 0 120px 右对齐）在 520px 里显得两边空、中间挤，也没体现出禁用是破坏性操作。
+   现在按「图标 + 标题/副标题 → 当前状态 → 变更后 → 字段卡 → 动作色按钮」重排：
+   色调由根节点 data-tone 决定（danger=禁用/驳回、success=启用/通过、primary=有效期），
+   头部渐变、流转条高亮、「确认」按钮三处共用同一个色，避免蓝按钮配红含义。
+   注意：新增弹窗仍只挂 .bc-modal-mask / .bc-modal 两个类，动效（bc-mask-in / bc-panel-in）与
+   关闭残影由现有全局规则提供，不要在这里重复写 animation。 */
+.bc-tenant-modal {
+    --bc-tone: #2563eb;
+    --bc-tone-soft: #eff6ff;
+    --bc-tone-border: #bfdbfe;
+    max-width: 520px;
+    overflow: hidden;
+}
+
+.bc-tenant-modal[data-tone="danger"] {
+    --bc-tone: #dc2626;
+    --bc-tone-soft: #fef2f2;
+    --bc-tone-border: #fecaca;
+}
+
+.bc-tenant-modal[data-tone="success"] {
+    --bc-tone: #059669;
+    --bc-tone-soft: #ecfdf5;
+    --bc-tone-border: #a7f3d0;
+}
+
+.bc-tenant-head {
+    align-items: flex-start;
+    gap: .75rem;
+    padding: 1rem 1.1rem .85rem;
+    background: linear-gradient(180deg, var(--bc-tone-soft), #fff);
+    border-bottom: 1px solid var(--bc-tone-border);
+}
+
+.bc-tenant-head-main {
+    display: flex;
+    align-items: flex-start;
+    gap: .7rem;
+    min-width: 0;
+}
+
+.bc-tenant-head-icon {
+    flex: 0 0 auto;
+    width: 2.1rem;
+    height: 2.1rem;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: .6rem;
+    background: var(--bc-tone);
+    color: #fff;
+    font-size: .95rem;
+    box-shadow: 0 4px 10px rgba(15, 23, 42, .18);
+}
+
+.bc-tenant-head-text {
+    min-width: 0;
+}
+
+.bc-tenant-head-text h3 {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: .4rem;
+    margin: 0;
+    font-size: 1rem;
+    font-weight: 600;
+    color: #111827;
+}
+
+.bc-tenant-action {
+    color: var(--bc-tone);
+}
+
+/* 租户名可能很长：单行省略，别把弹窗标题挤成两行 */
+.bc-tenant-name {
+    font-weight: 500;
+    font-size: .88rem;
+    font-style: normal;
+    color: #374151;
+    max-width: 13rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bc-tenant-code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: .74rem;
+    font-weight: 400;
+    color: #6b7280;
+    background: #f3f4f6;
+    border: 1px solid #e5e7eb;
+    border-radius: 999px;
+    padding: .05rem .45rem;
+    white-space: nowrap;
+}
+
+.bc-tenant-head-text p {
+    margin: .3rem 0 0;
+    font-size: .8rem;
+    line-height: 1.55;
+    color: #6b7280;
+}
+
+.bc-modal-x {
+    flex: 0 0 auto;
+    width: 1.75rem;
+    height: 1.75rem;
+    padding: 0;
+    border: 0;
+    border-radius: .4rem;
+    background: transparent;
+    color: #9ca3af;
+    font-size: .9rem;
+    line-height: 1;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.bc-modal-x:hover {
+    background: rgba(15, 23, 42, .06);
+    color: #374151;
+}
+
+.bc-modal-x:focus-visible {
+    outline: 2px solid #93c5fd;
+    outline-offset: 1px;
+}
+
+.bc-tenant-body {
+    padding: 1rem 1.1rem;
+    gap: .85rem;
+}
+
+/* 状态流转条：左边灰底是当前状态，右边按动作色高亮变更后的状态，箭头用动作色连接 */
+.bc-tenant-flow {
+    display: flex;
+    align-items: center;
+    gap: .6rem;
+    padding: .6rem .7rem;
+    border: 1px solid #e5e7eb;
+    border-radius: .55rem;
+    background: #f9fafb;
+}
+
+.bc-tenant-flow-node {
+    flex: 1 1 0;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: .2rem;
+}
+
+.bc-tenant-flow-label {
+    font-size: .72rem;
+    color: #9ca3af;
+}
+
+.bc-tenant-flow-value {
+    align-self: flex-start;
+    max-width: 100%;
+    padding: .12rem .55rem;
+    border-radius: 999px;
+    font-size: .82rem;
+    font-weight: 600;
+    background: #e5e7eb;
+    color: #4b5563;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bc-tenant-flow-node[data-tone="danger"] .bc-tenant-flow-value {
+    background: #fee2e2;
+    color: #b91c1c;
+}
+
+.bc-tenant-flow-node[data-tone="success"] .bc-tenant-flow-value {
+    background: #d1fae5;
+    color: #047857;
+}
+
+.bc-tenant-flow-node[data-tone="primary"] .bc-tenant-flow-value {
+    background: #dbeafe;
+    color: #1d4ed8;
+}
+
+.bc-tenant-flow-arrow {
+    flex: 0 0 auto;
+    color: var(--bc-tone);
+    font-size: .8rem;
+}
+
+/* 字段卡：标签左、状态/计数右，下面才是控件与说明——比「120px 右对齐标签 + 挤在右边的内容」好读 */
+.bc-tenant-field {
+    display: flex;
+    flex-direction: column;
+    gap: .45rem;
+    padding: .7rem .8rem;
+    border: 1px solid #e5e7eb;
+    border-radius: .55rem;
+    background: #fff;
+}
+
+.bc-tenant-field-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .6rem;
+    flex-wrap: wrap;
+}
+
+.bc-tenant-field-label {
+    margin: 0;
+    font-size: .8rem;
+    font-weight: 600;
+    color: #374151;
+}
+
+.bc-tenant-field-hint {
+    margin: 0;
+    font-size: .76rem;
+    line-height: 1.5;
+    color: #9ca3af;
+}
+
+.bc-tenant-field .form-control {
+    font-size: .85rem;
+}
+
+.bc-tenant-counter {
+    font-size: .72rem;
+    color: #9ca3af;
+    font-variant-numeric: tabular-nums;
+}
+
+/* 「永久有效」开关独占一行右侧，不再和日期控件挤成一列 */
+.bc-tenant-permanent {
+    flex: 0 0 auto;
+}
+
+.bc-tenant-permanent .bc-switch-text {
+    font-size: .78rem;
+}
+
+/* 字段卡里的日期控件在勾了「永久有效」时禁用：底色压暗，避免用户以为填了还有效 */
+.bc-tenant-field .form-control:disabled {
+    background: #f9fafb;
+    color: #9ca3af;
+}
+
+.bc-tenant-tip {
+    display: flex;
+    align-items: flex-start;
+    gap: .5rem;
+    padding: .55rem .7rem;
+    border-radius: .5rem;
+    border: 1px solid #e2e8f0;
+    background: #f8fafc;
+    color: #475569;
+    font-size: .8rem;
+    line-height: 1.5;
+}
+
+.bc-tenant-tip i {
+    flex: 0 0 auto;
+    margin-top: .18rem;
+}
+
+.bc-tenant-tip[data-tone="danger"] {
+    background: #fef2f2;
+    border-color: #fecaca;
+    color: #b91c1c;
+}
+
+.bc-tenant-foot {
+    padding: .8rem 1.1rem;
+    background: #fafafa;
+}
+
+.bc-tenant-confirm {
+    min-width: 6rem;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: .35rem;
+}
+
+/* 提交中的转圈：SVG/字体图标都能转，只转图标不转文字 */
+.bc-spin {
+    animation: bc-spin .8s linear infinite;
+}
+
+@keyframes bc-spin {
+    to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .bc-spin {
+        animation: none;
+    }
+}
+
+/* 生成流水号弹窗：比通用编辑弹窗宽一点，号码/参数分块展示，避免长文案和输入框挤成一行 */
+.bc-gen-modal {
+    max-width: 680px;
+}
+
+.bc-gen-head {
+    display: flex;
+    align-items: baseline;
+    gap: .6rem;
+    min-width: 0;
+}
+
+.bc-gen-code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: .8rem;
+    color: #0f766e;
+    background: #ecfdf5;
+    border: 1px solid #a7f3d0;
+    border-radius: 999px;
+    padding: .1rem .55rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bc-gen-preview {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: .55rem;
+    background: #f0f9ff;
+    border: 1px solid #bae6fd;
+    border-radius: .5rem;
+    padding: .7rem .85rem;
+}
+
+.bc-gen-preview-label {
+    font-size: .82rem;
+    color: #0369a1;
+}
+
+.bc-gen-preview-value {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 1.02rem;
+    color: #0c4a6e;
+    letter-spacing: .02em;
+    word-break: break-all;
+}
+
+.bc-gen-preview-hint {
+    margin-left: auto;
+    font-size: .78rem;
+    color: #64748b;
+}
+
+.bc-gen-field {
+    display: flex;
+    flex-direction: column;
+    gap: .45rem;
+}
+
+.bc-gen-field-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: .5rem;
+}
+
+.bc-gen-field-head label,
+.bc-gen-field-title {
+    margin: 0;
+    font-size: .88rem;
+    font-weight: 600;
+    color: #374151;
+}
+
+.bc-gen-count-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .6rem;
+}
+
+.bc-gen-count {
+    max-width: 10rem;
+}
+
+.bc-gen-quick {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .35rem;
+}
+
+.bc-gen-quick .btn {
+    padding: .15rem .5rem;
+    font-size: .78rem;
+}
+
+.bc-gen-result {
+    word-break: break-all;
+}
+
+/* 框架确认弹窗（UiConfirmHost）：比编辑弹窗窄，正文按原样换行（说明里带 \n 的分段要生效） */
+.bc-confirm-modal {
+    max-width: 440px;
+}
+
+.bc-confirm-text {
+    margin: 0;
+    color: #475569;
+    font-size: .9rem;
+    line-height: 1.6;
+    white-space: pre-line;
+}
+
+/* 接口报错对话框（UiAlertHost）：固定宽度，错误原文在自己的框里滚动 —— 长文案（唯一索引名、SQL 片段）
+   只在框内换行，不会把弹窗越撑越宽、也不会把页面顶得老长，用户能看清也能把消息ID抄走 */
+.bc-alert-modal {
+    width: 460px;
+    max-width: 92vw;
+}
+
+.bc-alert-logid {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: .45rem;
+    margin-bottom: .6rem;
+}
+
+.bc-alert-logid-label {
+    color: #64748b;
+    font-size: .78rem;
+}
+
+.bc-alert-logid code {
+    padding: .08rem .4rem;
+    border-radius: .25rem;
+    background: #eef2f7;
+    color: #0f172a;
+    font-size: .86rem;
+}
+
+.bc-alert-logid-hint {
+    color: #94a3b8;
+    font-size: .74rem;
+}
+
+.bc-alert-message {
+    max-height: 44vh;
+    overflow: auto;
+    padding: .6rem .7rem;
+    border: 1px solid #e5e7eb;
+    border-radius: .375rem;
+    background: #f8fafc;
+    color: #334155;
+    font-size: .84rem;
+    line-height: 1.65;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+/* 多选项（如用户角色）的复选组 */
+.bc-checkbox-group {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .35rem .9rem;
+    padding: .35rem 0;
+}
+
+.bc-checkbox {
+    display: inline-flex;
+    align-items: center;
+    gap: .3rem;
+    font-size: .85rem;
+    cursor: pointer;
+    margin: 0;
+}
+
+.bc-checkbox input {
+    margin: 0;
+}
+/* ---- 列设置面板 / 排序 / 列宽拖拽 / 开关 ---- */
+.bc-column-panel {
+    margin-bottom: .75rem;
+}
+
+.bc-column-panel-head {
+    display: flex;
+    align-items: center;
+    gap: .5rem;
+    flex-wrap: wrap;
+    margin-bottom: .5rem;
+}
+
+.bc-column-panel-head h4 {
+    margin: 0;
+    font-size: .95rem;
+}
+
+.bc-column-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .35rem .75rem;
+}
+
+.bc-column-item {
+    display: inline-flex;
+    align-items: center;
+    gap: .3rem;
+    padding: .15rem .45rem;
+    border: 1px solid #e5e7eb;
+    border-radius: .25rem;
+    background: #f9fafb;
+    font-size: .82rem;
+}
+
+.bc-column-item label {
+    display: inline-flex;
+    align-items: center;
+    gap: .25rem;
+    margin: 0;
+    cursor: pointer;
+}
+
+.bc-column-order {
+    border: 0;
+    background: transparent;
+    padding: 0 .15rem;
+    line-height: 1;
+    color: #6b7280;
+    cursor: pointer;
+}
+
+.bc-column-order:hover {
+    color: #111827;
+}
+
+.bc-column-order:disabled {
+    color: #d1d5db;
+    cursor: default;
+}
+
+.bc-sort {
+    display: inline-flex;
+    align-items: center;
+    gap: .3rem;
+    border: 0;
+    background: transparent;
+    padding: 0;
+    font: inherit;
+    color: inherit;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.bc-sort:hover {
+    color: #2563eb;
+}
+
+.bc-sort-mark {
+    font-size: .72rem;
+    opacity: .55;
+}
+
+.bc-th-sorted .bc-sort {
+    color: #2563eb;
+    font-weight: 600;
+}
+
+.bc-th-sorted .bc-sort-mark {
+    opacity: 1;
+}
+
+.bc-table thead th {
+    position: relative;
+    white-space: nowrap;
+}
+
+.bc-col-resizer {
+    position: absolute;
+    top: 0;
+    right: -4px;
+    width: 8px;
+    height: 100%;
+    cursor: col-resize;
+    user-select: none;
+    z-index: 2;
+}
+
+.bc-col-resizer::after {
+    content: "";
+    position: absolute;
+    top: 15%;
+    right: 3px;
+    width: 2px;
+    height: 70%;
+    background: #d1d5db;
+    border-radius: 1px;
+}
+
+.bc-col-resizer:hover::after {
+    background: #2563eb;
+}
+
+body.bc-col-resizing {
+    cursor: col-resize;
+    user-select: none;
+}
+
+.bc-switch {
+    display: inline-flex;
+    align-items: center;
+    gap: .45rem;
+    margin: 0;
+    cursor: pointer;
+    user-select: none;
+}
+
+.bc-switch input {
+    position: absolute;
+    opacity: 0;
+    width: 0;
+    height: 0;
+}
+
+.bc-switch-track {
+    position: relative;
+    display: inline-block;
+    width: 2.35rem;
+    height: 1.2rem;
+    border-radius: 999px;
+    background: #cbd5e1;
+    transition: background .15s ease-in-out;
+}
+
+.bc-switch-thumb {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: calc(1.2rem - 4px);
+    height: calc(1.2rem - 4px);
+    border-radius: 50%;
+    background: #fff;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, .25);
+    transition: transform .15s ease-in-out;
+}
+
+.bc-switch input:checked + .bc-switch-track {
+    background: #2563eb;
+}
+
+.bc-switch input:checked + .bc-switch-track .bc-switch-thumb {
+    transform: translateX(1.15rem);
+}
+
+/* 鼠标悬停/键盘聚焦都要看得出“这个开关能点”，否则用户不知道点哪里 */
+.bc-switch:hover .bc-switch-track {
+    background: #b6c2d1;
+}
+
+.bc-switch:hover input:checked + .bc-switch-track {
+    background: #1d4ed8;
+}
+
+.bc-switch input:focus-visible + .bc-switch-track {
+    outline: 2px solid #93c5fd;
+    outline-offset: 2px;
+}
+
+.bc-switch-text {
+    font-size: .82rem;
+    color: #4b5563;
+}
+/* ===== 品牌（名称 / Logo / 页脚）===== */
+.bc-brand-logo {
+    width: 28px;
+    height: 28px;
+    object-fit: contain;
+    border-radius: 6px;
+    background: #fff;
+    flex: 0 0 auto;
+}
+
+.bc-footer {
+    /* 页脚压扁：分页条到页面底部的空隙也跟着收窄 */
+    padding: .3rem 1rem;
+    font-size: .75rem;
+    color: #9ca3af;
+    text-align: center;
+    border-top: 1px solid #e5e7eb;
+}
+
+.bc-login-footer {
+    margin-top: 1rem;
+    font-size: .75rem;
+    color: #9ca3af;
+    text-align: center;
+}
+
+.bc-brand-preview {
+    display: inline-flex;
+    align-items: center;
+    gap: .5rem;
+}
+
+/* ===== 平台配置：界面品牌表单 ===== */
+.bc-brand-setting {
+    margin-bottom: 1rem;
+}
+
+/* 页面级块（卡片/网格/提示条）之间的间距统一由 .bc-content 的 gap 提供：
+   以前各块自己写 margin-bottom（0 / .75rem / 1rem 三种），卡片下面紧跟网格时干脆没有间距，
+   标题行与右侧按钮就贴在上一个卡片的边框上（用户反馈「按钮和上面区域太近」）。
+   这里把这两块自带的 margin 压成 0，避免和 gap 叠加成 24~28px。 */
+.bc-content > .bc-brand-setting,
+.bc-content > .bc-basedata-notice {
+    margin-bottom: 0;
+}
+
+.bc-brand-form {
+    display: grid;
+    gap: .5rem;
+}
+
+.bc-brand-form .bc-form-row {
+    align-items: center;
+}
+
+/* ===== 菜单类页面的左右结构 ===== */
+.bc-tree-manage {
+    display: grid;
+    grid-template-columns: 300px minmax(0, 1fr);
+    gap: 1rem;
+    align-items: start;
+}
+
+.bc-tree-panel {
+    border: 1px solid #e5e7eb;
+    border-radius: 8px;
+    background: #fff;
+    padding: .5rem;
+    max-height: 70vh;
+    overflow: auto;
+}
+
+/* 树头：标题占一行、按钮整组在下一行；空间够时同一行，不够时整组换行（不要拆成两行参差不齐） */
+.bc-tree-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: .3rem .4rem;
+    padding: .25rem .25rem .5rem;
+    border-bottom: 1px solid #f1f5f9;
+    margin-bottom: .25rem;
+}
+
+.bc-tree-title {
+    font-weight: 600;
+    font-size: .9rem;
+    flex: 1 1 auto;
+    min-width: 4rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.bc-tree-hint {
+    padding: .5rem;
+    font-size: .85rem;
+}
+
+.bc-tree {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+}
+
+.bc-tree-item {
+    display: flex;
+    align-items: center;
+    gap: .15rem;
+    border-radius: 6px;
+}
+
+.bc-tree-item:hover {
+    background: #f8fafc;
+}
+
+.bc-tree-item-active {
+    background: #eff6ff;
+}
+
+.bc-tree-toggle {
+    width: 18px;
+    height: 22px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 0;
+    background: transparent;
+    color: #94a3b8;
+    font-size: .7rem;
+    cursor: pointer;
+    padding: 0;
+}
+
+.bc-tree-toggle-empty {
+    cursor: default;
+}
+
+.bc-tree-label {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: .4rem;
+    border: 0;
+    background: transparent;
+    padding: .3rem .25rem;
+    font-size: .88rem;
+    text-align: left;
+    cursor: pointer;
+    color: #1f2937;
+}
+
+.bc-tree-label.bc-tree-root {
+    font-weight: 600;
+}
+
+.bc-tree-icon {
+    width: 14px;
+    text-align: center;
+    color: #64748b;
+    flex: none;
+}
+
+.bc-tree-text {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bc-tree-count {
+    flex: none;
+    min-width: 18px;
+    padding: 0 .25rem;
+    font-size: .7rem;
+    line-height: 16px;
+    text-align: center;
+    color: #64748b;
+    background: #f1f5f9;
+    border-radius: 9px;
+}
+
+.bc-tree-body {
+    min-width: 0;
+}
+
+.bc-tree-path {
+    font-size: .85rem;
+    margin-bottom: .5rem;
+    color: #374151;
+}
+
+/* ===== 标签（角色名称）===== */
+.bc-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .4rem;
+}
+
+.bc-chip {
+    display: inline-block;
+    padding: .15rem .55rem;
+    font-size: .8rem;
+    color: #1d4ed8;
+    background: #eff6ff;
+    border: 1px solid #bfdbfe;
+    border-radius: 999px;
+}
+
+/* ===== fixed grid height: sticky header + inner scrolling body ===== */
+/* 高度不再写死：单表页面由 .bc-content 的 flex 把剩余高度全部分给网格（见文件末尾“单表网格”段），
+   写死 520px 会在内容变少时把分页顶到半空、在屏幕变高时网格下面留一大片空白 */
+.bc-table-wrap .bc-table thead th {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    background: #f9fafb;
+    box-shadow: inset 0 -1px 0 #e5e7eb;
+}
+
+/* page-size selector on the right side of the pager */
+.bc-page-size {
+    display: inline-flex;
+    align-items: center;
+    gap: .35rem;
+    margin-left: auto;
+}
+
+/* 页码跳转：紧跟「下一页」，输入框窄一点，不与每页条数选择抢位置 */
+.bc-page-jump {
+    display: inline-flex;
+    align-items: center;
+    flex: 0 0 auto;
+    gap: .3rem;
+    margin-left: .25rem;
+}
+
+.bc-page-jump .form-control {
+    width: 4.2rem;
+    padding: .15rem .35rem;
+    font-size: .85rem;
+    text-align: center;
+}
+
+/* 去掉 number 输入框的上下箭头，避免在高度很小的分页条里被压出滚动条 */
+.bc-page-jump .form-control::-webkit-outer-spin-button,
+.bc-page-jump .form-control::-webkit-inner-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+}
+
+.bc-page-jump .form-control[type="number"] {
+    -moz-appearance: textfield;
+    appearance: textfield;
+}
+
+.bc-page-size .form-select {
+    width: 5.5rem;
+    padding: .15rem 1.6rem .15rem .5rem;
+    font-size: .85rem;
+}
+
+/* 窄屏时也不写死高度，网格自己会缩到剩余空间 */
+/* 图标列：表格里直接显示字形，悬停看 class 原文 */
+.bc-col-icon .fa-solid,
+.bc-col-icon .fa-regular,
+.bc-col-icon .fa-brands {
+    font-size: 1rem;
+    color: #374151;
+}
+
+.bc-icon-picker {
+    display: flex;
+    align-items: center;
+    gap: .5rem;
+}
+
+.bc-icon-preview {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 2.25rem;
+    height: 2.25rem;
+    flex: 0 0 auto;
+    border: 1px solid #e5e7eb;
+    border-radius: .375rem;
+    background: #f9fafb;
+    color: #374151;
+    font-size: 1rem;
+}
+
+.bc-icon-picker select {
+    flex: 1 1 auto;
+}
+/* ---- 列设置弹窗 / 枚举筛选（m06448） ---- */
+.bc-filter {
+    width: auto;
+    min-width: 8.5rem;
+    max-width: 13rem;
+    padding: .35rem .5rem;
+    font-size: .85rem;
+}
+
+.bc-column-modal {
+    /* 900 → 940：时间格式列从 131px 加宽到 160px 后，多出来的 ~29px 从这里补，
+       否则列名栏会被压缩（弹窗 body 内可用宽度 = max-width - padding） */
+    max-width: 940px;
+}
+
+/* 列设置表头 + 每行列定义共用同一套网格，保证列对得齐。
+   第 3 列「时间格式」= 10rem（160px）：要完整放下 yyyy-MM-dd HH:mm:ss 这类格式串，
+   131px 时占位符被截掉尾巴（用户提的「日期时间格式默认 160px」）。 */
+.bc-column-head,
+.bc-column-row {
+    display: grid;
+    grid-template-columns: 2rem minmax(0, 1fr) 10rem 4.6rem 10.4rem 6.4rem auto;
+    align-items: center;
+    gap: .45rem;
+}
+
+.bc-column-head {
+    padding: .15rem .1rem .3rem;
+    color: #94a3b8;
+    font-size: .76rem;
+    letter-spacing: .02em;
+    border-bottom: 1px solid #e5e7eb;
+}
+
+.bc-column-rows {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    max-height: 52vh;
+    overflow: auto;
+}
+
+.bc-column-row {
+    padding: .3rem .1rem;
+    border-bottom: 1px solid #f1f5f9;
+}
+
+/* 列设置里「查询开关 + 时间列查询方式」这一组，保持一行 */
+.bc-column-filter-group {
+    display: inline-flex;
+    align-items: center;
+    gap: .35rem;
+    min-width: 0;
+}
+
+.bc-column-filter {
+    display: inline-flex;
+    align-items: center;
+    gap: .2rem;
+    margin: 0;
+    white-space: nowrap;
+}
+
+/* 字段类型：只读小标签（文本/日期/下拉…），告诉用户查询行为什么长这样 */
+.bc-column-type {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: .05rem .35rem;
+    border-radius: .75rem;
+    background: #f1f5f9;
+    color: #475569;
+    font-size: .74rem;
+    line-height: 1.5;
+    white-space: nowrap;
+}
+
+.bc-column-remove {
+    color: #dc2626;
+}
+
+.bc-column-remove:hover {
+    color: #b91c1c;
+}
+
+/* 手动维护字段（页面没声明、用户自己加的列） */
+.bc-column-manual {
+    margin-top: .7rem;
+    padding: .6rem .7rem;
+    border: 1px dashed #cbd5e1;
+    border-radius: .45rem;
+    background: #f8fafc;
+}
+
+.bc-column-manual-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: .4rem;
+    margin-bottom: .45rem;
+    font-size: .84rem;
+}
+
+.bc-column-manual-row {
+    display: flex;
+    align-items: center;
+    gap: .45rem;
+}
+
+.bc-column-manual-row .form-control {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-size: .84rem;
+}
+
+/* 下拉外面套了 .bc-clearable（框内 ×）之后，撑满剩余宽度的责任转移到外壳上 */
+.bc-column-manual-row .bc-clearable {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.bc-column-manual-tip {
+    margin: .4rem 0 0;
+    font-size: .76rem;
+}
+
+/* 「日期+时间」列的自定义显示格式：输入框（只有 datetime 列渲染，其它列留空位对齐）；写法示例由表头那一个 ! 给出 */
+.bc-column-head-date {
+    display: inline-flex;
+    align-items: center;
+    gap: .15rem;
+    white-space: nowrap;
+}
+
+.bc-column-date-format {
+    display: inline-flex;
+    align-items: center;
+    gap: .15rem;
+    min-width: 0;
+}
+
+.bc-column-date-format .bc-column-date-input {
+    padding: .2rem .35rem;
+    font-size: .78rem;
+    min-width: 0;
+}
+
+.bc-column-date-help {
+    flex: 0 0 auto;
+    padding: 0 .25rem;
+    font-size: .8rem;
+    font-weight: 700;
+    line-height: 1.2;
+    text-decoration: none;
+}
+
+/* 「添加列」按钮不许被左边的下拉挤到换行 */
+.bc-column-manual-row .btn {
+    flex: 0 0 auto;
+    white-space: nowrap;
+}
+
+.bc-column-row:last-child {
+    border-bottom: 0;
+}
+
+.bc-column-name {
+    padding: .2rem .45rem;
+    font-size: .84rem;
+    min-width: 0;
+}
+
+.bc-column-width {
+    display: inline-flex;
+    align-items: center;
+    gap: .25rem;
+}
+
+.bc-column-width .form-control {
+    width: 4.75rem;
+    padding: .2rem .4rem;
+    font-size: .82rem;
+    text-align: right;
+}
+
+.bc-column-row .bc-column-order {
+    display: inline-flex;
+    gap: .1rem;
+}
+
+.bc-column-row .bc-column-order .btn {
+    padding: 0 .3rem;
+    line-height: 1.2;
+}.bc-tree-actions{display:inline-flex;align-items:center;gap:.3rem;flex-wrap:nowrap;justify-content:flex-end;flex:0 1 auto}
+.bc-tree-actions .btn{padding:.16rem .45rem;font-size:.78rem;line-height:1.3;white-space:nowrap}
+.bc-tree-form{max-width:460px}
+
+/* ===== 内容区页签 ===== */
+.bc-tabbar{display:flex;align-items:center;gap:.5rem;padding:.35rem .9rem 0;background:#fff;border-bottom:1px solid #e5e7eb}
+.bc-tabs{display:flex;align-items:center;gap:.25rem;overflow-x:auto;flex:1 1 auto;min-width:0}
+.bc-tab{display:inline-flex;align-items:center;gap:.25rem;padding:.3rem .5rem .3rem .7rem;border:1px solid #e5e7eb;border-bottom:none;border-radius:.4rem .4rem 0 0;background:#f8fafc;color:#475569;font-size:.86rem;white-space:nowrap}
+.bc-tab-active{background:#fff;color:var(--bc-primary,#0d6efd);box-shadow:inset 0 2px 0 var(--bc-primary,#0d6efd)}
+.bc-tab-link{color:inherit;text-decoration:none}
+.bc-tab-link:hover{color:var(--bc-primary,#0d6efd)}
+.bc-tab-close{border:none;background:transparent;color:#94a3b8;font-size:1rem;line-height:1;padding:0 .15rem;cursor:pointer}
+.bc-tab-close:hover{color:#dc2626}
+.bc-tab-actions{display:flex;gap:.25rem;flex:0 0 auto}
+.bc-tab-action{border:1px solid #e5e7eb;background:#fff;color:#475569;border-radius:.35rem;font-size:.78rem;padding:.15rem .5rem;cursor:pointer}
+.bc-tab-action:hover{color:var(--bc-primary,#0d6efd);border-color:var(--bc-primary,#0d6efd)}
+
+/* ===== 单表网格：占满内容区剩余高度（分页贴近底部，既不超出界面、也不在网格下面留大片空白） ===== */
+/* 页签切换时“整块界面上下跳动 10px”的根因（实测）：
+   .bc-topbar / .bc-tabbar / .bc-footer 都是 .bc-main（display:flex;flex-direction:column）的 flex 项，
+   默认 flex-shrink:1 —— 当前页内容一高，浏览器就按比例压缩它们（1600x460 实测 topbar 从 56px 压到 45.16px），
+   顶部栏一变矮，下面所有内容跟着整体上移；不同页签内容高度不同 → 压缩量不同 → 看起来就是“有时候上移 10px”。
+   这里把它们固定为不可压缩，剩余空间全部交给 .bc-content（min-height:0 + overflow:auto）吸收。 */
+.bc-topbar{flex:0 0 auto}
+.bc-tabbar{flex:0 0 auto}
+.bc-footer{flex:0 0 auto}
+.bc-content{display:flex;flex-direction:column;gap:.75rem;min-height:0}
+.bc-content > .bc-page,
+.bc-content > .bc-tree-manage,
+.bc-content > .bc-master-detail{flex:1 1 auto;min-height:0}
+.bc-content .bc-table-wrap{flex:1 1 auto;min-height:220px}
+/* 用 .bc-card 当外壳的单表网格页（在线用户）：卡片本身也必须吃满 .bc-content 的剩余高度。
+   .bc-content 是 flex 列，.bc-card 不登记在这个“吃高名单”里时高度由内容决定，卡片里的
+   .bc-table-wrap 明明写了 flex:1 却没有任何剩余空间可分配 —— 表现就是分页条紧贴数据行、
+   网格下面留一大片空白，和其他网格页（EntityCrud 的 .bc-page）高度不一致。
+   → 新页面凡是「.bc-card 里放 .bc-table-wrap」，卡片必须同时带 .bc-grid-card。 */
+.bc-content > .bc-card.bc-grid-card{flex:1 1 auto;min-height:0}
+.bc-tree-manage{align-items:stretch}
+.bc-tree-body{display:flex;flex-direction:column;min-height:0}
+.bc-tree-body > .bc-page{flex:1 1 auto;min-height:0}
+.bc-master-detail{height:auto;min-height:420px}
+.bc-md-pane .bc-page{flex:1 1 auto;min-height:0;display:flex;flex-direction:column}
+/* 单元格自动宽度上限：auto 布局会按“最长的行内容”把列撑到几屏宽，这里把内容截断在 500px，
+   手工设过列宽时内层 max-width 由 CellMaxStyle 改成该列宽，所以手动可以设到 500 以上 */
+.bc-cell{display:block;max-width:500px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* ===== 外部应用承载页（/admin/extapp/{code}）=====
+   目标站点整页塞进 iframe：内容区是 .bc-content（flex 列），这里同样 flex 占满剩余高度，
+   不然 iframe 默认 150px 高，看上去像“没打开”。 */
+.bc-extapp{flex:1 1 auto;display:flex;flex-direction:column;min-height:0}
+.bc-extapp-bar{flex:0 0 auto;display:flex;align-items:center;gap:.5rem;padding:.35rem .5rem;border-bottom:1px solid #e5e7eb;background:#f8fafc}
+.bc-extapp-url{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#64748b;font-size:.8rem}
+.bc-extapp-frame{flex:1 1 auto;width:100%;min-height:420px;border:none;background:#fff}
+.bc-extapp-warn{flex:0 0 auto;margin:.25rem .5rem 0;padding:.4rem .6rem;border:1px solid #fde68a;border-radius:.375rem;background:#fffbeb;color:#92400e;font-size:.8rem;line-height:1.4}
+
+/* ===== 主色选择器 ===== */
+.bc-color-row{display:inline-flex;align-items:center;gap:.5rem}
+.bc-color-input{width:3rem;height:2.1rem;padding:0;border:1px solid #d1d5db;border-radius:.375rem;background:#fff;cursor:pointer}
+.bc-color-text{width:9rem}
+.bc-color-swatch{display:inline-block;width:1.6rem;height:1.6rem;border-radius:50%;border:1px solid #d1d5db}
+
+/* ===== 图标选择器（点击图标 → 弹出浮层，浮层绝对定位不推挤表单） ===== */
+.bc-icon-picker{position:relative;display:flex;align-items:center;gap:.5rem;flex-wrap:wrap}
+.bc-icon-trigger{display:inline-flex;align-items:center;gap:.45rem;padding:.2rem .45rem;border:1px solid #d1d5db;border-radius:.375rem;background:#fff;cursor:pointer}
+.bc-icon-trigger:hover{border-color:var(--bc-primary,#0d6efd)}
+.bc-icon-preview-lg{width:2.1rem;height:2.1rem;font-size:1.1rem}
+.bc-icon-current{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.8rem;color:#6b7280}
+.bc-icon-caret{font-size:.7rem;color:#9ca3af}
+.bc-icon-select{max-width:14rem}
+/* popup：贴在触发按钮下方，最高 18rem 内部滚动，z-index 高于表单控件 */
+.bc-icon-popup{position:absolute;top:calc(100% + .25rem);left:0;z-index:40;width:min(24rem,90vw);padding:.5rem;border:1px solid #d1d5db;border-radius:.5rem;background:#fff;box-shadow:0 .5rem 1.5rem rgba(15,23,42,.18)}
+.bc-icon-board-head{display:flex;align-items:center;justify-content:space-between;gap:.5rem;padding:0 .15rem .4rem;font-size:.8rem;color:#6b7280;border-bottom:1px solid #f1f5f9}
+.bc-icon-board-body{display:grid;grid-template-columns:repeat(auto-fill,minmax(5.2rem,1fr));gap:.3rem;max-height:15rem;overflow:auto;padding-top:.4rem}
+.bc-icon-option{display:flex;flex-direction:column;align-items:center;gap:.2rem;padding:.4rem .2rem;border:1px solid transparent;border-radius:.4rem;background:transparent;cursor:pointer;color:#374151;font-size:.72rem;line-height:1.2}
+.bc-icon-option i{font-size:1.15rem}
+.bc-icon-option:hover{border-color:var(--bc-primary,#0d6efd);background:#f8fafc}
+.bc-icon-option-active{border-color:var(--bc-primary,#0d6efd);background:#eff6ff;color:var(--bc-primary,#0d6efd)}
+
+/* ===== 主子表上下结构：上下各占 50% ===== */
+.bc-master-detail{display:grid;grid-template-rows:1fr 1fr;gap:.75rem;height:calc(100vh - 14rem);min-height:560px}
+.bc-md-pane{min-height:0;overflow:hidden;display:flex;flex-direction:column}
+.bc-md-pane > *{min-height:0}
+.bc-md-pane .bc-table-wrap{flex:1 1 auto;height:100%;max-height:100%}
+.bc-md-empty{display:flex;align-items:center;justify-content:center;height:100%;border:1px dashed #d1d5db;border-radius:.5rem;color:#9ca3af;font-size:.9rem}
+.bc-row-selected > td{background:#eff6ff}
+
+/* ===== 网格覆盖层：等待查询 / 空数据 ===== */
+/* 以前「暂无数据」是表格里的一行（tr > td），有两个毛病：
+   1) .table-hover 会给 tbody tr:hover 上底色，鼠标划过整行变灰，看着像个可点条目；
+   2) 占位格横跨各列定宽之和，空表被撑得比容器宽，多出一条横向滚动条，插图按表宽居中就偏右。
+   现在改成表格之上的绝对定位覆盖层：top 取整张表头的高度（grid.js 写的 --bc-grid-head-h），
+   铺满表头以下的剩余区域，完全不参与表格布局，也不占行。
+   注意：下面这组 top/bottom 只是「没有 JS 时」的兜底值。.bc-table-wrap 既是包含块又是
+   滚动容器（overflow:auto），绝对定位子元素会跟着内容一起卷走 —— 数据一多、滚到下面再点刷新，
+   加载框就画到视口上方去了（用户报过「刷新看不到加载框」）。所以实际位置由 grid.js 的
+   pinOverlays() 在每次渲染/滚动/尺寸变化时改写成「当前可视区」坐标（top=scrollTop+表头高、
+   height=clientHeight-表头高），组件每帧渲染后再调一次 bcGrid.pinOverlay。改这块别只改 CSS。 */
+/* 通用「居中一块内容」：不是网格覆盖层，别的页面（如 ExtApp 的 iframe 不可用提示）也在用 */
+.bc-empty{
+    display:flex;
+    flex-direction:column;
+    align-items:center;
+    justify-content:center;
+    gap:.3rem;
+    height:100%;
+    min-height:220px;
+    padding:1.25rem 1rem;
+    text-align:center;
+}
+.bc-table-wrap{position:relative}
+.bc-grid-overlay{
+    position:absolute;
+    left:0;
+    right:0;
+    bottom:0;
+    top:var(--bc-grid-head-h, 0px);
+    display:flex;
+    flex-direction:column;
+    align-items:center;
+    justify-content:center;
+    gap:.3rem;
+    padding:1.25rem 1rem;
+    text-align:center;
+    background:#fff;
+    /* 不吃鼠标：不触发下层行的悬停，也不挡住滚动/表头操作 */
+    pointer-events:none;
+}
+.bc-grid-art{
+    width:132px;
+    height:auto;
+    margin-bottom:.35rem;
+}
+.bc-grid-title{
+    color:#64748b;
+    font-size:.92rem;
+    font-weight:500;
+    line-height:1.4;
+}
+.bc-grid-hint{
+    max-width:26rem;
+    color:#94a3b8;
+    font-size:.82rem;
+    line-height:1.55;
+}
+/* 等待动图：箱子上方三点依次呼吸。纯 CSS 动画 + 内联 SVG，
+   不依赖 gif 文件（离线/子路径部署都不会裂图）。
+   原来还有一圈旋转弧线，去掉了：接口耗时不可预期，圈圈一直转像是「有进度却在原地打转」，
+   反而像卡死；三点呼吸只表达「还在等」。 */
+.bc-busy-dot{animation:bc-busy-blink 1.2s ease-in-out infinite}
+.bc-busy-dot-1{animation-delay:0s}
+.bc-busy-dot-2{animation-delay:.18s}
+.bc-busy-dot-3{animation-delay:.36s}
+@keyframes bc-busy-blink{0%,100%{opacity:.25}50%{opacity:1}}
+/* 系统开了「减少动画」就别闪：常亮的点，信息一样在 */
+@media (prefers-reduced-motion: reduce){
+    .bc-busy-dot{animation:none;opacity:.6}
+}
+
+/* ===== 会话失效弹窗 ===== */
+.bc-session-modal{max-width:420px}
+.bc-session-tip{margin:0 0 .35rem;color:#374151}
+.bc-session-count{margin:0;color:#dc2626;font-weight:600}
+
+/* ===== 操作列「详情」弹窗（只读审计信息） ===== */
+.bc-detail-modal {
+    max-width: 520px;
+}
+
+.bc-detail-list {
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+    gap: .1rem;
+}
+
+.bc-detail-row {
+    display: grid;
+    grid-template-columns: 6.5rem minmax(0, 1fr);
+    gap: .75rem;
+    align-items: center;
+    padding: .45rem 0;
+    border-bottom: 1px solid #f1f5f9;
+}
+
+.bc-detail-row:last-child {
+    border-bottom: none;
+}
+
+.bc-detail-row dt {
+    margin: 0;
+    font-weight: 500;
+    color: #6b7280;
+    font-size: .84rem;
+    white-space: nowrap;
+}
+
+.bc-detail-row dd {
+    margin: 0;
+    font-size: .86rem;
+    color: #1f2937;
+    overflow-wrap: anywhere;
+}
+
+/* ===== 用户管理「修改密码」弹窗 ===== */
+.bc-password-modal {
+    max-width: 420px;
+}
+
+.bc-password-target {
+    font-size: .85rem;
+    color: #6b7280;
+    margin-bottom: .5rem;
+}
+/* ===== 页面说明收成感叹号浮层（长说明不再挤标题栏按钮） ===== */
+.bc-page-titles { display: flex; align-items: center; gap: .4rem; flex-wrap: nowrap; min-width: 0; }
+.bc-page-titles h2 { margin: 0; }
+.bc-info { position: relative; display: inline-flex; align-items: center; }
+.bc-info-btn {
+  width: 1.15rem; height: 1.15rem; padding: 0; border-radius: 50%;
+  border: 1px solid #93c5fd; background: #eff6ff; color: #1d4ed8;
+  font-size: .72rem; font-weight: 700; line-height: 1; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.bc-info-btn:hover { background: #dbeafe; border-color: #60a5fa; }
+.bc-info-pop {
+  position: absolute; top: calc(100% + .3rem); left: 0; z-index: 45;
+  width: max-content; max-width: min(34rem, calc(100vw - 1rem));
+  /* 长说明（垃圾站那种一整段）以前会把浮层撑出视口：横向挤出滚动条、下沿被裁掉一截。
+     这里允许任意位置断行，并给自己一个高度上限，超过就在浮层内部纵向滚动。 */
+  max-height: min(55vh, 26rem); overflow-y: auto; overflow-x: hidden; overflow-wrap: anywhere;
+  padding: .5rem .7rem; border: 1px solid #bfdbfe; border-radius: .4rem;
+  background: #f8fbff; color: #334155; font-size: .82rem; line-height: 1.55;
+  box-shadow: 0 .35rem 1rem rgba(15, 23, 42, .14); white-space: normal; text-align: left;
+}
+/* 浮层摆位（layout.js 的 bcInfo.place 按视口空间加这两个类）：右边放不下改贴右、下面放不下翻到上方 */
+.bc-info-pop.bc-info-pop-left { left: auto; right: 0; }
+.bc-info-pop.bc-info-pop-top { top: auto; bottom: calc(100% + .3rem); }
+/* 说明文字里允许写换行（\n）分段：租户清单那种「基础说明 + 默认密码 + 管理员初始密码」要分行才读得下去 */
+.bc-info-pop { white-space: pre-line; }
+/* ===== 租户配置：功能开关 ===== */
+.bc-switch-row {
+    display: flex;
+    flex-direction: column;
+    gap: .35rem;
+    padding: .25rem 0 .5rem;
+}
+
+.bc-switch {
+    display: inline-flex;
+    align-items: center;
+    gap: .45rem;
+    font-size: .88rem;
+    color: #1f2937;
+    cursor: pointer;
+    padding: .12rem 0;
+}
+
+/* 这里以前还有一条 `.bc-switch input[type="checkbox"] { width:1rem; height:1rem }`，
+   它把原生复选框改回 1rem 大小（上面 .bc-switch input 已经把它隐藏成 0×0），
+   而页面的 markup 只写了 <input> + 文字、没有 .bc-switch-track 轨道，
+   结果页面上只剩下一个透明的小方块：用户“不知道点哪个”。轨道样式见文件上半部分的
+   .bc-switch-track / .bc-switch-thumb，页面 markup 必须带上这两个 span 才会显示成开关。 */
+.bc-switch:has(input:disabled) {
+    cursor: not-allowed;
+    opacity: .6;
+}
+
+.bc-switch-notice {
+    margin: 0;
+    color: #15803d;
+    font-size: .84rem;
+}
+/* ===== 登录页验证码 ===== */
+.bc-captcha-row{display:flex;align-items:center;gap:.5rem}
+.bc-captcha-row .form-control{flex:1 1 auto;min-width:0}
+.bc-captcha{height:38px;width:110px;object-fit:cover;border:1px solid #e5e7eb;border-radius:.375rem;background:#fff;cursor:pointer;flex:0 0 auto}
+.bc-captcha-row .btn{flex:0 0 auto;white-space:nowrap;font-size:.84rem}
+/* ===== 数据字典/导入配置：树头导入导出按钮与提示 ===== */
+/* 树栏只有 300px，按钮多时整组换行（原来 nowrap 会让“模板/导出/导入”溢出被裁掉） */
+.bc-tree-actions { flex-wrap: wrap; }
+.bc-tree-transfer-notice {
+    margin: 0 0 .45rem;
+    padding: .3rem .5rem;
+    border: 1px solid #bbf7d0;
+    border-radius: .35rem;
+    background: #f0fdf4;
+    color: #15803d;
+    font-size: .8rem;
+    line-height: 1.45;
+    white-space: normal;
+}
+
+/* 树的导入导出单独一行（树栏窄，避免把标题行的 4 个按钮挤换行） */
+.bc-tree-transfer {
+    display: flex;
+    align-items: center;
+    gap: .3rem;
+    flex-wrap: wrap;
+    margin: 0 0 .45rem;
+}
+.bc-tree-transfer .btn {
+    padding: .16rem .45rem;
+    font-size: .78rem;
+    line-height: 1.3;
+    white-space: nowrap;
+}
+
+
+/* ===== 文件预览页（/admin/file/preview/{id}） ===== */
+/* 整块高度锁在可视区内：.bc-content 是 flex column + overflow:auto（见 1043 起），
+   卡片必须自己 flex:1 吃满剩余高度，否则内容一高就把后台整页顶出纵向滚动条
+   （用户明确要求：文件信息不超出浏览器可显示区域、不要出现滚动条）。 */
+.bc-content > .bc-preview-card {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: hidden;
+}
+
+/* 左预览、右文件信息：两栏都撑满卡片剩余高度（align-items:stretch 而不是 start）。
+   窄屏（<1080px）变上下两段，预览区仍然先吃掉剩余高度。 */
+.bc-preview-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 21rem;
+    gap: 1rem;
+    flex: 1 1 auto;
+    min-height: 0;
+    align-items: stretch;
+}
+
+@media (max-width: 1080px) {
+    .bc-preview-layout {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: minmax(0, 1fr) auto;
+    }
+
+    .bc-preview-info {
+        /* 上下布局时信息栏再高也不能把页面顶出滚动条 */
+        max-height: 38vh;
+    }
+}
+
+/* 舞台：高度由栅格行给死，不再用 min-height:360px 硬撑（那会把整页顶高）。 */
+.bc-preview-stage {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 0;
+    padding: .5rem;
+    border: 1px solid #e5e7eb;
+    border-radius: .5rem;
+    background: #f8fafc;
+    overflow: auto;
+}
+
+/* 文档类（PDF / 文本 / Word / Excel / PPT）：块布局 + 撑满，滚动交给内层 */
+.bc-preview-stage-doc {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: flex-start;
+    padding: 0;
+    overflow: hidden;
+    background: #fff;
+}
+
+.bc-preview-stage-media img,
+.bc-preview-stage-media video {
+    max-width: 100%;
+    max-height: 100%;
+}
+
+.bc-preview-image {
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+    border-radius: .35rem;
+    background: #fff;
+}
+
+.bc-preview-video {
+    max-width: 100%;
+    max-height: 100%;
+    border-radius: .35rem;
+    background: #000;
+}
+
+.bc-preview-audio {
+    width: min(100%, 32rem);
+}
+
+.bc-preview-frame {
+    flex: 1 1 auto;
+    width: 100%;
+    min-height: 0;
+    height: auto;
+    border: 0;
+    border-radius: .35rem;
+    background: #fff;
+}
+
+.bc-preview-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: .5rem;
+    padding: 2rem 1rem;
+    color: #6b7280;
+    font-size: .88rem;
+    text-align: center;
+}
+
+.bc-preview-empty strong {
+    color: #1f2937;
+    font-size: .95rem;
+}
+
+.bc-preview-hint {
+    color: #94a3b8;
+    font-size: .82rem;
+}
+
+/* 右侧文件信息：固定高度（由栅格给死）+ 内部兜底滚动，短内容时不滚动 */
+.bc-preview-info {
+    display: flex;
+    flex-direction: column;
+    gap: .35rem;
+    min-width: 0;
+    min-height: 0;
+    padding: .75rem .85rem;
+    border: 1px solid #e5e7eb;
+    border-radius: .5rem;
+    background: #fff;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+
+.bc-preview-info h3 {
+    margin: 0 0 .35rem;
+    flex: 0 0 auto;
+    font-size: .95rem;
+    color: #111827;
+}
+
+.bc-preview-facts {
+    flex: 1 1 auto;
+    min-height: 0;
+}
+
+/* 信息行：默认单行省略 —— 长值（SHA256、文件名、业务主键）不再换行把信息区撑高。
+   完整内容挂在 dd 的 title 上，鼠标悬停可看。 */
+.bc-preview-facts .bc-detail-row {
+    align-items: start;
+    padding: .35rem 0;
+}
+
+.bc-preview-facts .bc-detail-row dt {
+    padding-top: .1rem;
+}
+
+.bc-preview-facts .bc-detail-row dd {
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    line-height: 1.45;
+}
+
+/* 访问地址：允许换行，但最多 200px 高（用户 m00196 明确要求），超出在行内滚动而不是撑高信息区 */
+.bc-preview-facts .bc-detail-row-long dd {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    max-height: 200px;
+    overflow-y: auto;
+    padding-right: .25rem;
+}
+
+/* ===== 浏览器端 Office 渲染舞台（preview.js 写内容，Blazor 不碰子节点） ===== */
+.bc-office-loading {
+    flex: 0 0 auto;
+    margin: 0;
+    padding: .5rem .75rem;
+    border-bottom: 1px solid #f1f5f9;
+    font-size: .82rem;
+}
+
+.bc-office-stage {
+    flex: 1 1 auto;
+    min-height: 0;
+    width: 100%;
+    overflow: auto;
+    /* 预留滚动条宽度：多页 Word/PPT 必然要竖向滚动，留着位置舞台宽度才稳定，
+       幻灯片/纸张不会因为“滚动条突然出现”而被挤出一条横向滚动条 */
+    scrollbar-gutter: stable;
+    background: #f8fafc;
+}
+
+/* docx-preview：wrapper 自带 padding/背景，页面纸张自己画阴影 */
+.bc-office-stage .docx-wrapper {
+    padding: 12px !important;
+    background: transparent !important;
+}
+
+.bc-office-stage .docx-wrapper > section.bc-docx-page,
+.bc-office-stage section.bc-docx-page {
+    margin: 0 auto 12px !important;
+    background: #fff;
+    box-shadow: 0 1px 4px rgba(15, 23, 42, .12);
+}
+
+.bc-office-host {
+    width: 100%;
+}
+
+/* SheetJS：页签 + 表格 */
+.bc-xlsx {
+    display: flex;
+    flex-direction: column;
+    min-height: 100%;
+}
+
+.bc-xlsx-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .25rem;
+    padding: .4rem .5rem;
+    border-bottom: 1px solid #e5e7eb;
+    background: #fff;
+    position: sticky;
+    top: 0;
+    z-index: 1;
+}
+
+.bc-xlsx-tab {
+    padding: .1rem .5rem;
+    border: 1px solid #d1d5db;
+    border-radius: .3rem;
+    background: #fff;
+    color: #475569;
+    font-size: .78rem;
+    line-height: 1.5;
+    cursor: pointer;
+    max-width: 12rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bc-xlsx-tab:hover {
+    border-color: var(--bc-primary, #0d6efd);
+    color: var(--bc-primary, #0d6efd);
+}
+
+.bc-xlsx-tab.active {
+    border-color: #93c5fd;
+    background: #eff6ff;
+    color: #1d4ed8;
+    font-weight: 600;
+}
+
+.bc-xlsx-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: auto;
+    background: #fff;
+}
+
+.bc-xlsx-table {
+    border-collapse: collapse;
+    font-size: .8rem;
+    color: #1f2937;
+    background: #fff;
+}
+
+.bc-xlsx-table td,
+.bc-xlsx-table th {
+    border: 1px solid #e5e7eb;
+    padding: .12rem .4rem;
+    white-space: nowrap;
+    vertical-align: top;
+}
+
+.bc-xlsx-table tr:first-child td {
+    background: #f8fafc;
+    font-weight: 600;
+}
+
+/* pptx-preview：库自己往 host 里塞画布/图片，这里只保证等比不溢出 */
+.bc-office-stage > .bc-office-host canvas,
+.bc-office-stage > .bc-office-host img {
+    max-width: 100%;
+}
+
+/* 渲染失败提示（preview.js 塞进舞台的兜底块） */
+.bc-preview-failed {
+    margin: .75rem;
+    padding: .6rem .75rem;
+    border: 1px solid #fecaca;
+    border-radius: .4rem;
+    background: #fef2f2;
+    color: #b91c1c;
+    font-size: .85rem;
+}
+
+.bc-preview-render-error {
+    flex: 0 0 auto;
+    margin: 0;
+}
+
+/* ---- 角色授权弹窗（RoleAuthorizeButton）---- */
+.bc-authorize-modal {
+    max-width: 760px;
+}
+
+.bc-authorize-toolbar {
+    display: flex;
+    align-items: center;
+    gap: .5rem;
+    flex-wrap: wrap;
+    padding-bottom: .35rem;
+    border-bottom: 1px solid #f1f5f9;
+}
+
+.bc-authorize-summary {
+    font-size: .84rem;
+    color: #374151;
+    margin-right: auto;
+}
+
+.bc-authorize-tree {
+    max-height: 52vh;
+    overflow: auto;
+    border: 1px solid #e5e7eb;
+    border-radius: .4rem;
+    padding: .35rem .5rem;
+    background: #fff;
+}
+
+.bc-authorize-node {
+    display: flex;
+    align-items: center;
+    gap: .45rem;
+    padding: .12rem 0;
+    font-size: .85rem;
+    line-height: 1.6;
+}
+
+.bc-authorize-node:hover {
+    background: #f8fafc;
+}
+
+.bc-authorize-name {
+    color: #1f2937;
+}
+
+.bc-authorize-type {
+    flex: 0 0 auto;
+    font-size: .72rem;
+    color: #6b7280;
+    border: 1px solid #e5e7eb;
+    border-radius: .2rem;
+    padding: 0 .25rem;
+    background: #f9fafb;
+}
+
+.bc-authorize-code {
+    font-size: .74rem;
+    color: #0f766e;
+    background: #f0fdfa;
+    border-radius: .2rem;
+    padding: 0 .25rem;
+}
+
+/* ---- API Token 授权范围：搜索 + 下拉选择 -------------------------------
+   接口清单几十条，原来横排两栏又长又挤；改成一个搜索框（回车把当前输入当范围加入）
+   加下拉结果（点一条即授权），已选条目在下面以 chip 展示、点一下移除。 */
+.bc-scope-combo {
+    display: flex;
+    flex-direction: column;
+    gap: .4rem;
+}
+
+.bc-scope-combo-input {
+    display: flex;
+    align-items: center;
+    gap: .35rem;
+}
+
+.bc-scope-combo-input .form-control-sm {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.bc-scope-dropdown {
+    display: flex;
+    flex-direction: column;
+    max-height: 15rem;
+    border: 1px solid #e5e7eb;
+    border-radius: .375rem;
+    background: #fff;
+    box-shadow: 0 10px 24px rgba(15, 23, 42, .12);
+    overflow: hidden;
+}
+
+.bc-scope-dropdown-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .5rem;
+    flex: 0 0 auto;
+    padding: .25rem .5rem;
+    border-bottom: 1px solid #f1f5f9;
+    font-size: .74rem;
+}
+
+.bc-scope-dropdown-list {
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: 12.5rem;
+    overflow: auto;
+    padding: .25rem;
+}
+
+.bc-scope-dropdown-group {
+    padding: .3rem .35rem .1rem;
+    font-size: .7rem;
+    color: #94a3b8;
+    letter-spacing: .02em;
+}
+
+.bc-scope-option {
+    display: flex;
+    align-items: center;
+    gap: .4rem;
+    width: 100%;
+    padding: .2rem .35rem;
+    border: 0;
+    border-radius: .25rem;
+    background: transparent;
+    font-size: .78rem;
+    color: #334155;
+    text-align: left;
+    cursor: pointer;
+}
+
+.bc-scope-option span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bc-scope-option:hover {
+    background: #eef2f7;
+}
+
+.bc-scope-option.is-selected {
+    background: #eff6ff;
+    color: #1d4ed8;
+}
+
+.bc-scope-selected {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: .15rem;
+    min-height: 2.2rem;
+    padding: .3rem .35rem;
+    border: 1px dashed #d4d9e2;
+    border-radius: .375rem;
+    background: #fbfcfe;
+}
+
+.bc-scope-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: .2rem;
+    max-width: 100%;
+    margin: .12rem;
+    padding: .08rem .38rem;
+    border: 1px solid #cbd5e1;
+    border-radius: .25rem;
+    background: #f8fafc;
+    font-size: .72rem;
+    cursor: pointer;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    vertical-align: top;
+}
+
+.bc-scope-chip:hover {
+    background: #eef2f7;
+    border-color: #94a3b8;
+}
+
+.bc-scope-chip-x {
+    color: #94a3b8;
+    flex: 0 0 auto;
+}
+
+.bc-scope-empty {
+    font-size: .75rem;
+    color: #94a3b8;
+}
+
+/* ===== 网格操作列固定在右侧 =====
+   列一多（接口令牌 11 列）总宽就超过容器，横向滚动时「重新生成 / 删除」这些按钮被推到
+   看不见的右边，用户会以为删除功能没了。把操作列 sticky 到右侧，滚动时始终可见。 */
+.bc-table-wrap .bc-table th.bc-col-actions,
+.bc-table-wrap .bc-table td.bc-col-actions {
+    position: sticky;
+    right: 0;
+    z-index: 2;
+    background: #fff;
+    box-shadow: -6px 0 6px -6px rgba(15, 23, 42, .18);
+}
+
+/* 表头两行本来就有 inline sticky(top)，这里只补左右定位、层级要用表头底色配合 */
+.bc-table-wrap .bc-table thead th.bc-col-actions {
+    z-index: 5;
+    background: #f9fafb;
+}
+
+/* 查询等待期间只隐藏数据行里的操作按钮，表头「操作」和它下面查询行那一格照常显示：
+   - 列名留着，列的位置/宽度一眼可辨，表头不会因为少一列而重新分配宽度（每查一次抖一次）；
+   - 数据行里的按钮既看不见也点不到（visibility:hidden 不进命中测试），
+     避免接口还没回来时点到上一批数据的按钮；
+   - 操作列是 sticky + z-index:2 的定位元素，会画在等待层之上，所以必须真的隐藏，
+     单靠覆盖层的白底盖不住它。
+   类名由 EntityCrud / OnlineUsersView 在 ShowBusyOverlay（含 500ms 停留期）时挂到 table 上。 */
+.bc-table-wrap .bc-table.bc-actions-busy tbody td.bc-col-actions {
+    visibility: hidden;
+}
+
+.bc-table-wrap .bc-table tbody tr:hover > td.bc-col-actions {
+    background: #f8fafc;
+}
+
+/* 行内弹窗（租户的禁用/驳回/有效期都从操作列按钮打开）是挂在 td.bc-col-actions 里渲染的。
+   这个单元格是 sticky + z-index:2 的层叠上下文，弹窗遮罩虽然 position:fixed 盖满视口，
+   仍被关在单元格这一层里：表头 th（sticky + z-index:5）和别的 sticky 单元格会画到遮罩
+   上面，用户看到的就是「遮罩只盖住半张表、表头和按钮亮着」，弹窗显得很怪。
+   打开弹窗时把这个单元格抬到表头之上；类名 `.bc-cell-modal` 由 grid.js 的 MutationObserver
+   兜底（老内核不支持 :has 时用）。 */
+.bc-table-wrap .bc-table td.bc-col-actions:has(> .bc-modal-mask),
+.bc-table-wrap .bc-table td.bc-col-actions.bc-cell-modal {
+    z-index: 2000;
+    overflow: visible;
+}
+
+
+/* 查询设置弹窗里的字段列表：勾选框 + 字段名 + 类型提示（比列设置少几列，单独排一次版） */
+.bc-filter-config-rows {
+    display: flex;
+    flex-direction: column;
+    gap: .1rem;
+}
+
+.bc-filter-config-row {
+    display: flex;
+    align-items: center;
+    gap: .5rem;
+    padding: .3rem .2rem;
+    border-bottom: 1px solid #f1f5f9;
+    font-size: .84rem;
+}
+
+.bc-filter-config-row:last-child {
+    border-bottom: none;
+}
+
+.bc-filter-config-name {
+    flex: 1 1 auto;
+    color: #334155;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* 查询设置条：网格上方的快捷查询控件集合（QuerySettingBar）。
+   与「列设置」分开：列设置管表格本身与表头下的搜索行，这里只放常用的快捷条件，
+   用户勾哪几个就显示哪几个，配置存 SYS_USER_QUERY_PREF（按用户 + PageKey） */
+.bc-query-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .4rem .9rem;
+    padding: .35rem .55rem;
+    border: 1px solid #e5e7eb;
+    border-radius: .45rem;
+    background: #fbfcfe;
+}
+
+.bc-query-item {
+    display: inline-flex;
+    align-items: center;
+    gap: .35rem;
+    margin: 0;
+}
+
+.bc-query-label {
+    color: #475569;
+    font-size: .84rem;
+    white-space: nowrap;
+}
+
+.bc-query-cell {
+    width: 10.5rem;
+    /* 字号与表头下搜索行的查询框（.78rem）对齐，一行里看起来才像同一套控件 */
+    font-size: .78rem;
+    padding: .16rem .35rem;
+    height: 1.75rem;
+}
+
+.bc-query-item select.bc-query-cell {
+    width: 8.5rem;
+}
+
+/* ===== 垃圾站（软删除恢复）===== */
+/* 弹窗宽度：列表里有「主键 / 内容 / 删除时间」三列，还要一行放下分页控件，所以要比通用弹窗宽得多。
+   ⚠ 必须连 max-width 一起改：.bc-modal 的 width:100% 会被它自己的 max-width:560px 夹住，
+   只写 width 的话无论写 52rem 还是 76rem 都仍然只有 560px（这就是分页条一直挤、一直换行的真正原因）。
+   窄屏用 94vw 兜底，不会溢出视口。 */
+.bc-modal.bc-recycle-modal {
+    width: min(76rem, 94vw);
+    max-width: none;
+    /* 固定高度是「刷新不抖」的关键：面板高度不再由内部内容撑开。
+       .bc-modal-mask 是 align-items:center，面板高度一变整块就会上下跳——以前只固定了列表高度，
+       但工具栏多出「刷新中…」一个字、出现一条错误提示，面板照样会被顶高。 */
+    height: 36rem;
+    max-height: 88vh;
+}
+
+/* 主体改成纵向 flex：工具栏、分页条各占自己的高度，列表吃掉剩余空间 */
+.bc-recycle-modal .bc-modal-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: hidden;
+}
+
+.bc-recycle-bar {
+    display: flex;
+    align-items: center;
+    gap: .5rem;
+    /* nowrap：以前「刷新中… / 已选 N 条」一变长就把「全选」挤到第二行，工具栏一高一矮面板就抖 */
+    flex-wrap: nowrap;
+    min-height: 2rem;
+    margin-bottom: .6rem;
+}
+
+.bc-recycle-bar .bc-recycle-search {
+    flex: 1 1 auto;
+    min-width: 6rem;
+    max-width: 18rem;
+}
+
+/* 刷新按钮自己显示「刷新中…」：靠 min-width 固定宽度，不再往工具栏里插入新节点 */
+.bc-recycle-bar .bc-recycle-refresh {
+    flex: 0 0 auto;
+    min-width: 4.6rem;
+    white-space: nowrap;
+}
+
+.bc-recycle-bar .bc-muted {
+    white-space: nowrap;
+}
+
+/* 「已选 N 条」推到工具栏右端：弹窗加宽后左边控件只占一半，计数放最右正好压住右边空白 */
+.bc-recycle-bar .bc-recycle-selected {
+    margin-left: auto;
+}
+
+.bc-recycle-all {
+    display: inline-flex;
+    align-items: center;
+    gap: .35rem;
+    margin: 0;
+    white-space: nowrap;
+}
+
+.bc-recycle-modal .bc-recycle-check {
+    width: 2.4rem;
+    text-align: center;
+}
+
+.bc-recycle-modal .bc-table tbody tr {
+    cursor: pointer;
+}
+
+/* 垃圾站列表：高度由 flex 分配（外框固定），内部自己滚动。
+   翻页 / 刷新 / 行数变化都不再改变面板高度。 */
+.bc-recycle-list {
+    flex: 1 1 auto;
+    height: auto;
+    min-height: 8rem;
+    max-height: none;
+    /* 滚动条常驻占位：行数变化时「有滚动条 / 没滚动条」不会让内容左右挪一格 */
+    scrollbar-gutter: stable;
+}
+
+/* 列宽钉死：内容长短不一（主键 15 位、删除时间 19 字、摘要任意长）时表格不重排，
+   刷新前后列位置完全一致。主键 / 时间给够，剩下的都给「内容」。 */
+.bc-recycle-list .bc-table th:nth-child(1),
+.bc-recycle-list .bc-table td:nth-child(1) {
+    width: 2.4rem;
+}
+
+.bc-recycle-list .bc-table th:nth-child(2),
+.bc-recycle-list .bc-table td:nth-child(2) {
+    width: 10rem;
+}
+
+.bc-recycle-list .bc-table th:nth-child(4),
+.bc-recycle-list .bc-table td:nth-child(4) {
+    width: 11.5rem;
+}
+
+/* 空态 / 读取中：撑满固定高度并居中，避免「有数据 ↔ 没数据」切换时高度跳变 */
+.bc-recycle-empty {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 100%;
+    color: #94a3b8;
+    font-size: .84rem;
+}
+
+/* 垃圾站分页条：与列表之间拉一条极浅的分隔线，视觉上收成「列表 + 分页带」两段。
+   不换行是硬要求：原来五组控件平铺、只靠「每页」的 margin-left:auto 顶到最右，
+   页码一长（第 12 / 128 页（共 1278 条））整条就折成两行。
+   现在固定「左组（翻页 + 页码）/ 右组（跳转 + 每页）」两段：
+   页码信息是唯一的可伸缩项，放不下就省略号（完整文字在 title 上），右侧控件永远挨着右边。 */
+.bc-recycle-pager {
+    flex-wrap: nowrap;
+    justify-content: space-between;
+    gap: .5rem;
+    margin-top: .1rem;
+    padding-top: .55rem;
+    border-top: 1px solid #eef1f5;
+}
+
+.bc-recycle-pager-main,
+.bc-recycle-pager-side {
+    display: flex;
+    align-items: center;
+    gap: .5rem;
+    min-width: 0;
+}
+
+.bc-recycle-pager-main {
+    /* 左组吃掉剩余宽度，页码才有得可缩 */
+    flex: 1 1 auto;
+}
+
+/* 按钮和下拉一律不参与压缩：空间不够时只让页码文字出省略号，
+   否则「上一页 / 下一页」会被压成「上…」，比换行还难看 */
+.bc-recycle-pager .btn,
+.bc-recycle-pager .form-select,
+.bc-recycle-pager .form-control {
+    flex: 0 0 auto;
+}
+
+.bc-recycle-pager-side {
+    flex: 0 0 auto;
+}
+
+.bc-recycle-pager .bc-recycle-page-info,
+.bc-recycle-pager .bc-recycle-page-note {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+}
+
+.bc-recycle-pager .bc-recycle-page-info {
+    flex: 0 1 auto;
+}
+
+/* 「仅统计最近 2000 条」是提示性的短句，优先级低于页码，页码不让位时它自己让 */
+.bc-recycle-pager .bc-recycle-page-note {
+    flex: 0 1 auto;
+}
+
+/* 右组内部自己排：「每页」不再靠 margin-left:auto 顶到最右（那会把跳转和每页拆到两端） */
+.bc-recycle-pager .bc-page-jump,
+.bc-recycle-pager .bc-page-size {
+    margin-left: 0;
+}
+
+/* 底部左侧提示：吃掉左边剩余空间，把三个按钮留在右侧（.bc-modal-foot 是 flex-end） */
+.bc-recycle-foot-hint {
+    margin-right: auto;
+    font-size: .82rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* 弹窗底部的「交互关闭」选项：默认勾选；勾选 = 保存成功后关窗，不勾选 = 留在弹窗里连续录入 */
+.bc-modal-close-opt {
+    display: inline-flex;
+    align-items: center;
+    gap: .4rem;
+    margin: 0 auto 0 0;
+    font-size: .8125rem;
+    color: #475467;
+    cursor: pointer;
+    user-select: none;
+    white-space: nowrap;
+}
+
+.bc-modal-close-opt input {
+    margin: 0;
+    cursor: pointer;
+}
+
+/* 开关行里的错误提示（垃圾站等）：跟在说明文字后面，不另起一块红底告示 */
+.bc-text-danger {
+    color: #b42318;
+}
+
+/* ===== 租户配置 / 平台配置：功能开关网格 =====
+   一个开关一格（标签 + 感叹号），自适应两列；开关数量再多也只在网格里加一行，
+   不再像以前那样「一个开关一张卡 + 一段说明」，页面越加越长。 */
+.bc-switch-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr));
+    gap: .55rem;
+}
+
+.bc-switch-item {
+    display: flex;
+    align-items: center;
+    gap: .45rem;
+    padding: .45rem .6rem;
+    border: 1px solid #e5e9f0;
+    border-radius: .5rem;
+    background: #f8fafc;
+    min-width: 0;
+}
+
+.bc-switch-item .bc-switch {
+    flex: 0 0 auto;
+    padding: 0;
+}
+
+/* 开关名固定宽度上限，后面留给感叹号和作用域小字，避免长名字把感叹号挤到第二行 */
+.bc-switch-item .bc-switch-text {
+    font-size: .86rem;
+    white-space: nowrap;
+}
+
+.bc-switch-item .bc-info {
+    flex: 0 0 auto;
+}
+
+/* 作用域小字（垃圾站开关：DEFAULT / PLATFORM），只做提示，不参与排版 */
+.bc-switch-scope {
+    flex: 0 0 auto;
+    margin-left: auto;
+    padding: .05rem .35rem;
+    border-radius: 999px;
+    background: #eef2f7;
+    color: #64748b;
+    font-size: .72rem;
+    letter-spacing: .02em;
+}
+
+.bc-switch-item .bc-switch-error {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-size: .78rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}

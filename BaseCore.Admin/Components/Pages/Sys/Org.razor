@@ -1,0 +1,45 @@
+@page "/admin/sys/org"
+
+@*
+    左右结构：左边是组织架构树（只放有层级的组织），右边只列当前选中组织的直接下级。
+    这样新增/编辑时的“上级组织”既可以下拉选，也会默认落到当前选中的节点上。
+*@
+<TreeDetailPanel Title="组织管理"
+                 Description="租户内的组织架构（树形），用户与数据范围都挂在组织上。左侧树定位上级，右侧只列当前组织的下级。"
+                 Controller="SysOrg"
+                 Entity="SysOrg"
+                 PermissionPrefix="sys_org"
+                 SearchField="code"
+                 SearchPlaceholder="按组织编码模糊查询"
+                 PageSize="20"
+                 Fields="@Columns"
+                 FormFields="@EditFields"
+                 TreeTitle="组织架构"
+                 TreeNameField="name"
+                 TreeIconField=""
+                 TreeParentField="mstId"
+                 ParentFilterField="mstId"
+                 RootLabel="顶级组织"
+                 RootIcon="fa-solid fa-sitemap"
+                 CurrentLabelPrefix="当前组织" />
+
+@code {
+    private static readonly string[] Columns =
+    {
+        "code|编码", "name|名称", "orgLevel|层级", "orgPath|路径", "description|描述"
+    };
+
+    /// <summary>
+    /// 新增/编辑表单字段：层级（orgLevel）不在这里——它由上级组织推导，用户不需要填。
+    /// </summary>
+    /// <remarks>
+    /// 服务端 SysOrgService.AddCheckBefore / UpdCheckBeforeAsync 会按上级重算：
+    /// 顶级组织 level=1、path=/编码；下级 level=父级+1、path=父路径/编码。
+    /// 之前表单里放一个可编辑的「层级」，用户填的值会被服务端覆盖，反而看着像没保存。
+    /// </remarks>
+    private static readonly string[] EditFields =
+    {
+        "mstId|上级组织|select|||SysOrg:id:name", "code|编码|text||required", "name|名称|text||required",
+        "description|描述|textarea"
+    };
+}

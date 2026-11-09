@@ -1,0 +1,158 @@
+@namespace BaseCore.Admin.Components.Shared
+@inject UiApiClient Api
+@inject UiPermissionService Permissions
+@inject UiConfirmService Confirm
+@inject UiToastService Toast
+
+@*
+    在线用户列表（平台页 / 租户页 / 平台「基础数据」页共用一个组件）。
+
+    这里不再自己拼表格：直接套标准列表组件 EntityCrud —— 列设置、查询设置、表头查询行、
+    快捷查询、列宽拖动、分页、空态、导出……全都是框架那一套，和「接口令牌」「用户管理」完全一致。
+    服务端 /api/UiOnlineUser/List 接受框架统一的 queryParams.filedParams（文本 Like、下拉 Equal、
+    时间列 RangeDate），所以网格上的条件直接就能查到服务端，不需要页面再翻译一遍。
+
+    数据作用域由服务端按登录身份决定：平台页看到的是平台自己的在线用户，租户页看到的是本租户的。
+    行内操作只有「强制下线」一个，走 /api/UiOnlineUser/Offline，权限码是 {前缀}:kick
+    （平台页传 plat_online、租户页传 sys_online）。
+*@
+<EntityCrud @ref="_grid"
+            Title="@Title"
+            Description="@Description"
+            Controller="UiOnlineUser"
+            Entity="SysOnline"
+            PageKey="UiOnlineUser"
+            PermissionPrefix="@PermissionPrefix"
+            SearchField="keyword"
+            SearchPlaceholder="按账号 / 姓名 / 客户端 IP / 设备 ID 过滤"
+            PageSize="10"
+            AllowSort="false"
+            AllowCreate="false"
+            AllowEdit="false"
+            AllowDelete="false"
+            AllowCreatedRange="false"
+            AllowRecycle="false"
+            Fields="@Columns">
+    <RowActions Context="row">
+        @if (_canKick)
+        {
+            <button type="button" class="btn btn-sm btn-outline-danger"
+                    data-online-kick="@IdOf(row)"
+                    disabled="@_kicking"
+                    @onclick="() => KickAsync(row)">强制下线</button>
+        }
+    </RowActions>
+</EntityCrud>
+
+@code {
+    [Parameter] public string Title { get; set; } = "在线用户";
+
+    [Parameter] public string? Description { get; set; }
+
+    /// <summary>强制下线用的权限码前缀（平台页 plat_online / 租户页 sys_online）</summary>
+    [Parameter] public string PermissionPrefix { get; set; } = "sys_online";
+
+    /// <summary>列定义：字段、标题、类型。时间列声明成 datetime，查询行自动给日期控件。</summary>
+    private static readonly string[] Columns =
+    [
+        "deviceId|设备 ID",
+        "account|账号",
+        "userName|姓名",
+        // 设备类型用 select + 字典：单元格显示 DEVICE_TYPE 的文案，表头查询行自动变下拉（服务端 /api/UiOnlineUser/List 认数字）
+        "deviceType|设备类型|select|||||dict:DEVICE_TYPE",
+        "clientIp|客户端 IP",
+        "token|Token",
+        "loginTime|登录时间|datetime",
+        "lastActiveTime|最后活跃|datetime",
+        // 过期时间＝Redis 里这条登录会话的剩余有效期换算成的绝对时间（滑动续期，随「最后活跃」往后推）
+        "sessionExpireTime|过期时间|datetime",
+        // 剩余时长（分钟）= 上一列换算成「还能挂多久」，向上取整；数字列才能按大小排序
+        "sessionRemainingMinutes|剩余时长(分钟)|number"
+    ];
+
+    private EntityCrud? _grid;
+    private bool _canKick;
+    private bool _kicking;
+
+    protected override async Task OnInitializedAsync()
+    {
+        // 没有 kick 权限就不显示按钮（接口侧 JwtHandler 还会再挡一次）
+        _canKick = await Permissions.CanAsync(PermissionPrefix, "kick");
+    }
+
+    private static decimal IdOf(Dictionary<string, JsonElement> row)
+        => row.TryGetValue("id", out var id) && id.ValueKind == JsonValueKind.Number ? id.GetDecimal() : 0;
+
+    private static string? TextOf(Dictionary<string, JsonElement> row, string field)
+        => row.TryGetValue(field, out var value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString()
+            : null;
+
+    /// <summary>
+    /// 设备类型的界面文案：列已改成「select + 字典」，行数据里下发的是数字，确认框里要按数字翻译成 DEVICE_TYPE 的文案。
+    /// </summary>
+    private static string? DeviceTextOf(Dictionary<string, JsonElement> row)
+    {
+        var code = row.TryGetValue("deviceType", out var value)
+            ? (value.ValueKind == JsonValueKind.String ? value.GetString() : value.ToString())
+            : null;
+
+        return code?.Trim() switch
+        {
+            "1" => "网页端",
+            "2" => "iOS端",
+            "3" => "Android端",
+            "4" => "PC客户端",
+            "5" => "TV客户端",
+            "6" => "PAD客户端",
+            "7" => "后台管理端",
+            _ => null
+        };
+    }
+
+    private async Task KickAsync(Dictionary<string, JsonElement> row)
+    {
+        var account = TextOf(row, "account");
+        var userName = TextOf(row, "userName");
+        var label = string.IsNullOrWhiteSpace(account)
+            ? (string.IsNullOrWhiteSpace(userName) ? "该会话" : userName)
+            : account;
+
+        var device = DeviceTextOf(row);
+        var ip = TextOf(row, "clientIp");
+        var accepted = await Confirm.AskAsync(new UiConfirmRequest
+        {
+            Title = "强制下线确认",
+            Message = $"确定把「{label}」在 {(string.IsNullOrWhiteSpace(device) ? "未知设备" : device)}（{(string.IsNullOrWhiteSpace(ip) ? "未知 IP" : ip)}）上的登录强制下线吗？该账号在此租户下的登录令牌会立即作废。",
+            ConfirmText = "强制下线",
+            Danger = true
+        });
+        if (!accepted)
+        {
+            return;
+        }
+
+        _kicking = true;
+        var result = await Api.PostAsync<bool>("/api/UiOnlineUser/Offline", new Dictionary<string, object?>
+        {
+            ["id"] = IdOf(row)
+        });
+        _kicking = false;
+
+        if (result.Succeeded && result.Data)
+        {
+            Toast.Success($"已强制下线：{label}");
+            if (_grid is not null)
+            {
+                await _grid.RefreshAsync();
+            }
+
+            return;
+        }
+
+        if (result.Succeeded)
+        {
+            Toast.Danger("下线失败：服务端没有处理这条在线记录。");
+        }
+    }
+}

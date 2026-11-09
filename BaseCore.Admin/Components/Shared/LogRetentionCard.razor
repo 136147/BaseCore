@@ -1,0 +1,164 @@
+@inject UiApiClient Api
+@inject UiPermissionService Permissions
+@inject UiToastService Toast
+
+@*
+    日志保留天数卡片：值存在 SYS_CONFIG（平台一行 TenantId=PLATFORM，每个租户各自一行），
+    接口是 /api/UiLogRetention/Load|Save；取值优先级：本作用域行 → 平台行 → 默认 180 天。
+    同一张卡片挂在两处：租户配置（租户自己）、平台配置（平台默认，作用于没有单独配置的租户）。
+    真正的删除由宿主后台的 LogRetentionCleaner 按天执行（BaseCore:Logging:Retention 段控制频率）。
+*@
+<div class="bc-card bc-log-retention">
+    <div class="bc-page-head">
+        <div class="bc-page-titles">
+            <h2>@Title</h2>
+            <InfoHint Text="操作日志与接口访问日志按这里的天数定期清理：清理任务默认每天跑一次、启动后 2 分钟首次执行，按租户分别读取生效天数；改完保存立即生效（30 秒缓存），不需要重启。" />
+        </div>
+        <div class="bc-page-actions">
+            <button type="button" class="btn btn-outline-secondary" disabled="@_loading" @onclick="ReloadAsync">重新读取</button>
+            @if (_canSave)
+            {
+                <button type="button" class="btn btn-primary" disabled="@_saving" @onclick="SaveAsync">
+                    @(_saving ? "保存中…" : "保存日志保留")
+                </button>
+            }
+        </div>
+    </div>
+
+    @if (!string.IsNullOrWhiteSpace(_error))
+    {
+        <div class="bc-alert bc-alert-danger">@_error</div>
+    }
+
+    @* 输入框绑定「本作用域自己的值」，不是当前生效值：留空保存 = 清除本作用域配置、回落到上级。 *@
+    <div class="bc-form-row">
+        <label>日志保留（天）</label>
+        <input class="form-control" type="number" data-log-retention min="@_minDays" max="@_maxDays" step="1"
+               placeholder="@(_inherited ? $"留空表示跟随上级（当前生效：{_effectiveDays} 天）" : "超过这个天数的日志会被后台任务清理")"
+               @bind="_daysText" @bind:event="oninput" />
+        <span class="bc-muted">
+            当前生效：<strong data-log-retention-effective>@_effectiveDays</strong> 天 — @SourceText；
+            输入框是本作用域自己的配置，留空或填 0 保存即清除、回落到上级或默认 @_defaultDays 天。范围 @_minDays - @_maxDays 天。
+        </span>
+    </div>
+
+    @if (!string.IsNullOrWhiteSpace(_scopeText))
+    {
+        <p class="bc-muted" style="margin:.25rem 0 0">作用域：@_scopeText</p>
+    }
+</div>
+
+@code {
+    /// <summary>卡片标题（租户页 / 平台页传不同文案）</summary>
+    [Parameter]
+    public string Title { get; set; } = "日志保留";
+
+    private bool _loading;
+    private bool _saving;
+    private bool _canSave;
+    private string? _error;
+
+    private string _daysText = string.Empty;
+    private int _effectiveDays = 180;
+    private int _platformDays;
+    private bool _inherited = true;
+    private bool _isPlatform;
+    private string? _scopeText;
+
+    private int _defaultDays = 180;
+    private int _minDays = 1;
+    private int _maxDays = 3650;
+
+    private string SourceText => _effectiveDays > 0 && !_inherited
+        ? (_isPlatform ? "平台自己设置的值" : "本租户自己设置的值")
+        : (_isPlatform
+            ? $"平台未单独设置，用的是默认 {_defaultDays} 天"
+            : (_platformDays > 0
+                ? $"本租户未单独设置，跟随平台默认（{_platformDays} 天）"
+                : $"本租户与平台都未设置，用的是默认 {_defaultDays} 天"));
+
+    protected override async Task OnInitializedAsync()
+    {
+        await ReloadAsync();
+    }
+
+    private async Task ReloadAsync()
+    {
+        _loading = true;
+        _error = null;
+        try
+        {
+            // 租户页与平台页走同一个接口：CurrentScope() 按身份 / Api.ActTenantId 决定读写哪一行
+            _canSave = await Permissions.CanAsync("sys_config", "upd") || await Permissions.CanAsync("plat_config", "brand");
+            var result = await Api.PostAsync<UiLogRetentionDto>("/api/UiLogRetention/Load", new Dictionary<string, object?>());
+            if (result is null || !result.Succeeded || result.Data is null)
+            {
+                _error = "读取日志保留设置失败。";
+                return;
+            }
+
+            var data = result.Data;
+            _daysText = data.OwnDays > 0 ? data.OwnDays.ToString() : string.Empty;
+            _effectiveDays = data.EffectiveDays;
+            _inherited = data.Inherited;
+            _platformDays = data.PlatformDays;
+            _defaultDays = data.DefaultDays > 0 ? data.DefaultDays : 180;
+            _minDays = data.MinDays > 0 ? data.MinDays : 1;
+            _maxDays = data.MaxDays > 0 ? data.MaxDays : 3650;
+            _isPlatform = string.Equals(data.Scope, "PLATFORM", StringComparison.OrdinalIgnoreCase);
+            _scopeText = _isPlatform
+                ? "平台（全局默认）"
+                : (string.IsNullOrWhiteSpace(data.Scope) ? string.Empty : $"租户 {data.Scope}");
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task SaveAsync()
+    {
+        _saving = true;
+        _error = null;
+        try
+        {
+            var days = 0;
+            if (!string.IsNullOrWhiteSpace(_daysText))
+            {
+                if (!int.TryParse(_daysText.Trim(), out days) || days < 0)
+                {
+                    _error = "请填写大于 0 的整数天数，或留空表示跟随上级。";
+                    return;
+                }
+            }
+
+            var result = await Api.PostAsync<bool>("/api/UiLogRetention/Save", new Dictionary<string, object?>
+            {
+                // 原样传：留空 / 0 由服务端理解为「清除本作用域配置」
+                ["ownDays"] = days
+            });
+
+            if (result is not null && result.Succeeded && result.Data)
+            {
+                Toast.Success("日志保留设置已保存");
+                await ReloadAsync();
+            }
+            else
+            {
+                _error = result?.Message is { Length: > 0 } message ? message : "保存日志保留设置失败。";
+            }
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _saving = false;
+        }
+    }
+}

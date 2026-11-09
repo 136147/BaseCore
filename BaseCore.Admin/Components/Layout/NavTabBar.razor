@@ -1,0 +1,110 @@
+@inject UiTabService Tabs
+@inject NavigationManager Navigation
+@inject UiGridTabCache GridTabCache
+@inject IJSRuntime JS
+@implements IDisposable
+
+@*
+    内容区页签导航：切换、单个关闭、关闭全部。
+    页签状态由 UiTabService 维护（按电路存活），本组件只负责渲染与导航。
+*@
+<div class="bc-tabbar">
+    <nav class="bc-tabs" aria-label="页面页签">
+        @foreach (var tab in Tabs.Tabs)
+        {
+            var active = Tabs.Active is not null && string.Equals(Tabs.Active.Path, tab.Path, StringComparison.OrdinalIgnoreCase);
+            <span class="bc-tab @(active ? "bc-tab-active" : null)" data-tab-path="@tab.Path">
+                <a class="bc-tab-link" href="@tab.Path" title="@tab.Title" data-tab-title="@tab.Title">@tab.Title</a>
+                @if (tab.Closable)
+                {
+                    <button type="button" class="bc-tab-close" title="关闭页签" aria-label="关闭页签"
+                            @onclick="() => CloseTab(tab.Path)" @onclick:stopPropagation="true">×</button>
+                }
+            </span>
+        }
+    </nav>
+    <div class="bc-tab-actions">
+        <button type="button" class="bc-tab-action" title="关闭其他页签" @onclick="CloseOthers">关闭其他</button>
+        <button type="button" class="bc-tab-action" title="关闭全部页签" @onclick="CloseAll">关闭全部</button>
+    </div>
+</div>
+
+@code {
+    /// <summary>页签变化时重绘（切页、关页都会触发）</summary>
+    private void OnTabsChanged() => _ = InvokeAsync(StateHasChanged);
+
+    /// <summary>
+    /// 页签被关掉：把这个页面的「网格现场」连带浏览器里的查询条件快照一起清掉。
+    /// </summary>
+    /// <remarks>
+    /// 不清的话，用户关掉页签、过一会儿再从菜单打开同一个页面，会看到上次输入的条件和上次的数据行——
+    /// 关页签在直觉上就是「这个页面我不要了，重新开始」。
+    /// 服务端这份现场在电路里，直接按路由删；浏览器那份（sessionStorage 两份键）交给 layout.js 的 bcGridCache。
+    /// </remarks>
+    private void OnTabsClosed(IReadOnlyList<string> paths)
+    {
+        foreach (var path in paths)
+        {
+            var count = GridTabCache.RemoveByRoute(path);
+            if (count > 0)
+            {
+                System.Console.WriteLine($"[NavTabBar] 关闭页签 {path}，清掉 {count} 份网格现场");
+            }
+
+            _ = ClearBrowserStateAsync(path);
+        }
+    }
+
+    private async Task ClearBrowserStateAsync(string path)
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("bcGridCache.clearRoute", path);
+        }
+        catch (Exception ex)
+        {
+            // 浏览器侧清不掉不影响功能：服务端的现场已经删了，最坏情况是多恢复一次旧条件
+            System.Console.WriteLine($"[NavTabBar] 清除页签缓存失败 {path}：{ex.Message}");
+        }
+    }
+
+    protected override void OnInitialized()
+    {
+        Tabs.Changed += OnTabsChanged;
+        Tabs.Closed += OnTabsClosed;
+    }
+
+    /// <summary>关闭单个页签；关的是当前页时跳到相邻页签</summary>
+    private void CloseTab(string path)
+    {
+        var next = Tabs.Close(path);
+        if (!string.IsNullOrWhiteSpace(next))
+        {
+            Navigation.NavigateTo(next);
+        }
+    }
+
+    private void CloseOthers()
+    {
+        var next = Tabs.CloseOthers();
+        if (!string.IsNullOrWhiteSpace(next))
+        {
+            Navigation.NavigateTo(next);
+        }
+    }
+
+    private void CloseAll()
+    {
+        var next = Tabs.CloseAll();
+        if (!string.IsNullOrWhiteSpace(next))
+        {
+            Navigation.NavigateTo(next);
+        }
+    }
+
+    public void Dispose()
+    {
+        Tabs.Changed -= OnTabsChanged;
+        Tabs.Closed -= OnTabsClosed;
+    }
+}

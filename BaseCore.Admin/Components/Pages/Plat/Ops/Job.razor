@@ -1,0 +1,27 @@
+@page "/admin/plat/ops/job"
+
+<PageTitle>定时任务（全租户）</PageTitle>
+
+<EntityCrud Title="定时任务（全租户）"
+            Description="平台侧只读总览：各租户配置了哪些接口级定时任务、最近一次跑成什么样。任务的增删改在各租户后台自己的「运维管理 → 定时任务」里维护。"
+            Controller="PlatJob"
+            Entity="SysJob"
+            PermissionPrefix="plat_job"
+            SearchField="code"
+            SearchPlaceholder="按任务编码模糊查询"
+            PageSize="20"
+            AllowCreate="false"
+            AllowEdit="false"
+            AllowDelete="false"
+            AllowRecycle="false"
+            Fields="@Columns" />
+
+@code {
+    private static readonly string[] Columns =
+    {
+        "tenantId|租户", "code|任务编码", "name|任务名称", "core|归属核心",
+        "cron|Cron 表达式", "httpMethod|请求方法", "url|接口地址", "authTypeText|授权方式",
+        "isEnabled|启用|bool", "lastStatusText|最近结果", "lastRunTime|最近执行",
+        "nextRunTime|下次执行", "runCount|执行次数", "lastMessage|最近信息"
+    };
+}

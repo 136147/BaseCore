@@ -1,0 +1,44 @@
+@page "/admin/sys/menu"
+
+@*
+    左右结构：左边菜单树（带图标、可折叠）用来定位上级，右边只列当前节点的直接下级。
+    这样新增/编辑时的“上级菜单”就是下拉选择，不用再手填主键。
+*@
+<ExtAppDocLink />
+<TreeDetailPanel Title="菜单管理"
+                 Description="菜单树既驱动左侧导航，也定义权限码：按钮类型的 PermissionCode 形如 sys_user:add。"
+                 Controller="SysMenu"
+                 Entity="SysMenu"
+                 PermissionPrefix="sys_menu"
+                 SearchField="code"
+                 SearchPlaceholder="按菜单编码模糊查询"
+                 PageSize="20"
+                 Fields="@Columns"
+                 FormFields="@EditFields"
+                 LabelSpecs="@Labels"
+                 TreeTitle="菜单树"
+                 TreeExcludeField="type" />
+
+@code {
+    private static readonly string[] Columns =
+    {
+        "code|编码", "name|名称", "path|路由", "icon|图标|icon", "permissionCode|权限码", "appCode|所属应用",
+        "type|类型|select|||||dict:MENU_TYPE", "openMode|打开方式|select|||||dict:MENU_OPEN_MODE",
+        "isVisible|是否可见|bool", "isRefreshOnSwitch|切换时刷新|bool", "orderNo|排序"
+    };
+
+    private static readonly string[] EditFields =
+    {
+        "mstId|上级菜单|select|||SysMenu:id:name:type!=2", "code|编码|text||required", "name|名称|text||required",
+        "path|路由", "icon|图标|icon", "permissionCode|权限码",
+        "type|类型|select|||||dict:MENU_TYPE", "isVisible|是否可见|bool", "isRefreshOnSwitch|切换时刷新界面|bool", "orderNo|排序|number",
+        // 所属应用：只对「页签」有意义，留空=当前前端界面（内置 local）。
+        // 指向外部前端时，打开页面会先申请一次性票据（60 秒、单次、绑定来源），由对方兑换访问令牌。
+        "appCode|所属应用|select|||SysApp:code:name",
+        // 打开方式：页签打开=占用后台页签；新窗口打开=target=_blank 另开浏览器窗口，不占页签。
+        "openMode|打开方式|select|||||dict:MENU_OPEN_MODE",
+        "description|描述|textarea"
+    };
+
+    private static readonly string[] Labels = { "type=0=菜单,1=页签,2=按钮", "openMode=0=页签打开,1=新窗口打开" };
+}

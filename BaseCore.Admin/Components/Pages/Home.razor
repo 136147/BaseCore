@@ -1,0 +1,116 @@
+@page "/admin/home"
+@inject UiSessionAccessor SessionAccessor
+@inject UiApiClient Api
+
+<h1 class="h4 mb-4">首页</h1>
+
+<div class="row g-3">
+    <div class="col-md-6">
+        <div class="card h-100">
+            <div class="card-header">当前会话</div>
+            <div class="card-body">
+                @if (Session is null)
+                {
+                    <p class="text-muted mb-0">会话已失效，请重新登录。</p>
+                }
+                else
+                {
+                    <dl class="row mb-0">
+                        <dt class="col-4">身份</dt>
+                        <dd class="col-8">@(Session.IsPlatformUser ? "平台管理员" : "租户用户")</dd>
+                        <dt class="col-4">账号</dt>
+                        <dd class="col-8">@Session.Account</dd>
+                        <dt class="col-4">租户</dt>
+                        <dd class="col-8">@Session.TenantId</dd>
+                        <dt class="col-4">超管</dt>
+                        <dd class="col-8">@(Session.IsSuperAdmin ? "是（跳过按钮权限码判断）" : "否")</dd>
+                        <dt class="col-4">权限码</dt>
+                        <dd class="col-8">@Session.PermissionCodes.Count 个</dd>
+                    </dl>
+                }
+            </div>
+        </div>
+    </div>
+
+    <div class="col-md-6">
+        <div class="card h-100">
+            <div class="card-header">后端连通性</div>
+            <div class="card-body">
+                <p class="mb-2">
+                    界面配置：<strong>@(_profile?.Title ?? "未取到")</strong>
+                    <span class="text-muted">（版本 @(_profile?.Version ?? "-")）</span>
+                </p>
+                <p class="mb-2">导航菜单：<strong>@_menuCount</strong> 个顶层节点（来自 <code>/api/SysMenu/MyMenus</code>）</p>
+                @if (!string.IsNullOrWhiteSpace(_error))
+                {
+                    <div class="alert alert-warning py-2 mb-0">@_error</div>
+                }
+                <button class="btn btn-sm btn-outline-primary mt-3" @onclick="Reload">重新检测</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="card mt-3">
+    <div class="card-header">使用说明</div>
+    <div class="card-body">
+        <ul class="mb-0">
+            <li>数据一律通过框架 HTTP 接口读取，界面不直接注入服务/ORM（交互式渲染没有 HttpContext，直连会绕过租户过滤与权限码校验）。</li>
+            <li>令牌保存在服务端 Redis（<code>UiSession:{sid}</code>），浏览器只有 HttpOnly Cookie，脚本拿不到令牌。</li>
+            <li>菜单来自登录时缓存的 <code>MyMenus</code>；超管看全量，普通用户只看到被授权的节点（含祖先目录）。</li>
+        </ul>
+    </div>
+</div>
+
+@code {
+    private UiSession? Session { get; set; }
+
+    private UiProfileOut? _profile;
+    private int _menuCount;
+    private string? _error;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Session = await SessionAccessor.GetAsync();
+        _menuCount = Session?.Menus.Count ?? 0;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+        {
+            return;
+        }
+
+        // 静态预渲染阶段没有 HttpContext，取不到会话也调不了带令牌的接口，
+        // 因此数据统一放到首次交互式渲染之后加载。
+        Session ??= await SessionAccessor.GetAsync();
+        _menuCount = Session?.Menus.Count ?? 0;
+
+        var profile = await Api.PostAsync<UiProfileOut>("/api/Ui/Profile");
+        if (profile.Succeeded)
+        {
+            _profile = profile.Data;
+        }
+        else
+        {
+            _error = profile.Message;
+        }
+
+        StateHasChanged();
+    }
+
+    private async Task Reload()
+    {
+        _error = null;
+        var menus = await Api.PostAsync<List<MenuTreeOut>>("/api/SysMenu/MyMenus");
+        if (menus.Succeeded)
+        {
+            _menuCount = menus.Data?.Count ?? 0;
+        }
+        else
+        {
+            _error = menus.Message;
+        }
+    }
+}

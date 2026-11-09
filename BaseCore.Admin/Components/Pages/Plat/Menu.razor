@@ -1,0 +1,44 @@
+@page "/admin/plat/menu"
+
+@*
+    与系统菜单一致：左边树定位上级（带图标、可折叠），右边只列当前节点的直接下级。
+    “上级菜单”由原来的数字 ID 输入框改成下拉，选项来自平台菜单自身。
+*@
+<ExtAppDocLink />
+<TreeDetailPanel Title="平台菜单"
+                 Description="平台菜单同时定义平台权限码：按钮类型的 PermissionCode 形如 plat_admin:add。"
+                 Controller="PlatMenu"
+                 Entity="PlatMenu"
+                 PermissionPrefix="plat_menu"
+                 SearchField="code"
+                 SearchPlaceholder="按菜单编码模糊查询"
+                 PageSize="20"
+                 Fields="@Columns"
+                 FormFields="@EditFields"
+                 LabelSpecs="@Labels"
+                 TreeTitle="菜单树"
+                 TreeExcludeField="type" />
+
+@code {
+    private static readonly string[] Columns =
+    {
+        "code|编码", "name|名称", "path|路由", "icon|图标|icon", "permissionCode|权限码", "appCode|所属应用",
+        "type|类型|select|||||dict:MENU_TYPE", "openMode|打开方式|select|||||dict:MENU_OPEN_MODE",
+        "isVisible|是否可见|bool", "isRefreshOnSwitch|切换时刷新|bool", "orderNo|排序"
+    };
+
+    private static readonly string[] EditFields =
+    {
+        // 下拉选项来自平台菜单自身（id → name），避免用户不知道上级的 ID 是多少
+        "mstId|上级菜单|select|||PlatMenu:id:name:type!=2", "code|编码|text||required", "name|名称|text||required",
+        "path|路由", "icon|图标|icon", "permissionCode|权限码",
+        "type|类型|select|||||dict:MENU_TYPE", "isVisible|是否可见|bool", "isRefreshOnSwitch|切换时刷新界面|bool", "orderNo|排序|number",
+        // 所属应用：留空=当前前端界面；指向外部前端时，打开页面会先申请一次性票据，由对方兑换访问令牌
+        "appCode|所属应用|select|||SysApp:code:name",
+        // 打开方式：页签打开=占用后台页签；新窗口打开=另开浏览器窗口，不占页签
+        "openMode|打开方式|select|||||dict:MENU_OPEN_MODE",
+        "description|描述|textarea"
+    };
+
+    private static readonly string[] Labels = { "type=0=菜单,1=页签,2=按钮", "openMode=0=页签打开,1=新窗口打开" };
+}

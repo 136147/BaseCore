@@ -1,0 +1,172 @@
+@namespace BaseCore.Admin.Components.Shared
+
+@*
+    主子表（上下结构）：
+      · 上半部分主表、下半部分子表，各占当前区域高度 50%（由 .bc-master-detail 的 grid 两条 1fr 保证）；
+      · 点击主表某一行 → 子表按父键过滤并刷新；
+      · 子表没有搜索框（范围已经由主表选中限定），但仍然分页；
+      · 未选主表行时子表不查数据，避免一进页面先把整库子表捞一遍。
+    这是界面的统一规则，新页面只要是主子表就套这个组件，不要再各写一套“上下两块各自 EntityCrud”。
+*@
+<div class="bc-master-detail">
+    <div class="bc-md-pane">
+        <EntityCrud Title="@MasterTitle"
+                    Description="@MasterDescription"
+                    Controller="@MasterController"
+                    Entity="@MasterEntity"
+                    PermissionPrefix="@MasterPermissionPrefix"
+                    SearchField="@MasterSearchField"
+                    SearchPlaceholder="@MasterSearchPlaceholder"
+                    PageSize="@PageSize"
+                    Fields="@MasterFields"
+                    FormFields="@MasterFormFields"
+                    AllowSearch="@AllowMasterSearch"
+                    TableHeight="100%"
+                    RowSelected="OnMasterRowSelected"
+                    SelectedRowKey="@(_masterId?.ToString())"
+                    SelectFirstRowOnLoad="SelectFirstRowOnLoad"
+                    RowActions="MasterRowActions"
+                    AfterChanged="OnMasterChanged" />
+    </div>
+    <div class="bc-md-pane">
+        @if (_masterId is null)
+        {
+            <div class="bc-md-empty">在上半部分选中一行后，这里显示它的明细。</div>
+        }
+        else
+        {
+            <EntityCrud Title="@DetailTitle"
+                        Description="@DetailDescription"
+                        Controller="@DetailController"
+                        Entity="@DetailEntity"
+                        PermissionPrefix="@DetailPermissionPrefix"
+                        PageSize="@PageSize"
+                        AllowSearch="false"
+                        AllowQueryBar="false"
+                        FixedFilters="DetailFilters"
+                        RefreshKey="@_detailRefreshKey"
+                        TableHeight="100%"
+                        Fields="@DetailFields"
+                        FormFields="@DetailFormFields" />
+        }
+    </div>
+</div>
+
+@code {
+    /// <summary>主表标题</summary>
+    [Parameter, EditorRequired] public string MasterTitle { get; set; } = string.Empty;
+
+    /// <summary>主表说明</summary>
+    [Parameter] public string? MasterDescription { get; set; }
+
+    /// <summary>主表控制器（动态 API，如 SysOrder）</summary>
+    [Parameter, EditorRequired] public string MasterController { get; set; } = string.Empty;
+
+    /// <summary>主表实体名</summary>
+    [Parameter] public string? MasterEntity { get; set; }
+
+    /// <summary>主表权限前缀</summary>
+    [Parameter] public string? MasterPermissionPrefix { get; set; }
+
+    /// <summary>主表搜索字段</summary>
+    [Parameter] public string? MasterSearchField { get; set; }
+
+    /// <summary>主表搜索占位提示</summary>
+    [Parameter] public string? MasterSearchPlaceholder { get; set; }
+
+    /// <summary>主表列定义</summary>
+    [Parameter, EditorRequired] public string[] MasterFields { get; set; } = [];
+
+    /// <summary>主表表单字段</summary>
+    [Parameter] public string[]? MasterFormFields { get; set; }
+
+    /// <summary>主表是否允许搜索</summary>
+    [Parameter] public bool AllowMasterSearch { get; set; } = true;
+
+    /// <summary>
+    /// 主表每行的额外按钮（渲染在“编辑/删除”之前）。
+    /// 典型用法：导入配置页给每条配置加一个「下载模板」，因为模板是按配置编码生成的，
+    /// 页面上没有一个固定的 <c>TransferCode</c> 可以给工具栏按钮用。
+    /// </summary>
+    [Parameter] public RenderFragment<Dictionary<string, JsonElement>>? MasterRowActions { get; set; }
+
+    /// <summary>子表标题</summary>
+    [Parameter, EditorRequired] public string DetailTitle { get; set; } = string.Empty;
+
+    /// <summary>子表说明</summary>
+    [Parameter] public string? DetailDescription { get; set; }
+
+    /// <summary>子表控制器</summary>
+    [Parameter, EditorRequired] public string DetailController { get; set; } = string.Empty;
+
+    /// <summary>子表实体名</summary>
+    [Parameter] public string? DetailEntity { get; set; }
+
+    /// <summary>子表权限前缀</summary>
+    [Parameter] public string? DetailPermissionPrefix { get; set; }
+
+    /// <summary>子表列定义</summary>
+    [Parameter, EditorRequired] public string[] DetailFields { get; set; } = [];
+
+    /// <summary>子表表单字段</summary>
+    [Parameter] public string[]? DetailFormFields { get; set; }
+
+    /// <summary>子表里指向主表主键的字段名（等值过滤用，默认 mstId）</summary>
+    [Parameter] public string DetailParentField { get; set; } = "mstId";
+
+    /// <summary>每页条数（上下两块共用）</summary>
+    [Parameter] public int PageSize { get; set; } = 20;
+
+    /// <summary>
+    /// 首次加载后自动选中主表第一行（默认开）：刷新页面或重进页面时下半部分直接有数据，
+    /// 不用先手动点一次主表行。用户之后手动选择/清空都按用户的来。
+    /// </summary>
+    [Parameter] public bool SelectFirstRowOnLoad { get; set; } = true;
+
+    private decimal? _masterId;
+
+
+    private string? _detailRefreshKey;
+
+    /// <summary>子表过滤条件：未选中主表行时给一个不存在的父键，子表自然查不到数据</summary>
+    private IReadOnlyDictionary<string, object?> DetailFilters
+        => new Dictionary<string, object?> { [DetailParentField] = _masterId ?? -1m };
+
+    /// <summary>点主表某一行：记住主表主键，子表按 RefreshKey 变化自动重查</summary>
+    private void OnMasterRowSelected(Dictionary<string, System.Text.Json.JsonElement> row)
+    {
+        var id = ReadId(row);
+        if (id is null)
+        {
+            return;
+        }
+
+        _masterId = id;
+        // 同一个主键也要刷新：先清空再赋值，保证 RefreshKey 字符串确实变了
+        _detailRefreshKey = Guid.NewGuid().ToString("N");
+        StateHasChanged();
+    }
+
+    /// <summary>主表数据变了（新增/编辑/删除）：子表跟着重查，避免明细对不上</summary>
+    private void OnMasterChanged()
+    {
+        _detailRefreshKey = Guid.NewGuid().ToString("N");
+        StateHasChanged();
+    }
+
+    /// <summary>从行数据里取主键（number/string 两种都兼容）</summary>
+    private static decimal? ReadId(Dictionary<string, System.Text.Json.JsonElement> row)
+    {
+        if (!row.TryGetValue("id", out var element))
+        {
+            return null;
+        }
+
+        return element.ValueKind switch
+        {
+            System.Text.Json.JsonValueKind.Number when element.TryGetDecimal(out var number) => number,
+            System.Text.Json.JsonValueKind.String when decimal.TryParse(element.GetString(), out var parsed) => parsed,
+            _ => null
+        };
+    }
+}

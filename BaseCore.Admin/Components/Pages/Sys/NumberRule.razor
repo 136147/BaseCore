@@ -1,0 +1,604 @@
+@page "/admin/sys/number-rule"
+@inject UiApiClient Api
+@inject UiPermissionService Permissions
+@inject UiToastService Toast
+
+<EntityCrud Title="流水号规则"
+            Description="按规则生成业务单号；生成动作带 Redis 分布式锁 + 事务，并发下号码不重复。前缀/后缀支持两种占位符：① 日期占位符（按生成时刻动态替换），如 LG{yyyyMMdd} → LG20261101、{yyyyMMddHHmm} → 202611011430、{yyMMddHHmmss} → 261101143000、{yyyy年MM月} → 2026年11月；② 外部参数占位符，如 DDD{PARTCODE}，点“生成”后在弹窗里按解析出的参数名称逐行输入参数值（字典形式传给接口），未提供值的参数不会生成残缺号码。"
+            Controller="SysNumberRule"
+            Entity="SysNumberRule"
+            PermissionPrefix="sys_number_rule"
+            SearchField="code"
+            SearchPlaceholder="按规则编码模糊查询"
+            Fields="@Columns"
+            FormFields="@EditFields"
+            RefreshKey="@_refreshKey"
+            LabelSpecs="@Labels">
+    <RowActions Context="row">
+        @* 预览/生成各自独立授权：能看规则列表不代表能占用号码（生成会写入序号并落库） *@
+        @if (_canPreview)
+        {
+            <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => PreviewAsync(row)">预览</button>
+        }
+        @if (_canGenerate)
+        {
+            <button type="button" class="btn btn-sm btn-outline-success" data-action="generate" @onclick="() => OpenGenerateAsync(row)">生成</button>
+        }
+    </RowActions>
+</EntityCrud>
+
+@if (_genOpen)
+{
+    <div class="bc-modal-mask" @onclick="CloseGenerate">
+        <div class="bc-modal bc-gen-modal" data-gen-modal @onclick:stopPropagation="true">
+            <div class="bc-modal-head">
+                <div class="bc-gen-head">
+                    <h3>生成流水号</h3>
+                    <span class="bc-gen-code" data-gen-code>@_genCode</span>
+                </div>
+                <button type="button" class="btn btn-link" @onclick="CloseGenerate">关闭</button>
+            </div>
+            <div class="bc-modal-body">
+                @if (!string.IsNullOrWhiteSpace(_genError))
+                {
+                    <div class="bc-alert bc-alert-danger" data-gen-error>@_genError</div>
+                }
+
+                <div class="bc-gen-preview">
+                    <span class="bc-gen-preview-label">下一个号码</span>
+                    <strong class="bc-gen-preview-value" data-gen-sample>@(_genSample ?? "—")</strong>
+                    <span class="bc-gen-preview-hint">预览不占用序号，参数值改动后自动刷新</span>
+                </div>
+
+                @* 生成个数：一次生成多个连续号码（服务端 Redis INCRBY 原子取号，号码不重复、不跳号） *@
+                <div class="bc-gen-field">
+                    <div class="bc-gen-field-head">
+                        <label for="number-gen-count">生成个数</label>
+                        <span class="bc-muted">1 - N 个（不设上限，实际容量由规则「序号位数」决定）；生成后可在「流水号日志」页核对起止号码</span>
+                    </div>
+                    <div class="bc-gen-count-row">
+                        <input id="number-gen-count" type="number" class="form-control bc-gen-count" data-gen-count
+                               min="1" step="1"
+                               value="@_genCount"
+                               @onchange="e => OnCountChanged(e.Value?.ToString())" />
+                        <div class="bc-gen-quick">
+                            @foreach (var preset in CountPresets)
+                            {
+                                <button type="button" class="btn btn-sm btn-outline-secondary"
+                                        @onclick="() => SetCount(preset)">@CountText(preset)</button>
+                            }
+                        </div>
+                    </div>
+                </div>
+
+                @if (_genLoading)
+                {
+                    <div class="bc-muted">正在解析参数…</div>
+                }
+                else
+                {
+                    <div class="bc-gen-field">
+                        <div class="bc-gen-field-head">
+                            <span class="bc-gen-field-title">参数</span>
+                            <span class="bc-muted">前后缀里的 &#123;参数名&#125; 已自动列出，参数值请逐行填写</span>
+                        </div>
+                        <div class="bc-table-wrap">
+                        <table class="bc-table">
+                            <thead>
+                                <tr>
+                                    <th>参数名称</th>
+                                    <th>参数值</th>
+                                    <th></th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @if (_genParams.Count == 0)
+                                {
+                                    <tr>
+                                        <td colspan="3" class="bc-muted">该规则没有参数占位符，可直接生成。</td>
+                                    </tr>
+                                }
+                                else
+                                {
+                                    @foreach (var p in _genParams)
+                                    {
+                                        <tr>
+                                            <td>
+                                                <input class="form-control" data-gen-param-name
+                                                       value="@p.Name"
+                                                       disabled="@p.Locked"
+                                                       placeholder="参数名称"
+                                                       @onchange="e => OnNameChanged(p, e.Value?.ToString())" />
+                                            </td>
+                                            <td>
+                                                <input class="form-control" data-gen-param-value
+                                                       value="@p.Value"
+                                                       placeholder="请输入参数值"
+                                                       @onchange="async e => await OnValueChangedAsync(p, e.Value?.ToString())" />
+                                            </td>
+                                            <td>
+                                                @if (!p.Locked)
+                                                {
+                                                    <button type="button" class="btn btn-sm btn-link" data-gen-param-remove
+                                                            @onclick="() => RemoveParam(p)">
+                                                        删除
+                                                    </button>
+                                                }
+                                            </td>
+                                        </tr>
+                                    }
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+
+                        <button type="button" class="btn btn-sm btn-outline-secondary" data-gen-add @onclick="AddParam">新增参数行</button>
+                    </div>
+
+                    @if (!string.IsNullOrWhiteSpace(_genResult))
+                    {
+                        <div class="bc-alert bc-alert-info bc-gen-result" data-gen-result>@_genResult</div>
+                    }
+                }
+            </div>
+            <div class="bc-modal-foot">
+                <button type="button" class="btn btn-outline-secondary" @onclick="CloseGenerate">取消</button>
+                <button type="button" class="btn btn-primary" data-gen-confirm
+                        disabled="@(_genSaving || _genLoading)"
+                        @onclick="ConfirmGenerateAsync">
+                    @(_genSaving ? "生成中…" : "确认生成")
+                </button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private static readonly string[] Columns =
+    {
+        "code|规则编码", "name|规则名称", "prefix|前缀", "suffix|后缀", "sequenceDigit|位数",
+        "resetType|重置方式|select|||||dict:RESET_TYPE", "lastNumber|最后号码", "nowSeq|当前序号"
+    };
+
+    private static readonly string[] EditFields =
+    {
+        "code|规则编码|text||required", "name|规则名称|text||required", "prefix|前缀", "suffix|后缀",
+        "sequenceDigit|位数|number|", "startSequence|起始序号|number",
+        "resetType|重置方式|select|||||dict:RESET_TYPE", "description|描述|textarea"
+    };
+    private static readonly string[] Labels = { "resetType=0=不重置,1=每日,2=每月,3=每年" };
+
+    /// <summary>生成结果在弹窗里最多铺多少个号码，超过只显示「起始号 ~ 结束号」</summary>
+    private const int MaxDisplayNumbers = 100;
+
+    /// <summary>生成个数上限：界面显示「1 - N 个」，不设固定上限（服务端用 Redis INCRBY 原子占用，
+    /// 真正的容量上限由规则「序号位数」决定，例如 9 位最多 999,999,999 个）</summary>
+    private const int GenCountMax = int.MaxValue;
+
+    /// <summary>生成个数的快捷档位</summary>
+    private static readonly int[] CountPresets = { 1, 100, 1_000, 10_000, 100_000, 1_000_000 };
+
+    /// <summary>按钮级权限：预览号码（sys_number_rule:preview）</summary>
+    private bool _canPreview;
+
+    /// <summary>按钮级权限：生成号码（sys_number_rule:generate）</summary>
+    private bool _canGenerate;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _canPreview = await Permissions.CanAsync("sys_number_rule", "preview");
+        _canGenerate = await Permissions.CanAsync("sys_number_rule", "generate");
+    }
+
+    /// <summary>列表刷新标记：生成号码后自增，「最后号码 / 当前序号」两列立刻更新</summary>
+    private string _refreshKey = "0";
+
+    // ===== 生成弹窗状态 =====
+    private bool _genOpen;
+    private bool _genLoading;
+    private bool _genSaving;
+    private string? _genCode;
+    private string? _genPrefix;
+    private string? _genSuffix;
+    private int _genDigit = 6;
+    private int _genStart = 1;
+
+    /// <summary>弹窗里的「生成个数」，默认 1（与旧行为一致）</summary>
+    private int _genCount = 1;
+    private string? _genSample;
+    private string? _genError;
+    private string? _genResult;
+    private List<ParamRow> _genParams = new();
+
+    /// <summary>弹窗里的一行参数：名称 + 值；从规则前后缀解析出来的名称不允许改名（Locked）</summary>
+    private sealed class ParamRow
+    {
+        public string Name { get; set; } = string.Empty;
+        public string Value { get; set; } = string.Empty;
+        public bool Locked { get; set; }
+    }
+
+    private async Task PreviewAsync(Dictionary<string, JsonElement> row)
+    {
+        var body = new Dictionary<string, object?>
+        {
+            ["prefix"] = ReadText(row, "prefix"),
+            ["suffix"] = ReadText(row, "suffix"),
+            ["sequenceDigit"] = ReadInt(row, "sequenceDigit") ?? 6,
+            ["startSequence"] = ReadInt(row, "startSequence") ?? 1
+        };
+
+        var result = await Api.PostAsync<JsonElement>("/api/SysNumberRule/Preview", body);
+        if (!result.Succeeded)
+        {
+            Toast.Danger("预览失败：" + result.Message);
+            return;
+        }
+
+        var sample = GetString(result.Data, "sample");
+        var error = GetString(result.Data, "error");
+
+        if (string.IsNullOrWhiteSpace(error))
+        {
+            Toast.Show($"预览号码：{sample}（占位符按今天日期替换，不占用序号）");
+        }
+        else
+        {
+            Toast.Danger("预览失败：" + error);
+        }
+    }
+
+    /// <summary>点「生成」：先按规则前后缀解析出参数名，再打开弹窗让用户逐行填参数值</summary>
+    private async Task OpenGenerateAsync(Dictionary<string, JsonElement> row)
+    {
+        _genCode = ReadText(row, "code");
+        _genPrefix = ReadText(row, "prefix");
+        _genSuffix = ReadText(row, "suffix");
+        _genDigit = ReadInt(row, "sequenceDigit") ?? 6;
+        _genStart = ReadInt(row, "startSequence") ?? 1;
+        _genCount = 1;
+        _genParams = new List<ParamRow>();
+        _genSample = null;
+        _genError = null;
+        _genResult = null;
+        _genSaving = false;
+        _genOpen = true;
+
+        if (string.IsNullOrWhiteSpace(_genCode))
+        {
+            _genError = "该规则没有编码，无法生成。";
+            return;
+        }
+
+        await ReloadParamsAsync();
+    }
+
+    private void CloseGenerate()
+    {
+        _genOpen = false;
+        _genParams.Clear();
+        _genSample = null;
+        _genError = null;
+        _genResult = null;
+    }
+
+    /// <summary>调预览接口：拿参数名称列表（自动填“参数名称”列）+ 当前样例号码</summary>
+    private async Task ReloadParamsAsync()
+    {
+        _genLoading = true;
+        var result = await Api.PostAsync<JsonElement>("/api/SysNumberRule/Preview", BuildPreviewBody());
+        _genLoading = false;
+
+        if (!result.Succeeded)
+        {
+            _genError = "解析参数失败：" + result.Message;
+            return;
+        }
+
+        _genError = GetString(result.Data, "error");
+        _genSample = GetString(result.Data, "sample");
+
+        // 参数名称列由接口解析结果填充；用户已有的（手工加的行）保留，值也保留
+        foreach (var name in GetStringList(result.Data, "parameters"))
+        {
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                continue;
+            }
+
+            var exists = _genParams.Any(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
+            if (!exists)
+            {
+                _genParams.Add(new ParamRow { Name = name.Trim(), Locked = true });
+            }
+        }
+
+        // 已经填过值的行，重新按实际参数值刷新样例号码
+        if (_genParams.Any(p => !string.IsNullOrWhiteSpace(p.Value)))
+        {
+            await RefreshSampleAsync();
+        }
+    }
+
+    /// <summary>参数值变化后只刷新样例号码，不重建参数行（避免正在输入的值被覆盖）</summary>
+    private async Task RefreshSampleAsync()
+    {
+        var result = await Api.PostAsync<JsonElement>("/api/SysNumberRule/Preview", BuildPreviewBody());
+        if (!result.Succeeded)
+        {
+            _genError = "预览失败：" + result.Message;
+            return;
+        }
+
+        _genError = GetString(result.Data, "error");
+        _genSample = GetString(result.Data, "sample");
+    }
+
+    private Dictionary<string, object?> BuildPreviewBody()
+    {
+        return new Dictionary<string, object?>
+        {
+            ["prefix"] = _genPrefix,
+            ["suffix"] = _genSuffix,
+            ["sequenceDigit"] = _genDigit,
+            ["startSequence"] = _genStart,
+            ["params"] = BuildParams()
+        };
+    }
+
+    /// <summary>把参数行组装成字典 {参数名: 参数值}（空名称忽略，值原样传，由后端判定缺失）</summary>
+    private Dictionary<string, string> BuildParams()
+    {
+        var dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var param in _genParams)
+        {
+            var name = param.Name?.Trim();
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                continue;
+            }
+
+            dict[name] = param.Value?.Trim() ?? string.Empty;
+        }
+
+        return dict;
+    }
+
+    private void AddParam()
+    {
+        _genParams.Add(new ParamRow { Name = string.Empty, Locked = false });
+    }
+
+    private void RemoveParam(ParamRow param)
+    {
+        _genParams.Remove(param);
+    }
+
+    /// <summary>生成个数输入变化：夹到 1..GenCountMax，非法输入回落到 1</summary>
+    private void OnCountChanged(string? value)
+    {
+        _genCount = NormalizeCount(value);
+        _genResult = null;
+    }
+
+    /// <summary>快捷档位：点一下把生成个数改成预设值</summary>
+    private void SetCount(int preset)
+    {
+        _genCount = Math.Clamp(preset, 1, GenCountMax);
+        _genResult = null;
+    }
+
+    /// <summary>个数的展示文案（10,000,000 这种带千分位，避免一长串数字看错位）</summary>
+    private static string CountText(int count) => count.ToString("N0");
+
+    /// <summary>把界面上的个数换算成合法整数（空/非数字/越界都收敛到区间内）</summary>
+    private static int NormalizeCount(string? value)
+    {
+        return int.TryParse(value?.Trim(), out var count) ? Math.Clamp(count, 1, GenCountMax) : 1;
+    }
+
+    private void OnNameChanged(ParamRow param, string? value)
+    {
+        if (!param.Locked)
+        {
+            param.Name = value?.Trim() ?? string.Empty;
+        }
+    }
+
+    private async Task OnValueChangedAsync(ParamRow param, string? value)
+    {
+        param.Value = value?.Trim() ?? string.Empty;
+        _genResult = null;
+        await RefreshSampleAsync();
+    }
+
+    private async Task ConfirmGenerateAsync()
+    {
+        _genError = null;
+        _genResult = null;
+
+        // 输入框没失焦就点确认时 onchange 可能还没跑：这里再收敛一次，别把 0 或超大值发给服务端
+        _genCount = NormalizeCount(_genCount.ToString());
+
+        if (string.IsNullOrWhiteSpace(_genCode))
+        {
+            _genError = "该规则没有编码，无法生成。";
+            return;
+        }
+
+        // 前端先自查一遍空值：参数名有、值没填，就别发请求
+        foreach (var param in _genParams)
+        {
+            if (!string.IsNullOrWhiteSpace(param.Name) && string.IsNullOrWhiteSpace(param.Value))
+            {
+                _genError = $"参数 {param.Name.Trim()} 的值不能为空！";
+                return;
+            }
+        }
+
+        _genSaving = true;
+        var result = await Api.PostAsync<JsonElement>("/api/SysNumberRule/Generate", new Dictionary<string, object?>
+        {
+            ["code"] = _genCode,
+            ["count"] = _genCount,
+            ["params"] = BuildParams()
+        });
+        _genSaving = false;
+
+        if (!result.Succeeded)
+        {
+            _genError = "生成失败：" + result.Message;
+            return;
+        }
+
+        var numbers = GetStringList(result.Data, "numbers");
+        var total = GetInt(result.Data, "count") ?? numbers.Count;
+
+        // 一次生成几十万、上千万条时不在弹窗里铺全部号码（几百万字符的 DOM 会把页面直接卡死）：
+        // 超过 MaxDisplayNumbers 只显示「起始号 ~ 结束号」，明细去「流水号日志」页按起止号码核对。
+        // 数量很大时服务端本身也不回传 numbers（NumbersTruncated=true），所以起止号优先取 startNumber/endNumber。
+        string text;
+        if (total > MaxDisplayNumbers)
+        {
+            var first = GetString(result.Data, "startNumber");
+            var last = GetString(result.Data, "endNumber");
+            if (string.IsNullOrWhiteSpace(first) && numbers.Count > 0)
+            {
+                first = numbers[0];
+            }
+
+            if (string.IsNullOrWhiteSpace(last) && numbers.Count > 0)
+            {
+                last = numbers[^1];
+            }
+
+            text = $"{first} ~ {last}";
+        }
+        else
+        {
+            text = numbers.Count switch
+            {
+                0 => result.Data.ToString(),
+                <= 10 => string.Join("、", numbers),
+                _ => string.Join("、", numbers.Take(5)) + $" … {numbers[^1]}"
+            };
+        }
+
+        _genResult = total > 1 ? $"已生成 {CountText(total)} 个号码：{text}" : $"已生成号码：{text}";
+        // Toast 只报结果摘要（一次生成几十个时把号码全塞进右下角会撑成一长条），号码明细留在弹窗里看
+        Toast.Success(total > 1 ? $"已生成 {CountText(total)} 个号码。" : $"已生成号码：{text}");
+        _refreshKey = Guid.NewGuid().ToString("N");
+        await RefreshSampleAsync();
+    }
+
+    /// <summary>读行里的文本（number/string 都兼容）</summary>
+    private static string? ReadText(Dictionary<string, JsonElement> row, string name)
+    {
+        if (!row.TryGetValue(name, out var element))
+        {
+            return null;
+        }
+
+        return element.ValueKind switch
+        {
+            JsonValueKind.String => element.GetString(),
+            JsonValueKind.Number => element.ToString(),
+            JsonValueKind.Null or JsonValueKind.Undefined => null,
+            _ => element.ToString()
+        };
+    }
+
+    /// <summary>读行里的整数</summary>
+    private static int? ReadInt(Dictionary<string, JsonElement> row, string name)
+    {
+        if (!row.TryGetValue(name, out var element))
+        {
+            return null;
+        }
+
+        if (element.ValueKind == JsonValueKind.Number && element.TryGetInt32(out var number))
+        {
+            return number;
+        }
+
+        return element.ValueKind == JsonValueKind.String && int.TryParse(element.GetString(), out var parsed) ? parsed : null;
+    }
+
+    /// <summary>按下标取 JSON 属性（后端序列化大小写可能不同，统一忽略大小写）</summary>
+    private static bool TryGetProperty(JsonElement data, string name, out JsonElement value)
+    {
+        if (data.ValueKind == JsonValueKind.Object)
+        {
+            if (data.TryGetProperty(name, out value))
+            {
+                return true;
+            }
+
+            foreach (var property in data.EnumerateObject())
+            {
+                if (string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase))
+                {
+                    value = property.Value;
+                    return true;
+                }
+            }
+        }
+
+        value = default;
+        return false;
+    }
+
+    private static string? GetString(JsonElement data, string name)
+    {
+        if (!TryGetProperty(data, name, out var value))
+        {
+            return null;
+        }
+
+        return value.ValueKind switch
+        {
+            JsonValueKind.String => value.GetString(),
+            JsonValueKind.Null or JsonValueKind.Undefined => null,
+            _ => value.ToString()
+        };
+    }
+
+    /// <summary>按下标取整数（number/字符串都兼容，取不到返回 null）</summary>
+    private static int? GetInt(JsonElement data, string name)
+    {
+        if (!TryGetProperty(data, name, out var value))
+        {
+            return null;
+        }
+
+        return value.ValueKind switch
+        {
+            JsonValueKind.Number => value.TryGetInt32(out var number) ? number : null,
+            JsonValueKind.String => int.TryParse(value.GetString(), out var parsed) ? parsed : null,
+            _ => null
+        };
+    }
+
+    private static List<string> GetStringList(JsonElement data, string name)
+    {
+        var list = new List<string>();
+        if (!TryGetProperty(data, name, out var value) || value.ValueKind != JsonValueKind.Array)
+        {
+            return list;
+        }
+
+        foreach (var item in value.EnumerateArray())
+        {
+            if (item.ValueKind == JsonValueKind.String)
+            {
+                var text = item.GetString();
+                if (!string.IsNullOrWhiteSpace(text))
+                {
+                    list.Add(text);
+                }
+            }
+        }
+
+        return list;
+    }
+}

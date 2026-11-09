@@ -1,0 +1,68 @@
+@page "/admin/plat/basedata/param"
+@implements IAsyncDisposable
+@inject UiApiClient Api
+
+@*
+    基础数据 → 数据字典：模板租户的字典类型树 + 字典项。
+    枚举字典（模块 → 枚举类型 → 枚举值）由启动时的 DBSeedService.EnsureEnumDictionaries 自动补齐，
+    这里既能直接改文案，也能补业务自定义的字典。
+*@
+<BaseDataNotice Text="维护的是模板的数据字典：用户状态、租户状态这类枚举值由系统启动时自动补齐，可在此改名。" />
+
+<TreeDetailPanel Title="基础数据 · 数据字典"
+                 Description="左边选字典类型，右边维护该类型下的字典项：Value 是入库值，Name 是显示文案。"
+                 Controller="SysParam"
+                 Entity="SysParam"
+                 PermissionPrefix="sys_param"
+                 SearchField="code"
+                 SearchPlaceholder="按字典项编码模糊查询"
+                 PageSize="20"
+                 Fields="@ItemColumns"
+                 FormFields="@ItemEditFields"
+                 TreeTitle="字典类型"
+                 TreeController="SysParamType"
+                 TreeNameField="name"
+                 TreeIconField=""
+                 TreeParentField="mstId"
+                 ParentFilterField="mstId"
+                 RootLabel="顶级类型"
+                 RootIcon="fa-solid fa-book"
+                 CurrentLabelPrefix="当前类型"
+                 RootIncludesDescendants="true"
+                 AllowTreeEdit="true"
+                 TransferCode="sys_param_item"
+                 TreeTransferCode="sys_param" />
+
+@code {
+    // 身份开关归属标记：见 DisposeAsync 里的说明
+    private readonly string _actTenantOwner = "basedata-" + System.Guid.NewGuid().ToString("N");
+    private static readonly string[] ItemColumns =
+    {
+        "code|字典编码", "name|显示名称", "value|字典值", "description|描述"
+    };
+
+    private static readonly string[] ItemEditFields =
+    {
+        "mstId|所属类型|select||required|SysParamType:id:name", "code|字典编码|text||required", "name|显示名称|text||required",
+        "value|字典值||required", "description|描述|textarea"
+    };
+
+    /// <inheritdoc />
+    protected override void OnInitialized()
+    {
+        Api.ActTenantId = "BASEDATA";
+        Api.ActTenantOwner = _actTenantOwner;
+    }
+
+    /// <summary>离开页面必须清掉身份开关</summary>
+    public ValueTask DisposeAsync()
+    {
+        // 只有归属仍是自己时才清：基础数据页之间跳转时旧页面在新页面之后 Dispose，无脑清空会让列表变空
+        if (string.Equals(Api.ActTenantOwner, _actTenantOwner, StringComparison.Ordinal))
+        {
+            Api.ActTenantId = null;
+            Api.ActTenantOwner = null;
+        }
+        return ValueTask.CompletedTask;
+    }
+}

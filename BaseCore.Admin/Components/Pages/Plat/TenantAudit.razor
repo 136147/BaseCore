@@ -1,0 +1,48 @@
+@page "/admin/plat/tenant-audit"
+@using BaseCore.Admin.Components.Shared
+@inject UiToastService Toast
+
+<EntityCrud Title="租户审核"
+            Description="只列「待审核」的租户：审核通过时同时设置有效期，驳回必须填写原因；启用、禁用、修改有效期请到「租户管理」页操作。"
+            Controller="PlatTenant"
+            Entity="SysTenant"
+            PermissionPrefix="plat_tenant"
+            SearchField="name"
+            SearchPlaceholder="按租户名模糊查询"
+            Fields="@Columns"
+            AllowCreate="false"
+            AllowEdit="false"
+            AllowDelete="false"
+            FixedFilters="@AuditFilters"
+            RefreshKey="@_refreshKey">
+    <RowActions Context="row">
+        @* 审核页只有两个决定：审核通过（设有效期）、驳回（填原因） *@
+        <TenantStatusActions Row="row" AuditOnly="true" OnChanged="ReloadAsync" />
+    </RowActions>
+</EntityCrud>
+
+@code {
+    /// <summary>审核工作台只看申请信息：状态恒为「待审核」，有效期/永久有效/试用到期都还没有意义</summary>
+    private static readonly string[] Columns =
+    {
+        "code|租户编码", "name|租户名称", "contactPerson|联系人", "contactPhone|联系电话",
+        "contactEmail|联系邮箱", "remark|备注"
+    };
+
+    /// <summary>固定过滤：只拉待审核（status == 0）的租户，通过/驳回后行会自动消失</summary>
+    private static readonly IReadOnlyDictionary<string, object?> AuditFilters = new Dictionary<string, object?>
+    {
+        ["status"] = 0
+    };
+
+    /// <summary>列表刷新标记：状态流转后自增，让列表与按钮显隐立刻跟上</summary>
+    private string _refreshKey = "0";
+
+    /// <summary>状态流转成功后刷新列表</summary>
+    private Task ReloadAsync()
+    {
+        _refreshKey = Guid.NewGuid().ToString("N");
+        Toast.Success("状态已更新。");
+        return Task.CompletedTask;
+    }
+}

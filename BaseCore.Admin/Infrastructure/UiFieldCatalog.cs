@@ -1,0 +1,339 @@
+using System.Text.Json;
+
+namespace BaseCore.Admin.Infrastructure
+{
+    /// <summary>
+    /// 通用表格/表单的“字段”描述：标题、控件类型、候选值、是否必填。
+    /// </summary>
+    public sealed class UiFieldDefinition
+    {
+        /// <summary>JSON 属性名（camelCase）</summary>
+        public string Name { get; init; } = string.Empty;
+
+        /// <summary>界面标题</summary>
+        public string Title { get; init; } = string.Empty;
+
+        /// <summary>控件类型：text/number/bool/date/datetime/textarea/select/password</summary>
+        public string Kind { get; init; } = "text";
+
+        /// <summary>是否必填</summary>
+        public bool Required { get; init; }
+
+        /// <summary>
+        /// 只在“编辑”时显示的字段（规格第 7 段写 <c>edit</c>）。
+        /// 典型用法：新增用户时密码由系统取「默认密码」，编辑时才允许改密码。
+        /// </summary>
+        public bool EditOnly { get; init; }
+
+        /// <summary>候选值（值 → 显示文本），用于 bool/select 与只读展示</summary>
+        public IReadOnlyList<KeyValuePair<string, string>> Options { get; init; } = Array.Empty<KeyValuePair<string, string>>();
+
+        /// <summary>
+        /// 候选项来源（仅 multiselect 用）：形如 <c>SysRole</c>、<c>SysRole:id:name</c>，
+        /// 表示到 <c>/api/{Controller}/List</c> 拉候选项，取值列/显示列默认 id/name。
+        /// </summary>
+        public string? Source { get; init; }
+
+        /// <summary>
+        /// 数据字典类型编码（规格第 8 段写 <c>dict:USER_STATUS</c>）。
+        /// 有值时查询行的下拉候选项取字典项，而不是页面手写的 <see cref="Options"/>，
+        /// 这样“状态”这类列筛出来的一定是字典里维护的那几个值。
+        /// </summary>
+        public string? DictType { get; init; }
+
+        /// <summary>
+        /// 输入长度上限（来自实体列长度，0 表示未声明）；前端据此生成 maxlength，避免数据库 22001 原文透出。
+        /// </summary>
+        public int MaxLength { get; init; }
+
+        /// <summary>来源接口的取值列</summary>
+        public string SourceValueField => SourceParts.Length > 1 ? SourceParts[1] : "id";
+
+        /// <summary>来源接口的显示列</summary>
+        public string SourceTextField => SourceParts.Length > 2 ? SourceParts[2] : "name";
+
+        private string[] SourceParts => (Source ?? string.Empty).Split(':', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+    }
+
+    /// <summary>
+    /// 字段目录：字段规格解析、隐藏列判定、常用列的中文标题、值的格式化。
+    /// </summary>
+    /// <remarks>
+    /// 设计取舍：界面不引用框架模型程序集，字段就靠“接口返回的 JSON 键 + 少量规格”推导，
+    /// 这样实体加列后列表页自动多一列，不用每加一个字段就改一次界面。
+    /// </remarks>
+    public static class UiFieldCatalog
+    {
+        /// <summary>永远不上表格/表单的公共列</summary>
+        private static readonly HashSet<string> InternalColumns = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "id", "tenantId", "orgId", "isDeleted", "createdId", "updatedId", "createdTime", "updatedTime",
+            "rowIndex", "att1", "att2", "att3", "num1", "num2", "num3", "date1", "date2", "date3",
+            "createdUser", "updatedUser", "children", "mstId", "version", "salt"
+        };
+
+        /// <summary>常用列的中文标题（没有登记的列直接显示原名）</summary>
+        private static readonly Dictionary<string, string> Titles = new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["userCode"] = "账号",
+            ["userName"] = "姓名",
+            ["nickName"] = "昵称",
+            ["email"] = "邮箱",
+            ["phone"] = "手机号",
+            ["password"] = "密码",
+            ["status"] = "状态",
+            ["userType"] = "用户类型",
+            ["gender"] = "性别",
+            ["code"] = "编码",
+            ["name"] = "名称",
+            ["title"] = "标题",
+            ["permissionCode"] = "权限码",
+            ["path"] = "路由",
+            ["icon"] = "图标",
+            ["type"] = "类型",
+            ["isVisible"] = "是否可见",
+            ["isEnabled"] = "是否启用",
+            ["isSuperAdmin"] = "超级管理员",
+            ["isCustom"] = "自定义",
+            ["orderNo"] = "排序",
+            ["description"] = "描述",
+            ["remark"] = "备注",
+            ["url"] = "地址",
+            ["value"] = "值",
+            ["prefix"] = "前缀",
+            ["codePrefix"] = "编码前缀",
+            ["sequenceDigit"] = "位数",
+            ["resetType"] = "重置方式",
+            ["currentValue"] = "当前值",
+            ["orgCode"] = "组织编码",
+            ["orgName"] = "组织名称",
+            ["parentId"] = "上级",
+            ["tenantCode"] = "租户编码",
+            ["tenantName"] = "租户名称",
+            ["dbConnectionString"] = "数据库连接",
+            ["roleName"] = "角色名称",
+            ["roleCode"] = "角色编码",
+            ["menuId"] = "菜单",
+            ["roleId"] = "角色",
+            ["userId"] = "用户",
+            ["fileKey"] = "文件键",
+            ["fileName"] = "文件名",
+            ["fileSize"] = "大小",
+            ["extension"] = "扩展名",
+            ["bizType"] = "业务类型",
+            ["bizId"] = "业务标识",
+            ["isPublic"] = "是否公开",
+            ["provider"] = "存储方式",
+            ["storageProvider"] = "存储方式",
+            ["bucket"] = "存储桶",
+            ["originalName"] = "原始文件名",
+            ["contentType"] = "内容类型",
+            ["sha256"] = "SHA256",
+            ["size"] = "字节大小",
+            ["fieldName"] = "字段名",
+            ["displayName"] = "显示名",
+            ["fieldType"] = "字段类型",
+            ["columnWidth"] = "列宽",
+            ["isRequired"] = "必填",
+            ["expiresTime"] = "过期时间",
+            ["loginTime"] = "登录时间",
+            ["loginIp"] = "登录 IP",
+            ["deviceType"] = "设备类型"
+        };
+
+        /// <summary>是否为内部列（不上表格、不进表单）</summary>
+        public static bool IsInternal(string name) => InternalColumns.Contains(name);
+
+        /// <summary>取标题：优先用页面显式规格，其次内置中文，最后原文</summary>
+        public static string TitleOf(string name) => Titles.TryGetValue(name, out var title) ? title : name;
+
+        /// <summary>
+        /// 列表里「日期+时间」的默认显示格式。只有用户没在列设置里改过才用它——
+        /// 需求要的是秒级时间（2026-11-06 21:17:35），不是分钟。
+        /// </summary>
+        public const string DefaultDateTimeFormat = "yyyy-MM-dd HH:mm:ss";
+
+        /// <summary>把 JSON 值渲染成只读文本</summary>
+        /// <param name="dateFormat">
+        /// 用户给这一列设置的时间格式；为空表示按默认（日期列 <c>yyyy-MM-dd</c>、日期时间列 <see cref="DefaultDateTimeFormat"/>）。
+        /// </param>
+        public static string Format(UiFieldDefinition? field, JsonElement value, string? dateFormat = null)
+        {
+            var raw = RawOf(value);
+            if (raw is null)
+            {
+                return "—";
+            }
+
+            if (field is not null)
+            {
+                var hit = field.Options.FirstOrDefault(x => string.Equals(x.Key, raw, StringComparison.OrdinalIgnoreCase));
+                if (!string.IsNullOrEmpty(hit.Key))
+                {
+                    return hit.Value;
+                }
+            }
+
+            if (value.ValueKind == JsonValueKind.True)
+            {
+                return "是";
+            }
+
+            if (value.ValueKind == JsonValueKind.False)
+            {
+                return "否";
+            }
+
+            if (value.ValueKind == JsonValueKind.String && DateTime.TryParse(raw, out var time) && raw.Contains('-'))
+            {
+                var custom = dateFormat?.Trim();
+                if (!string.IsNullOrEmpty(custom))
+                {
+                    // 老偏好里可能存了「qqq/@@@」这种占位符都没有的格式（.NET 不抛异常、原样输出），
+                    // 这时退回默认格式，别让整列显示成垃圾串
+                    try
+                    {
+                        var text = time.ToString(custom);
+                        if (!string.IsNullOrWhiteSpace(text) && text.Any(char.IsDigit))
+                        {
+                            return text;
+                        }
+                    }
+                    catch (FormatException)
+                    {
+                        // 落到下面的默认格式
+                    }
+
+                    return time.ToString(DefaultDateTimeFormat);
+                }
+
+                // 只到日的字段（yyyy-MM-dd）别被塞进 00:00:00，那会让“日期”列看起来像“日期时间”列
+                var format = raw.Length <= 10 ? "yyyy-MM-dd" : DefaultDateTimeFormat;
+
+                try
+                {
+                    return time.ToString(format);
+                }
+                catch (FormatException)
+                {
+                    // 理论不会发生（内置格式），兜底防止整张表报错
+                    return time.ToString(DefaultDateTimeFormat);
+                }
+            }
+
+            return raw;
+        }
+
+        /// <summary>把 JSON 值渲染成可编辑的字符串</summary>
+        public static string? RawOf(JsonElement value)
+        {
+            return value.ValueKind switch
+            {
+                JsonValueKind.Null or JsonValueKind.Undefined => null,
+                JsonValueKind.String => value.GetString(),
+                JsonValueKind.True => "true",
+                JsonValueKind.False => "false",
+                JsonValueKind.Number => value.GetRawText(),
+                _ => value.GetRawText()
+            };
+        }
+
+        /// <summary>把表单里的字符串还原成 JSON 值（数字/布尔/null 分别还原）</summary>
+        public static object? ToJsonValue(string? text, string kind)
+        {
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                return null;
+            }
+
+            switch (kind)
+            {
+                case "bool":
+                case "switch":
+                    return string.Equals(text, "true", StringComparison.OrdinalIgnoreCase) || text == "1" || text == "是";
+                case "number":
+                    return decimal.TryParse(text, out var number) ? number : text;
+                case "select":
+                    // 下拉框的取值多半是枚举数字（0=未审核…），后端枚举不接受数字字符串，这里还原成数字；
+                    // 不是数字的选择（如编码类）仍按字符串提交。
+                    return decimal.TryParse(text, out var option) ? option : text;
+                default:
+                    return text;
+            }
+        }
+
+        /// <summary>从普通文本猜控件类型（列表返回后用于自动生成表单）</summary>
+        public static string GuessKind(JsonElement value) => value.ValueKind switch
+        {
+            JsonValueKind.True or JsonValueKind.False => "bool",
+            JsonValueKind.Number => "number",
+            _ => "text"
+        };
+
+        /// <summary>
+        /// 解析页面传来的字段规格：<c>name|标题|kind|1=正常,2=禁用|required|来源</c>。
+        /// 只有 name 必填，其余可省略；来源只对 multiselect 有意义（如 <c>SysRole:id:name</c>）。
+        /// </summary>
+        public static UiFieldDefinition? Parse(string? spec)
+        {
+            if (string.IsNullOrWhiteSpace(spec))
+            {
+                return null;
+            }
+
+            var parts = spec.Split('|');
+            var name = parts[0].Trim();
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                return null;
+            }
+
+            var title = parts.Length > 1 && !string.IsNullOrWhiteSpace(parts[1]) ? parts[1].Trim() : TitleOf(name);
+            var kind = parts.Length > 2 && !string.IsNullOrWhiteSpace(parts[2]) ? parts[2].Trim().ToLowerInvariant() : "text";
+            var options = parts.Length > 3 ? ParseOptions(parts[3]) : new List<KeyValuePair<string, string>>();
+            var required = parts.Length > 4 && string.Equals(parts[4].Trim(), "required", StringComparison.OrdinalIgnoreCase);
+            var source = parts.Length > 5 && !string.IsNullOrWhiteSpace(parts[5]) ? parts[5].Trim() : null;
+            // 第 7 段：edit → 只在编辑弹窗显示（新增时隐藏，由后端补默认值）
+            var editOnly = parts.Length > 6 && string.Equals(parts[6].Trim(), "edit", StringComparison.OrdinalIgnoreCase);
+            // 第 8 段：dict:字典编码 → 查询行的下拉候选项改由数据字典提供
+            var dictPart = parts.Length > 7 ? parts[7].Trim() : string.Empty;
+            var dictType = dictPart.StartsWith("dict:", StringComparison.OrdinalIgnoreCase)
+                ? dictPart[5..].Trim()
+                : null;
+            return new UiFieldDefinition
+            {
+                Name = name,
+                Title = title,
+                Kind = kind,
+                Options = options,
+                Required = required,
+                Source = source,
+                EditOnly = editOnly,
+                DictType = string.IsNullOrWhiteSpace(dictType) ? null : dictType
+            };
+        }
+
+        /// <summary>解析候选值：<c>1=正常,2=禁用</c></summary>
+        public static List<KeyValuePair<string, string>> ParseOptions(string? text)
+        {
+            var result = new List<KeyValuePair<string, string>>();
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                return result;
+            }
+
+            foreach (var pair in text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                var index = pair.IndexOf('=');
+                if (index <= 0)
+                {
+                    continue;
+                }
+
+                result.Add(new KeyValuePair<string, string>(pair[..index].Trim(), pair[(index + 1)..].Trim()));
+            }
+
+            return result;
+        }
+    }
+}

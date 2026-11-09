@@ -1,0 +1,202 @@
+@inject UiApiClient Api
+@inject UiPermissionService Permissions
+@inject UiToastService Toast
+
+@*
+    安全设置卡片：默认密码 + JWT 超时。
+    - 数据存在 SYS_CONFIG（平台一行 TenantId=PLATFORM，每个租户各自一行），接口是 /api/UiSecuritySetting/Load|Save；
+    - 取值优先级：本作用域 → 平台行 → 兜底（默认密码 123456 / JWT 取 jwt.json 的 JWTSettings:ExpiredTime）；
+    - 同一张卡片挂在三处：系统配置（租户自己）、平台基础数据（模板租户 BASEDATA）、平台配置（平台默认）。
+*@
+<div class="bc-card bc-security-setting">
+    <div class="bc-page-head">
+        <div class="bc-page-titles">
+            <h2>@Title</h2>
+            <InfoHint Text="默认密码：新增用户时界面上不再填密码，直接取这里的值；JWT 超时：登录签发令牌的有效期，留空或填 0 表示跟随服务配置文件。" />
+        </div>
+        <div class="bc-page-actions">
+            <button type="button" class="btn btn-outline-secondary" disabled="@_loading" @onclick="ReloadAsync">重新读取</button>
+            @if (_canSave)
+            {
+                <button type="button" class="btn btn-primary" disabled="@_saving" @onclick="SaveAsync">
+                    @(_saving ? "保存中…" : "保存安全设置")
+                </button>
+            }
+        </div>
+    </div>
+
+    @if (!string.IsNullOrWhiteSpace(_error))
+    {
+        <div class="bc-alert bc-alert-danger">@_error</div>
+    }
+
+    @* 两个输入框绑的是「本作用域自己的配置」，不是「当前生效值」。
+       以前绑生效值，在租户页点开就看到平台默认密码，什么都不改直接保存也会写出一条租户行
+       —— 用户看到的现象就是「改了平台配置，租户没变」「明明没配过却已经有了」。
+       现在生效值和来源单独一行显示；输入框留空 = 本作用域跟随上级。 *@
+    <div class="bc-form-row">
+        <label>默认密码</label>
+        <input class="form-control" type="text" data-security-password maxlength="32"
+               placeholder="@(_passwordInherited ? $"留空表示跟随上级（当前生效：{_effectivePassword}）" : "新增用户不填密码时使用")"
+               @bind="_password" @bind:event="oninput" />
+        <span class="bc-muted">
+            当前生效：<strong data-security-effective-password>@_effectivePassword</strong> —— @PasswordSourceText；
+            输入框是本作用域自己的配置，留空保存即清除、回落到上级或兜底 123456。
+        </span>
+    </div>
+
+    <div class="bc-form-row">
+        <label>JWT 超时（分钟）</label>
+        <input class="form-control" type="number" data-security-jwt min="1" max="10080" step="1"
+               placeholder="@(_jwtInherited ? $"留空表示跟随上级（当前生效：{_effectiveJwtMinutes}）" : "登录签发令牌的有效期")"
+               @bind="_jwtMinutesText" @bind:event="oninput" />
+        <span class="bc-muted">
+            当前生效：<strong data-security-effective-jwt>@_effectiveJwtMinutes</strong> 分钟 —— @JwtSourceText；
+            输入框是本作用域自己的配置，留空或 0 保存即清除。默认建议 120 分钟（2 小时），范围 1 - 10080。
+        </span>
+    </div>
+
+    @if (!string.IsNullOrWhiteSpace(_scopeText))
+    {
+        <p class="bc-muted" style="margin:.25rem 0 0">作用域：@_scopeText</p>
+    }
+</div>
+
+@code {
+    /// <summary>卡片标题（三处页面传不同文案）</summary>
+    [Parameter]
+    public string Title { get; set; } = "安全设置";
+
+    private string _password = string.Empty;
+    private string _jwtMinutesText = string.Empty;
+    private bool _passwordInherited;
+    private bool _jwtInherited;
+    private int _fallbackJwtMinutes;
+    private string _scopeText = string.Empty;
+    private string? _error;
+    private bool _loading;
+    private bool _saving;
+    private bool _canSave;
+
+    /// <summary>当前生效的默认密码（只显示，不放进输入框）</summary>
+    private string _effectivePassword = "123456";
+
+    /// <summary>当前生效的 JWT 超时（分钟，只显示）</summary>
+    private int _effectiveJwtMinutes;
+
+    /// <summary>上级（平台作用域）配置的默认密码，用于说明来源</summary>
+    private string? _platformPassword;
+
+    /// <summary>上级（平台作用域）配置的 JWT 超时</summary>
+    private int _platformJwtMinutes;
+
+    /// <summary>当前页面是平台作用域（没有上级）</summary>
+    private bool _isPlatform;
+
+    private string PasswordSourceText => _passwordInherited
+        ? (_isPlatform
+            ? "平台未单独设置，用的是兜底值"
+            : (string.IsNullOrWhiteSpace(_platformPassword)
+                ? "平台也未设置，用的是兜底值"
+                : $"本作用域未单独设置，跟随平台默认"))
+        : (_isPlatform ? "平台自己设置的值" : "本租户自己设置的值");
+
+    private string JwtSourceText => _jwtInherited
+        ? (_isPlatform
+            ? $"平台未单独设置，跟随服务配置文件（{_fallbackJwtMinutes} 分钟）"
+            : (_platformJwtMinutes > 0
+                ? $"本租户未单独设置，跟随平台默认（{_platformJwtMinutes} 分钟）"
+                : $"本租户与平台都未设置，跟随服务配置文件（{_fallbackJwtMinutes} 分钟）"))
+        : (_isPlatform ? "平台自己设置的值" : "本租户自己设置的值");
+
+    protected override async Task OnInitializedAsync()
+    {
+        await ReloadAsync();
+    }
+
+    private async Task ReloadAsync()
+    {
+        _loading = true;
+        _error = null;
+        try
+        {
+            // 平台页与租户页走同一个接口：CurrentScope() 会按身份/Api.ActTenantId 决定读哪一行
+            _canSave = await Permissions.CanAsync("sys_config", "upd") || await Permissions.CanAsync("plat_config", "brand");
+            var result = await Api.PostAsync<UiSecuritySettingDto>("/api/UiSecuritySetting/Load", new Dictionary<string, object?>());
+            if (result is null || !result.Succeeded || result.Data is null)
+            {
+                _error = "读取安全设置失败。";
+                return;
+            }
+
+            var data = result.Data;
+            // 输入框放「本作用域自己的值」（没有就空着，表示跟随上级）
+            _password = data.OwnDefaultPassword ?? string.Empty;
+            _jwtMinutesText = data.OwnJwtExpiredMinutes > 0 ? data.OwnJwtExpiredMinutes.ToString() : string.Empty;
+            // 生效值与来源只用于显示
+            _effectivePassword = string.IsNullOrWhiteSpace(data.DefaultPassword) ? "123456" : data.DefaultPassword;
+            _effectiveJwtMinutes = data.JwtExpiredMinutes > 0 ? data.JwtExpiredMinutes : data.FallbackJwtExpiredMinutes;
+            _platformPassword = data.PlatformDefaultPassword;
+            _platformJwtMinutes = data.PlatformJwtExpiredMinutes;
+            _passwordInherited = data.DefaultPasswordInherited;
+            _jwtInherited = data.JwtExpiredInherited;
+            _fallbackJwtMinutes = data.FallbackJwtExpiredMinutes;
+            _isPlatform = string.Equals(data.Scope, "PLATFORM", StringComparison.OrdinalIgnoreCase);
+            _scopeText = _isPlatform
+                ? "平台（全局默认）"
+                : (string.IsNullOrWhiteSpace(data.Scope) ? string.Empty : $"租户 {data.Scope}");
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task SaveAsync()
+    {
+        _saving = true;
+        _error = null;
+        try
+        {
+            var minutes = 0;
+            if (!string.IsNullOrWhiteSpace(_jwtMinutesText))
+            {
+                if (!int.TryParse(_jwtMinutesText.Trim(), out minutes) || minutes < 0)
+                {
+                    _error = "JWT 超时请填写大于 0 的整数分钟，或留空表示跟随服务配置文件。";
+                    return;
+                }
+            }
+
+            var payload = new Dictionary<string, object?>
+            {
+                // 原样传：留空由服务端理解为“清除本作用域配置”
+                ["defaultPassword"] = _password?.Trim(),
+                ["jwtExpiredMinutes"] = minutes
+            };
+
+            var result = await Api.PostAsync<bool>("/api/UiSecuritySetting/Save", payload);
+            if (result is not null && result.Succeeded && result.Data)
+            {
+                Toast.Success("安全设置已保存");
+                await ReloadAsync();
+            }
+            else
+            {
+                _error = result?.Message is { Length: > 0 } message ? message : "保存安全设置失败。";
+            }
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _saving = false;
+        }
+    }
+}

@@ -1,0 +1,808 @@
+@namespace BaseCore.Admin.Components.Layout
+@inherits LayoutComponentBase
+@implements IDisposable
+@inject UiSessionAccessor SessionAccessor
+@inject UiBrandProvider Brand
+@inject UiTabService TabService
+@inject UiSessionEvents SessionEvents
+@inject UiApiClient Api
+@inject NavigationManager Navigation
+@inject IJSRuntime JS
+
+<HeadContent>
+    <title>@TitleText</title>
+    @* 品牌主色注入成 CSS 变量：Bootstrap 的 --bs-primary 与自定义的 --bc-primary 同时给，
+       这样按钮/链接/页签这些用主题色的地方会跟着“界面品牌”里的主色一起变 *@
+    <style>
+        :root {
+            --bc-primary: @PrimaryColor;
+            --bc-primary-rgb: @PrimaryColorRgb;
+            --bs-primary: @PrimaryColor;
+            --bs-primary-rgb: @PrimaryColorRgb;
+            --bs-link-color: @PrimaryColor;
+            --bs-link-hover-color: @PrimaryColor;
+        }
+    </style>
+</HeadContent>
+
+<div class="bc-admin">
+    @* 侧栏结构固定三件：.bc-brand（不滚动）+ .bc-sidebar-nav（唯一滚动容器）+ 菜单本身。
+       菜单再多也是在 .bc-sidebar-nav 里滚，不会再把整条侧栏撑出可视区（.bc-admin 是 overflow:hidden） *@
+    <aside class="bc-sidebar">
+        @* 品牌区整块就是「收起/展开」的开关（桌面）：点平台图标、平台名称、右侧箭头任意位置都能切。
+           具体行为在 layout.js 的 bcSidebar 里（事件委托认 data-bc-sidebar-toggle，不经过 Blazor 状态）。 *@
+        <div class="bc-brand" data-bc-sidebar-toggle role="button" tabindex="0" aria-label="收起或展开左侧菜单">
+            @if (!string.IsNullOrWhiteSpace(Profile?.Logo))
+            {
+                <img class="bc-brand-logo" src="@Profile!.Logo" alt="@TitleText" />
+            }
+            else
+            {
+                <span class="bc-brand-mark">@MarkText</span>
+            }
+            <span class="bc-brand-text">@TitleText</span>
+            @* 与平台名称同一水平面的箭头（菜单栏右上角）；图标二选一由 CSS 按 data-bc-sidebar 切换 *@
+            <span class="bc-brand-toggle" aria-hidden="true">
+                <i class="fa-solid fa-angles-left bc-toggle-icon-expanded"></i>
+                <i class="fa-solid fa-angles-right bc-toggle-icon-collapsed"></i>
+            </span>
+        </div>
+        <div class="bc-sidebar-nav">
+            <NavMenu Menus="Menus" Prefix="/admin" State="MenuState" />
+        </div>
+    </aside>
+
+    @* 窄屏（<=900px）侧栏是抽屉，点遮罩收起。点击处理走 layout.js 的事件委托（不占 Blazor 节点），
+       否则遮罩得挂在组件状态里，每次开关都要过一次电路往返 *@
+    <div class="bc-sidebar-mask" aria-hidden="true"></div>
+
+    <div class="bc-main">
+        <header class="bc-topbar">
+            <div class="bc-topbar-left">
+                @* 窄屏（<=900px）才用这个顶栏开关：那时侧栏是抽屉，收起状态下品牌区在屏外，必须有个常驻入口。
+                   桌面（>900px）由品牌区整块 + 菜单栏右上角的箭头负责，这个按钮 CSS 隐藏（.bc-sidebar-toggle-mobile）。 *@
+                <button type="button" class="bc-sidebar-toggle bc-sidebar-toggle-mobile" data-bc-sidebar-toggle aria-label="收起或展开左侧菜单">
+                    <i class="fa-solid fa-angles-left bc-toggle-icon-expanded" aria-hidden="true"></i>
+                    <i class="fa-solid fa-angles-right bc-toggle-icon-collapsed" aria-hidden="true"></i>
+                </button>
+                <span class="bc-tag">@(Session?.IsPlatformUser == true ? "平台" : "租户")</span>
+                <span class="bc-tenant">@(Session?.TenantName ?? Session?.TenantId)</span>
+            </div>
+            <div class="bc-topbar-right">
+                @if (Session?.IsSuperAdmin == true)
+                {
+                    <span class="bc-badge-super">超管</span>
+                }
+                <span class="bc-user">@Session?.DisplayName<small class="bc-account">@Session?.Account</small></span>
+                <form method="post" action="/admin/api/logout" class="d-inline">
+                    <button type="submit" class="btn btn-sm btn-outline-secondary">退出</button>
+                </form>
+            </div>
+        </header>
+
+        <NavTabBar />
+
+        <main class="bc-content">
+            @Body
+        </main>
+
+        @if (!string.IsNullOrWhiteSpace(Profile?.Footer))
+        {
+            <footer class="bc-footer">@Profile!.Footer</footer>
+        }
+    </div>
+
+    @* 全站气泡提示：任何组件注入 UiToastService 调 Show() 就在这里冒一条气泡 *@
+    <UiToastHost />
+
+    @* 全站确认弹窗：任何组件注入 UiConfirmService 调 AskAsync() 就在这里弹出（替代浏览器原生 confirm） *@
+    <UiConfirmHost />
+
+    @* 全站「接口报错」对话框：UiApiClient 一失败就在这里弹（固定宽度，带消息ID + 错误原文） *@
+    <UiAlertHost />
+</div>
+
+@* 会话失效：弹窗提示 + 5 秒倒计时，然后整页跳登录页 *@
+@if (_expiredOpen)
+{
+    <div class="bc-modal-mask">
+        <div class="bc-modal bc-session-modal" role="alertdialog" aria-modal="true">
+            <div class="bc-modal-head">
+                <h3>登录状态已失效</h3>
+            </div>
+            <div class="bc-modal-body">
+                <p class="bc-session-tip">@_expiredTip</p>
+                <p class="bc-session-count">@(_expiredSeconds > 0 ? $"{_expiredSeconds} 秒后自动跳转到登录页…" : "正在跳转到登录页…")</p>
+            </div>
+            <div class="bc-modal-foot">
+                <button type="button" class="btn btn-primary btn-sm" @onclick="GoLoginNow">立即登录</button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private UiSession? Session { get; set; }
+
+    private UiProfileOut? Profile { get; set; }
+
+    private List<MenuTreeOut> Menus { get; set; } = new();
+
+    /// <summary>左侧菜单的折叠状态：放在布局里，跨页面导航保持</summary>
+    private readonly NavMenuState MenuState = new();
+
+    /// <summary>会话失效弹窗是否打开</summary>
+    private bool _expiredOpen;
+
+    /// <summary>弹窗倒计时秒数</summary>
+    private int _expiredSeconds = 5;
+
+    /// <summary>失效原因（同设备换了账户、在别的页面登出、令牌过期等都写在这里，别让用户猜）</summary>
+    private string _expiredTip = "登录状态已失效，请重新登录。";
+
+    /// <summary>会话存活轮询的取消源（布局销毁时停掉）</summary>
+    private CancellationTokenSource? _sessionWatchCts;
+
+    /// <summary>内部 Socket 是否已尝试建链（避免每次重渲染都去 connect）</summary>
+    private bool _socketConnected;
+
+    /// <summary>待执行「把当前菜单滚进可视区」：展开分组后要等这一帧渲染完再调 JS，否则节点还不存在</summary>
+    private bool _revealMenuPending;
+
+    /// <summary>界面名称：数据库（平台配置）里配什么就显示什么，没配就用 appsettings 的 Ui:Title</summary>
+    private string TitleText => string.IsNullOrWhiteSpace(Profile?.Title) ? "管理后台" : Profile!.Title;
+
+    /// <summary>品牌主色（校验失败回落 Bootstrap 默认蓝）</summary>
+    private string PrimaryColor
+    {
+        get
+        {
+            var color = Profile?.PrimaryColor?.Trim();
+            return IsHexColor(color) ? color! : "#0d6efd";
+        }
+    }
+
+    /// <summary>主色对应的 rgb 三元组（Bootstrap 的 rgba(var(--bs-primary-rgb), x) 要用）</summary>
+    private string PrimaryColorRgb
+    {
+        get
+        {
+            var color = PrimaryColor.TrimStart('#');
+            if (color.Length != 6)
+            {
+                return "13, 110, 253";
+            }
+
+            var r = Convert.ToInt32(color[..2], 16);
+            var g = Convert.ToInt32(color.Substring(2, 2), 16);
+            var b = Convert.ToInt32(color.Substring(4, 2), 16);
+            return $"{r}, {g}, {b}";
+        }
+    }
+
+    /// <summary>没有 Logo 时用名称前两个字做图标（英文取前两位大写）</summary>
+    private string MarkText
+    {
+        get
+        {
+            var title = TitleText.Trim();
+            if (title.Length == 0)
+            {
+                return "BC";
+            }
+
+            return char.IsAsciiLetter(title[0])
+                ? title[..Math.Min(2, title.Length)].ToUpperInvariant()
+                : title[..Math.Min(2, title.Length)];
+        }
+    }
+
+    /// <summary>首页路径：平台身份进平台首页，租户身份进租户首页</summary>
+    private string HomePath => Session?.IsPlatformUser == true ? "/admin/plat/home" : "/admin/home";
+
+    protected override async Task OnInitializedAsync()
+    {
+        // 订阅必须放在任何一次接口调用之前：下面的刷新菜单一旦拿到 401，
+        // UiApiClient 会立刻 NotifyExpired，此时若还没订阅，事件被静默丢弃，
+        // 结果就是“左侧菜单没数据 + 一直不跳登录页”。
+        Brand.Changed += OnBrandChanged;
+        TabService.Changed += OnTabsChanged;
+        SessionEvents.Expired += OnSessionExpired;
+        SessionEvents.MenusChanged += OnMenusChanged;
+        Navigation.LocationChanged += OnLocationChanged;
+
+        Session = await SessionAccessor.GetAsync();
+        Menus = Session?.Menus ?? new List<MenuTreeOut>();
+
+        // 导航树是登录时缓存的，删/改菜单后不重拉就会“删掉的菜单刷新后还在”：
+        // 每次布局初始化（＝整页刷新）按当前身份重取一次并回写会话。
+        await RefreshMenusAsync();
+
+        // 租户身份要读“本租户”的品牌：只取平台行会让租户管理员改完自己的配置后，
+        // 外壳仍显示平台名称（用户报的“租户配置显示的还是平台配置”就是这个原因）。
+        Profile = await LoadBrandAsync();
+
+        // 首页页签固定存在且不可关闭：进来第一屏就是它
+        TabService.SetHome(HomePath, "首页");
+        RegisterCurrentTab();
+        // 深链接直接打开某个二级页面时，左侧要停在它所在的分组上（分组被收起过就展开）
+        RevealMenuInSidebar();
+    }
+
+    /// <summary>
+    /// 建立内部 Socket 连接（必须在渲染之后：首帧静态 SSR 阶段还没有浏览器 JS 运行时）。
+    /// 连上之后服务端就能推消息，单点登录的“旧界面弹窗 + 5 秒回登录页”也靠这条连接。
+    /// </summary>
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        // 先把上一轮导航排队的「菜单定位」做掉：分组在这帧之前才展开，节点现在才存在
+        if (_revealMenuPending)
+        {
+            _revealMenuPending = false;
+            await RevealActiveMenuAsync();
+        }
+
+        if (!firstRender || _socketConnected)
+        {
+            return;
+        }
+
+        _socketConnected = true;
+        try
+        {
+            var ok = await JS.InvokeAsync<bool>("bcSocket.connect", "/admin/hub/internal");
+            if (!ok)
+            {
+                _socketConnected = false;
+            }
+        }
+        catch (JSException ex)
+        {
+            // 建链失败不影响页面功能：会话失效仍会由 UiApiClient 的弹窗兜住
+            _socketConnected = false;
+            System.Console.WriteLine("内部 Socket 连接失败：" + ex.Message);
+        }
+
+        await VerifySessionAsync();
+
+        // 会话存活轮询：登出/同设备换账户/管理员在别处删会话之后，本页不能一直静默停在旧数据上。
+        // 推送（内部 Socket）是主路径，这里兜住“推送没到”的情况（断线、浏览器休眠、推送失败）。
+        _sessionWatchCts ??= new CancellationTokenSource();
+        _ = WatchSessionAsync(_sessionWatchCts.Token);
+    }
+
+    /// <summary>轮询间隔：20 秒（一次 Redis GET，成本远低于用户盯着不动的界面猜）</summary>
+    private static readonly TimeSpan SessionWatchInterval = TimeSpan.FromSeconds(20);
+
+    /// <summary>
+    /// 周期性复核界面会话是否还在。<see cref="UiSessionAccessor.GetFreshAsync"/> 每次直接读 Redis，
+    /// 会话被删（登出、设备换了账户、管理员清理）时返回 null，这里就弹出失效弹窗并倒计时回登录页。
+    /// </summary>
+    private async Task WatchSessionAsync(CancellationToken token)
+    {
+        while (!token.IsCancellationRequested)
+        {
+            try
+            {
+                await Task.Delay(SessionWatchInterval, token);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
+            if (token.IsCancellationRequested || _expiredOpen)
+            {
+                continue;
+            }
+
+            try
+            {
+                var fresh = await SessionAccessor.GetFreshAsync();
+                if (fresh is not null)
+                {
+                    continue;
+                }
+
+                if (token.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                _expiredTip = "该账户已在这台设备的其它页面退出或切换了账户，本页即将退出，请重新登录。";
+                await InvokeAsync(SessionEvents.NotifyExpired);
+                return;
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (ObjectDisposedException)
+            {
+                // 电路/作用域已释放：轮询自然结束
+                return;
+            }
+            catch (Exception ex)
+            {
+                // 轮询失败不影响使用：下一次请求的 401 仍会兜住
+                System.Console.WriteLine("会话存活轮询失败：" + ex.Message);
+            }
+        }
+    }
+
+    /// <summary>
+    /// 进入交互式渲染后按 Redis 实况复核一次会话（整页刷新 / 预渲染阶段发的失效通知会被丢掉）。
+    /// 会话记录没了、或左菜单空着但会话里其实有菜单，就当场纠正：前者回登录页，后者补渲染。
+    /// </summary>
+    private async Task VerifySessionAsync()
+    {
+        try
+        {
+            var fresh = await SessionAccessor.GetFreshAsync();
+            if (fresh is null)
+            {
+                SessionEvents.NotifyExpired();
+                return;
+            }
+
+            if (Menus.Count == 0 && fresh.Menus is { Count: > 0 })
+            {
+                // 会话里明明有导航树、界面上却是空的：用会话里的补上并从服务端重取一次
+                Session = fresh;
+                Menus = fresh.Menus;
+                StateHasChanged();
+                await RefreshMenusAsync();
+                StateHasChanged();
+                return;
+            }
+
+            if (Menus.Count == 0)
+            {
+                // 两边都空：可能是令牌失效后菜单接口 401（此时 RefreshMenusAsync 会触发失效流程），
+                // 也可能真的没有可见菜单——重取一次即可区分。
+                await RefreshMenusAsync();
+                StateHasChanged();
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // 复核失败不能影响页面渲染：保留了界面上的旧菜单，用户点操作时仍会有 401 兜底
+            System.Console.WriteLine("会话复核失败：" + ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// 品牌保存后立刻重渲染外壳：<c>UiBrandProvider</c> 是作用域缓存，
+    /// 不订阅这个通知的话，界面名称要等整页刷新才变。
+    /// </summary>
+    private void OnBrandChanged()
+        => _ = InvokeAsync(async () =>
+        {
+            Profile = await LoadBrandAsync();
+            StateHasChanged();
+        });
+
+    /// <summary>
+    /// 外壳品牌：平台身份读平台行；租户身份读本租户行（没配过的项由服务端回落到默认值）。
+    /// </summary>
+    private Task<UiProfileOut?> LoadBrandAsync()
+        => Session is not null && !Session.IsPlatformUser && !string.IsNullOrWhiteSpace(Session.TenantId)
+            ? Brand.GetForTenantAsync(Session.TenantId)
+            : Brand.GetAsync();
+
+    private void OnTabsChanged() => _ = InvokeAsync(StateHasChanged);
+
+    /// <summary>菜单结构变了（新增/改名/删除）：重拉导航树，左侧立刻跟着变</summary>
+    private void OnMenusChanged()
+        => _ = InvokeAsync(async () =>
+        {
+            await RefreshMenusAsync();
+            StateHasChanged();
+        });
+
+    /// <summary>
+    /// 按当前身份重新拉导航树（<c>/api/PlatMenu/MyMenus</c> 或 <c>/api/SysMenu/MyMenus</c>）并回写会话，
+    /// 这样刷新页面就能看到菜单的增删改，不用退出重登。
+    /// </summary>
+    /// <remarks>
+    /// 拉取失败不能一走了之：令牌过期/被踢时这里拿到的就是 401，
+    /// 静默返回会让界面停在“左菜单空着、也不跳登录页”的状态（用户反馈的问题）。
+    /// </remarks>
+    private async Task RefreshMenusAsync()
+    {
+        if (Session is null || string.IsNullOrWhiteSpace(Session.Token))
+        {
+            // 会话记录已经不在（Redis 过期 / 被清 / 令牌被清空）＝身份没了，
+            // 必须回登录页，不能留着“空菜单 + 停在原地”。
+            SessionEvents.NotifyExpired();
+            return;
+        }
+
+        var path = Session.IsPlatformUser ? "/api/PlatMenu/MyMenus" : "/api/SysMenu/MyMenus";
+        var result = await Api.PostAsync<List<MenuTreeOut>>(path);
+        if (!result.Succeeded || result.Data is null)
+        {
+            // 401/403：令牌被拒（过期、被踢、会话被清）。UiApiClient 一般已经通知过一次，
+            // 这里再兜一次——预渲染阶段没有订阅者时那次通知会被丢掉。
+            if (result.Code is 401 or 403)
+            {
+                SessionEvents.NotifyExpired();
+            }
+
+            // 其它失败（网络抖动、接口 500）保留上一次的菜单，别把左侧清空
+            return;
+        }
+
+        // 接口成功但返回空、并且本地本来有菜单：说明是服务端一时异常，
+        // 保留旧菜单比清空更安全（真正没权限时服务端返回的也是空，会走到这里，
+        // 此时菜单本来就是空的，赋值没有任何副作用）。
+        if (result.Data.Count == 0 && Menus.Count > 0)
+        {
+            return;
+        }
+
+        Session.Menus = result.Data;
+        Menus = result.Data;
+        await SessionAccessor.SaveAsync(Session);
+    }
+
+    /// <summary>导航完成后把当前路由登记成页签（已存在就激活），并让左侧菜单跟着定位</summary>
+    private void OnLocationChanged(object? sender, LocationChangedEventArgs args)
+        => _ = InvokeAsync(async () =>
+        {
+            RegisterCurrentTab();
+            // 点右边页签过来的：左侧对应的一级模块如果被收起过，先展开，再把高亮项滚进可视区
+            RevealMenuInSidebar();
+            StateHasChanged();
+
+            // .bc-content 是布局里长期存在的滚动容器：SPA 切换页签只换子内容，不会自动回到顶部，
+            // 上一页滚过之后切过来，新页会以“已经滚下去”的形态出现（用户反馈的“整体往上移动”）。
+            await ResetContentScrollAsync();
+        });
+
+    /// <summary>
+    /// 让左侧菜单跟上当前页面：展开当前路由所在的整条分组链，并标记待渲染后滚动定位。
+    /// </summary>
+    /// <remarks>
+    /// 分组子菜单是 <c>@if (!IsCollapsed(item))</c> 才渲染的，所以必须先改 <see cref="NavMenuState"/>、
+    /// 等这帧渲染完，才能拿到高亮的菜单节点去滚动（实际滚动在 <see cref="OnAfterRenderAsync"/> 里做）。
+    /// </remarks>
+    private void RevealMenuInSidebar()
+    {
+        var path = CurrentPath();
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return;
+        }
+
+        var keys = new List<string>();
+        if (!TryCollectMenuAncestors(Menus, path, keys))
+        {
+            return;
+        }
+
+        foreach (var key in keys)
+        {
+            MenuState.Expand(key);
+        }
+
+        _revealMenuPending = true;
+    }
+
+    /// <summary>
+    /// 在菜单树里找 <paramref name="target"/> 对应的节点，顺路收集它的祖先节点键。
+    /// 找到时 <paramref name="ancestors"/> 就是「从根到该节点父级」的顺序；找不到时清空。
+    /// </summary>
+    /// <remarks>
+    /// 两个坑都在这里：①父子菜单可能同路径（「日志管理」分组和「令牌日志」页签都是 /log），
+    /// 必须先往深处找，否则在父级就命中并 return，分组永远不展开；
+    /// ②外部应用的承载页是 /admin/extapp/{菜单编码}，菜单自己的 Path 是应用里的路由（如 jobhost 的 /jobs），
+    /// 按路径永远匹配不上，要按编码对。
+    /// </remarks>
+    private static bool TryCollectMenuAncestors(IEnumerable<MenuTreeOut> menus, string target, List<string> ancestors)
+    {
+        foreach (var menu in menus)
+        {
+            var isMatch = MenuMatchesTarget(menu, target);
+
+            if (menu.Children is { Count: > 0 })
+            {
+                ancestors.Add(MenuKeyOf(menu));
+                if (TryCollectMenuAncestors(menu.Children, target, ancestors))
+                {
+                    return true;
+                }
+
+                // 这一支没有：把刚压进去的键收回来，换下一支
+                ancestors.RemoveAt(ancestors.Count - 1);
+            }
+
+            // 子级都没命中才认当前节点：同路径时取最深的那个页签
+            if (isMatch)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>当前路由是否就是这个菜单项（含 /admin/extapp/{编码} 承载页）</summary>
+    private static bool MenuMatchesTarget(MenuTreeOut menu, string target)
+    {
+        var menuPath = "/admin" + (menu.Path ?? string.Empty);
+        if (string.Equals(menuPath, target, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        const string extPrefix = "/admin/extapp/";
+        if (target.StartsWith(extPrefix, StringComparison.OrdinalIgnoreCase)
+            && !string.IsNullOrWhiteSpace(menu.Code)
+            && string.Equals(menu.Code, target[extPrefix.Length..], StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>与 NavMenu 的 KeyOf 一致：优先 Code，没有 Code 时退回 Id</summary>
+    private static string MenuKeyOf(MenuTreeOut menu)
+        => string.IsNullOrWhiteSpace(menu.Code) ? menu.Id.ToString() : menu.Code;
+
+    /// <summary>把左侧高亮菜单项滚进可视区（layout.js 的 bcSidebar.revealActive）</summary>
+    private async Task RevealActiveMenuAsync()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("bcSidebar.revealActive");
+        }
+        catch (Exception ex) when (ex is JSException or InvalidOperationException or NotSupportedException)
+        {
+            // 预渲染阶段没有 JS 运行时；老浏览器没有 scrollTo 也不该让页面报错
+        }
+    }
+
+    /// <summary>
+    /// 内容区回到顶部。预渲染 / 静态 SSR 阶段还没有浏览器 JS 运行时，拿不到就跳过（不影响渲染）。
+    /// </summary>
+    private async Task ResetContentScrollAsync()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("bcLayout.resetContentScroll");
+        }
+        catch (Exception ex) when (ex is JSException or InvalidOperationException)
+        {
+            // 首帧预渲染拿不到 JS 运行时属正常情况
+        }
+    }
+
+    private void RegisterCurrentTab()
+    {
+        var path = CurrentPath();
+        if (string.IsNullOrWhiteSpace(path) || IsLoginPath(path))
+        {
+            return;
+        }
+
+        TabService.Activate(path, TitleOf(path));
+    }
+
+    /// <summary>当前路径（绝对路径，去掉查询串与锚点）</summary>
+    private string CurrentPath()
+    {
+        var uri = new Uri(Navigation.Uri);
+        var path = uri.AbsolutePath;
+        if (path.Length > 1 && path.EndsWith('/'))
+        {
+            path = path.TrimEnd('/');
+        }
+
+        return path;
+    }
+
+    private static bool IsLoginPath(string path)
+        => path.EndsWith("/login", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// 页签标题：优先用菜单里的名称（菜单改名后页签跟着改），
+    /// 菜单里没有的页面（如日志、文件、租户配置）用内置表兜底。
+    /// </summary>
+    private string TitleOf(string path)
+    {
+        // 父子菜单可能同路径（「日志管理」分组和它的「令牌日志」页签在种子里都是 /log），
+        // 取层级最深的那条，否则页签会显示成上级分组的名字。
+        MenuTreeOut? matched = null;
+        var matchedDepth = -1;
+        foreach (var (menu, depth) in FlattenMenusWithDepth(Menus, 0))
+        {
+            var menuPath = "/admin" + (menu.Path ?? string.Empty);
+            if (!string.Equals(menuPath, path, StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(menu.Name))
+            {
+                continue;
+            }
+
+            if (depth > matchedDepth)
+            {
+                matched = menu;
+                matchedDepth = depth;
+            }
+        }
+
+        if (matched is not null)
+        {
+            return matched.Name!;
+        }
+
+        // 带主键的页面（文件预览 /admin/file/preview/12）不在菜单里，精确匹配永远落空，
+        // 不按前缀兜底的话页签标题会变成路径串。
+        if (path.StartsWith("/admin/file/preview/", StringComparison.OrdinalIgnoreCase))
+        {
+            return "文件预览";
+        }
+
+        // 外部应用的承载页 /admin/extapp/{菜单code}：标题取该菜单的名称
+        const string extPrefix = "/admin/extapp/";
+        if (path.StartsWith(extPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            var code = path[extPrefix.Length..];
+            var menu = FlattenMenus(Menus)
+                .FirstOrDefault(x => string.Equals(x.Code, code, StringComparison.OrdinalIgnoreCase));
+            if (menu is not null && !string.IsNullOrWhiteSpace(menu.Name))
+            {
+                return menu.Name!;
+            }
+
+            return "外部页面";
+        }
+
+        return FallbackTitles.TryGetValue(path, out var title) ? title : path.TrimStart('/');
+    }
+
+    private static IEnumerable<MenuTreeOut> FlattenMenus(IEnumerable<MenuTreeOut> menus)
+    {
+        foreach (var menu in menus)
+        {
+            yield return menu;
+            if (menu.Children is null)
+            {
+                continue;
+            }
+
+            foreach (var child in FlattenMenus(menu.Children))
+            {
+                yield return child;
+            }
+        }
+    }
+
+    /// <summary>带层级的展开（页签标题要选最深的那条同路径菜单）</summary>
+    private static IEnumerable<(MenuTreeOut Menu, int Depth)> FlattenMenusWithDepth(IEnumerable<MenuTreeOut> menus, int depth)
+    {
+        foreach (var menu in menus)
+        {
+            yield return (menu, depth);
+            if (menu.Children is null)
+            {
+                continue;
+            }
+
+            foreach (var child in FlattenMenusWithDepth(menu.Children, depth + 1))
+            {
+                yield return child;
+            }
+        }
+    }
+
+    /// <summary>菜单里没有的页面标题兜底</summary>
+    private static readonly Dictionary<string, string> FallbackTitles = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["/admin/home"] = "首页",
+        ["/admin/plat/home"] = "首页",
+        ["/admin/denied"] = "无权访问",
+        ["/admin/log"] = "日志管理",
+        ["/admin/file"] = "文件管理",
+        ["/admin/sys/tenant-config"] = "租户配置",
+        ["/admin/plat/tenant-audit"] = "租户审核",
+        ["/admin/sys/operation-log"] = "操作日志",
+        ["/admin/plat/operation-log"] = "平台操作日志"
+    };
+
+    private static bool IsHexColor(string? color)
+        => color is { Length: 7 } && color[0] == '#' && color.Skip(1).All(Uri.IsHexDigit);
+
+    /// <summary>会话失效：弹窗 + 倒计时，5 秒后整页跳登录页</summary>
+    private void OnSessionExpired()
+        => _ = InvokeAsync(async () =>
+        {
+            // 预渲染（静态 SSR）阶段既没有可交互的电路、也跳不了页：
+            // 这时直接返回，等交互式渲染后的 VerifySessionAsync 再兜一次。
+            if (!RendererInfo.IsInteractive)
+            {
+                return;
+            }
+
+            if (_expiredOpen)
+            {
+                return;
+            }
+
+            // 强制下线「自己」时，SignalR 的 forceLogout 覆盖层（internal-socket.js）与这次 401 几乎同时到达：
+            // 覆盖层那边已经在倒计时跳登录页，这里不能再叠第二个弹窗。
+            if (await IsSessionEndShownAsync())
+            {
+                return;
+            }
+
+            _expiredOpen = true;
+            _expiredSeconds = 5;
+            await MarkSessionEndAsync();
+            StateHasChanged();
+
+            while (_expiredSeconds > 0)
+            {
+                await Task.Delay(1000);
+                _expiredSeconds--;
+                await InvokeAsync(StateHasChanged);
+            }
+
+            GoLoginNow();
+        });
+
+    /// <summary>整页跳登录页：forceLoad 会丢掉当前电路的会话缓存，避免半死不活地停在原地</summary>
+    private void GoLoginNow()
+    {
+        _expiredOpen = false;
+        Navigation.NavigateTo("/admin/login", forceLoad: true, replace: true);
+    }
+
+    /// <summary>是否已经有「会话失效」提示在显示（JS 覆盖层或本组件的弹窗）</summary>
+    private async Task<bool> IsSessionEndShownAsync()
+    {
+        try
+        {
+            return await JS.InvokeAsync<bool>("bcSessionEnd.isVisible");
+        }
+        catch (Exception ex) when (ex is JSException or InvalidOperationException or NotSupportedException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>占位：让 internal-socket.js 的 forceLogout 覆盖层不要再弹一个</summary>
+    private async Task MarkSessionEndAsync()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("bcSessionEnd.mark");
+        }
+        catch (Exception ex) when (ex is JSException or InvalidOperationException or NotSupportedException)
+        {
+            // 脚本未加载时忽略：JS 覆盖层自己也会判 [data-bc-socket-mask]
+        }
+    }
+
+    public void Dispose()
+    {
+        try
+        {
+            _sessionWatchCts?.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // 已释放，忽略
+        }
+
+        _sessionWatchCts?.Dispose();
+        _sessionWatchCts = null;
+
+        Brand.Changed -= OnBrandChanged;
+        TabService.Changed -= OnTabsChanged;
+        SessionEvents.Expired -= OnSessionExpired;
+        SessionEvents.MenusChanged -= OnMenusChanged;
+        Navigation.LocationChanged -= OnLocationChanged;
+    }
+}
+

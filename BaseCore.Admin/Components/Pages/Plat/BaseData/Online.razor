@@ -1,0 +1,39 @@
+@page "/admin/plat/basedata/online"
+@implements IAsyncDisposable
+@inject UiApiClient Api
+
+@*
+    平台 → 基础数据 → 在线用户：模板租户 BASEDATA 的在线会话。
+    和别的「基础数据」页一样带 X-Act-Tenant=BASEDATA，服务端据此把作用域切到模板租户；
+    正常运行时模板租户基本没人登录，所以这一页通常为空——它的用途是排查「新租户初始化后谁能看到在线用户」这类问题。
+*@
+<BaseDataNotice Text="维护的是模板租户（BASEDATA）的在线会话：新租户初始化时会复制这里的菜单与配置，在线数据本身不复制。日常看在线用户请用「租户管理」里的对应租户账号，或让租户自己看「系统管理 → 在线用户」。" />
+
+<OnlineUsersView Title="基础数据 · 在线用户"
+                 Description="模板租户 BASEDATA 当前在线的会话。这一页按模板租户身份取数，通常为空；强制下线同样会让该账号在模板租户下的登录令牌立即作废。"
+                 PermissionPrefix="sys_online" />
+
+@code {
+    // 身份开关归属标记：见 DisposeAsync 里的说明
+    private readonly string _actTenantOwner = "basedata-" + System.Guid.NewGuid().ToString("N");
+
+    /// <inheritdoc />
+    protected override void OnInitialized()
+    {
+        Api.ActTenantId = "BASEDATA";
+        Api.ActTenantOwner = _actTenantOwner;
+    }
+
+    /// <summary>离开页面必须清掉身份开关</summary>
+    public ValueTask DisposeAsync()
+    {
+        // 只有归属仍是自己时才清：基础数据页之间跳转时旧页面在新页面之后 Dispose，无脑清空会让列表变空
+        if (string.Equals(Api.ActTenantOwner, _actTenantOwner, StringComparison.Ordinal))
+        {
+            Api.ActTenantId = null;
+            Api.ActTenantOwner = null;
+        }
+
+        return ValueTask.CompletedTask;
+    }
+}

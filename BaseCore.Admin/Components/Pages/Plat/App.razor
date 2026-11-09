@@ -1,0 +1,46 @@
+@page "/admin/plat/app"
+@inject UiApiClient Api
+@inject UiPermissionService Permissions
+
+@*
+    平台侧的应用配置：平台菜单的「所属应用」下拉读的是平台作用域（PLATFORM）下的应用行，
+    所以平台管理端也需要一个入口维护自己的前端服务（内置 local 由 DBInit 播种）。
+    控制器与租户侧共用 SysApp：平台身份登录时租户上下文就是 PLATFORM，数据自然隔离。
+*@
+<EntityCrud Title="应用配置（平台）"
+            Description="维护平台管理端使用的前端服务。内部前端=与后台同源（内置 local，地址是相对前缀）；外部前端=独立部署的前端服务（填 http(s) 绝对地址）。平台菜单选好所属应用后，打开页签会按「应用地址 + 菜单路由」拼接，并把登录 Token 作为查询参数传给目标页面。"
+            Controller="SysApp"
+            Entity="SysApp"
+            PermissionPrefix="plat_app"
+            SearchField="code"
+            SearchPlaceholder="按应用编码模糊查询"
+            Fields="@Columns"
+            FormFields="@EditFields"
+            LabelSpecs="@Labels">
+</EntityCrud>
+
+@code {
+    private static readonly string[] Columns =
+    {
+        "code|应用编码", "name|应用名称", "appType|类型|select|||||dict:APP_TYPE",
+        "url|应用地址", "isDefault|默认应用|bool", "isEnabled|是否启用|bool",
+        "description|描述", "createdTime|创建时间"
+    };
+
+    private static readonly string[] EditFields =
+    {
+        "code|应用编码|text||required",
+        "name|应用名称|text||required",
+        "appType|类型|select||required||dict:APP_TYPE",
+        "url|应用地址|text",
+        "isDefault|默认应用|bool",
+        "isEnabled|是否启用|bool",
+        "description|描述|textarea"
+    };
+
+    private static readonly string[] Labels =
+    {
+        "appType=1=内部前端,2=外部前端",
+        "isDefault=是=默认应用（不允许删除），否=普通应用"
+    };
+}

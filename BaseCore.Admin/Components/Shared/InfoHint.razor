@@ -1,0 +1,122 @@
+@namespace BaseCore.Admin.Components.Shared
+@implements IDisposable
+@inject IJSRuntime JS
+
+@* 页面说明默认收成一个感叹号图标：点开才显示长段文字。
+   以前说明直接铺在标题下面，流水号那种长说明会把标题栏的按钮挤到第二行。
+
+   开关状态在本组件（_open），所以“点外面关掉”只能靠 JS 把外部点击回传：
+   layout.js 的 bcInfo.watchDismiss 在 document 捕获阶段监听 pointerdown，
+   点在 .bc-info 之外就调 CloseFromOutside()；Esc 同理。 *@
+<span class="bc-info" @ref="_root">
+    <button type="button" class="bc-info-btn" title="查看说明" data-info-toggle @onclick="ToggleAsync">!</button>
+    @if (_open)
+    {
+        <span class="bc-info-pop" data-info-pop>@Text</span>
+    }
+</span>
+
+@code {
+    /// <summary>说明文字（可以是长段落，浮层里自动换行；\n 会渲染成换行）</summary>
+    [Parameter]
+    public string? Text { get; set; }
+
+    private ElementReference _root;
+    private DotNetObjectReference<InfoHint>? _self;
+    private bool _open;
+    private bool _watched;
+
+    private async Task ToggleAsync()
+    {
+        _open = !_open;
+        if (_open)
+        {
+            await WatchAsync();
+        }
+        else
+        {
+            await UnwatchAsync();
+        }
+    }
+
+    /// <summary>点浮层外面（或按 Esc）时由 layout.js 回调；JS 侧已经自己摘了监听</summary>
+    [JSInvokable]
+    public async Task CloseFromOutside()
+    {
+        if (!_open)
+        {
+            return;
+        }
+
+        _open = false;
+        _watched = false;
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task WatchAsync()
+    {
+        if (_watched)
+        {
+            return;
+        }
+
+        try
+        {
+            _self ??= DotNetObjectReference.Create(this);
+            _watched = await JS.InvokeAsync<bool>("bcInfo.watchDismiss", _root, _self);
+        }
+        catch (JSException)
+        {
+            // 交互还没就绪（预渲染阶段）：退化成「只能再点一次感叹号关闭」
+        }
+        catch (InvalidOperationException)
+        {
+        }
+    }
+
+    private async Task UnwatchAsync()
+    {
+        if (!_watched)
+        {
+            return;
+        }
+
+        _watched = false;
+        try
+        {
+            await JS.InvokeVoidAsync("bcInfo.unwatchDismiss", _root);
+        }
+        catch (JSException)
+        {
+        }
+        catch (InvalidOperationException)
+        {
+        }
+    }
+
+    /// <summary>
+    /// 浮层渲染出来后再摆位：只靠 CSS 的 left:0 在靠右边/靠底部的感叹号上会溢出视口，
+    /// 由 layout.js 的 bcInfo.place 按可用空间翻到左侧或上方（放不下就限高内部滚动）。
+    /// </summary>
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_open)
+        {
+            return;
+        }
+
+        try
+        {
+            await JS.InvokeVoidAsync("bcInfo.place", _root);
+        }
+        catch (JSException)
+        {
+            // 预渲染阶段没有交互：忽略，下一次渲染还会进来
+        }
+        catch (InvalidOperationException)
+        {
+        }
+    }
+
+    public void Dispose() => _self?.Dispose();
+}

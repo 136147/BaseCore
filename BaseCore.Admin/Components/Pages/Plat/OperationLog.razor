@@ -1,0 +1,29 @@
+@page "/admin/plat/operation-log"
+
+<EntityCrud Title="平台操作日志"
+            Description="平台管理端的重要写操作记录：模块 / 接口 / 动作 / 操作人 / 操作时间。日志由服务端自动写入，页面只读、可导出。"
+            Controller="PlatOperationLog"
+            Entity="SysOperationLog"
+            PermissionPrefix="plat_op_log"
+            SearchField="module"
+            SearchPlaceholder="按模块模糊查询"
+            PageSize="20"
+            Fields="@Columns"
+            AllowCreate="false"
+            AllowEdit="false"
+            AllowDelete="false" />
+
+@code {
+    private static readonly string[] Columns =
+    {
+        // 消息ID：这条操作日志的主键。接口报错时界面提示里会带「日志ID：…」，在此列筛选框填该数字即可精确查到那一次调用
+        "id|消息ID",
+        "operatedTime|操作时间", "operatorName|操作人", "operatorCode|账号",
+        // 动作做成下拉：库里存的是中文动作名（新增/修改/删除…），候选值跟服务端 OperationLogFilter.ActionNames 保持一致
+        // 「调用失败」= 白名单以外的接口出错时由 OperationLogFilter 补记的一条
+        "module|模块", "actionName|动作|select|||||dict:LOG_ACTION",
+        "apiPath|接口", "httpMethod|方法",
+        "targetId|目标主键", "isSuccess|成功|bool", "statusCode|状态码",
+        "durationMs|耗时(毫秒)", "clientIp|客户端 IP", "errorMessage|失败原因"
+    };
+}

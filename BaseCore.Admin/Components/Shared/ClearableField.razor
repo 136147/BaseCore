@@ -1,0 +1,79 @@
+@*
+    带清除按钮的查询输入框外壳（自定义控件，可复用）。
+
+    为什么要有它：以前表头查询行是「输入框 + 右侧另起一格的 ×」，× 摆在框外面（.bc-filter-wrap /
+    .bc-filter-clear），列一窄就把输入框挤成一小截，快捷查询条里的输入框更是连清除按钮都没有。
+    这个组件把 × 画到控件内部右端（绝对定位覆盖在 padding 区），视觉上就在框里，输入框宽度不被抢。
+
+    用法（子内容必须是单个 .form-control，input/select 都行）：
+        <ClearableField HasValue="@(!string.IsNullOrWhiteSpace(x))" OnClear="() => ClearAsync(x)">
+            <input class="form-control" ... />
+        </ClearableField>
+
+    - HasValue：框里有没有内容。没有内容时 × 置灰不可点（disabled）+ 透明，不摘 DOM，输入/清空时控件宽度不跳；
+      之所以真的挂 disabled 而不只是挡住鼠标：回归脚本 Test/verify-grid-columns-ui.mjs 按「这一列有没有条件」
+      断言按钮的 disabled 状态（清空后要回到 true），键盘 Tab 也该跳过它；
+    - OnClear：点 × 时调用，只清这一个控件对应的条件，具体清哪份条件由调用方决定；
+    - WrapClass：追加在外壳上的类名（例如下拉用 bc-clearable-select 给自绘箭头让位）；
+    - ButtonAttributes：透传到 × 上的属性（保留 data-column-filter-clear 这类选择器，脚本/回归测试还在用）。
+*@
+<span class="bc-clearable @(HasValue ? "bc-clearable-filled" : null) @WrapClass" @attributes="AdditionalAttributes">
+    @ChildContent
+    <button type="button"
+            class="bc-clearable-x @ButtonClass"
+            title="@(Title ?? "清空")"
+            aria-label="@(Title ?? "清空")"
+            tabindex="-1"
+            disabled="@(!HasValue)"
+            @onclick="OnClearClickAsync"
+            @onclick:stopPropagation="true"
+            @attributes="EffectiveButtonAttributes">
+        <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+    </button>
+</span>
+
+@code {
+    /// <summary>框里当前有没有内容：决定 × 显示还是隐形</summary>
+    [Parameter]
+    public bool HasValue { get; set; }
+
+    /// <summary>点 × 时执行（清空这一个控件的条件）</summary>
+    [Parameter]
+    public EventCallback OnClear { get; set; }
+
+    /// <summary>× 的 title/aria-label</summary>
+    [Parameter]
+    public string? Title { get; set; }
+
+    /// <summary>追加在外壳上的类名</summary>
+    [Parameter]
+    public string? WrapClass { get; set; }
+
+    /// <summary>追加在 × 上的类名（老代码里有 .bc-filter-clear，保留一个别名不破坏既有样式/脚本）</summary>
+    [Parameter]
+    public string? ButtonClass { get; set; }
+
+    /// <summary>透传到 × 按钮上的属性（data-* 之类）</summary>
+    [Parameter]
+    public Dictionary<string, object>? ButtonAttributes { get; set; }
+
+    /// <summary>透传到外壳上的属性</summary>
+    [Parameter(CaptureUnmatchedValues = true)]
+    public Dictionary<string, object>? AdditionalAttributes { get; set; }
+
+    /// <summary>被包裹的输入框 / 下拉</summary>
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+
+    private static readonly Dictionary<string, object> NoAttributes = new();
+
+    private Dictionary<string, object> EffectiveButtonAttributes => ButtonAttributes ?? NoAttributes;
+
+    private async Task OnClearClickAsync()
+    {
+        if (OnClear.HasDelegate)
+        {
+            await OnClear.InvokeAsync();
+        }
+    }
+}

@@ -1,0 +1,61 @@
+@page "/admin/plat/basedata/number-rule"
+@implements IAsyncDisposable
+@inject UiApiClient Api
+
+@*
+    基础数据 → 流水号规则：模板租户的号码规则。
+    接口令牌弹窗里的「生成编码」按规则编码 SYS_API_TOKEN 取号（见 SysApiTokenController.SuggestCode），
+    规则不存在时服务端会退回「tk + 日期 + 随机尾」，所以这里没配也照样能申请。
+*@
+<BaseDataNotice Text="维护的是模板租户的流水号规则：接口令牌的「生成编码」用规则编码 SYS_API_TOKEN 取号，新租户初始化时按这里的规则复制一份。每个租户也可以在自己的「流水号规则」页里单独改。" />
+
+<EntityCrud Title="基础数据 · 流水号规则"
+            Description="按规则生成业务单号。接口令牌编码用规则编码 SYS_API_TOKEN：前缀/后缀支持 {yyMMdd} 这类日期占位符，位数控制顺序号长度。"
+            Controller="SysNumberRule"
+            Entity="SysNumberRule"
+            PermissionPrefix="sys_number_rule"
+            SearchField="code"
+            SearchPlaceholder="按规则编码 / 名称模糊查询"
+            Fields="@Columns"
+            FormFields="@EditFields"
+            LabelSpecs="@Labels" />
+
+@code {
+    // 身份开关归属标记：见 DisposeAsync 里的说明
+    private readonly string _actTenantOwner = "basedata-" + System.Guid.NewGuid().ToString("N");
+
+    private static readonly string[] Columns =
+    {
+        "code|规则编码", "name|规则名称", "prefix|前缀", "suffix|后缀", "sequenceDigit|位数",
+        "resetType|重置方式|select|||||dict:RESET_TYPE", "lastNumber|最后号码", "nowSeq|当前序号"
+    };
+
+    private static readonly string[] EditFields =
+    {
+        "code|规则编码|text||required", "name|规则名称|text||required", "prefix|前缀", "suffix|后缀",
+        "sequenceDigit|位数|number|", "startSequence|起始序号|number",
+        "resetType|重置方式|select|||||dict:RESET_TYPE", "description|描述|textarea"
+    };
+
+    private static readonly string[] Labels = { "resetType=0=不重置,1=每日,2=每月,3=每年" };
+
+    /// <inheritdoc />
+    protected override void OnInitialized()
+    {
+        Api.ActTenantId = "BASEDATA";
+        Api.ActTenantOwner = _actTenantOwner;
+    }
+
+    /// <summary>离开页面必须清掉身份开关</summary>
+    public ValueTask DisposeAsync()
+    {
+        // 只有归属仍是自己时才清：基础数据页之间跳转时旧页面在新页面之后 Dispose，无脑清空会让列表变空
+        if (string.Equals(Api.ActTenantOwner, _actTenantOwner, StringComparison.Ordinal))
+        {
+            Api.ActTenantId = null;
+            Api.ActTenantOwner = null;
+        }
+
+        return ValueTask.CompletedTask;
+    }
+}

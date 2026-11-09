@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://schemas.microsoft.com/packaging/2013/05/nuspec.xsd">
+  <metadata>
+    <id>BaseCore.Admin</id>
+    <version>$version$</version>
+    <authors>136147</authors>
+    <copyright>136147</copyright>
+    <readme>readme.md</readme>
+    <description>BaseCore 的可选后台管理界面（Razor 类库 + BootstrapBlazor），与框架包版本号一致。
+
+一个包同时提供两套管理区，按登录身份隔离：
+  系统管理区 /admin/sys/*、/admin/file、/admin/log（租户管理员，10 个页面）；
+  平台管理区 /admin/plat/*（平台管理员，6 个页面）；
+  两套首页 /admin/home、/admin/plat/home，共 18 个页面 + 登录页。
+
+接线只有两行：builder.Services.AddBaseCoreAdmin() 与 app.MapBaseCoreAdmin()。
+数据一律通过框架 HTTP 接口访问（Blazor 交互式渲染没有 HttpContext，
+直接注入 ISys*Service 会让租户过滤器失效）；JWT 只存服务端 Redis，
+浏览器仅有 HttpOnly Cookie 会话 ID。
+
+静态资源（wwwroot 下的 css）随包分发到 staticwebassets/，
+下游自动挂成 _content/BaseCore.Admin/**，无需手工拷贝。</description>
+    <dependencies>
+      <group targetFramework="net10.0">
+        <dependency id="BaseCore" version="$version$" />
+        <dependency id="BootstrapBlazor" version="10.7.1" />
+        <dependency id="BootstrapBlazor.FontAwesome" version="10.0.1" />
+      </group>
+    </dependencies>
+    <frameworkReferences>
+      <group targetFramework="net10.0">
+        <frameworkReference name="Microsoft.AspNetCore.App" />
+      </group>
+    </frameworkReferences>
+  </metadata>
+  <files>
+    <file src="bin\$configuration$\net10.0\BaseCore.Admin.dll" target="lib/net10.0" />
+    <file src="bin\$configuration$\net10.0\BaseCore.Admin.xml" target="lib/net10.0" />
+
+    <!-- 静态资源：包内 staticwebassets/，由下面的 build props 描述给下游 SDK -->
+    <file src="wwwroot\**\*" target="staticwebassets" />
+    <file src="obj\$configuration$\net10.0\staticwebassets\msbuild.BaseCore.Admin.Microsoft.AspNetCore.StaticWebAssets.props"
+          target="build\Microsoft.AspNetCore.StaticWebAssets.props" />
+    <file src="obj\$configuration$\net10.0\staticwebassets\msbuild.BaseCore.Admin.Microsoft.AspNetCore.StaticWebAssetEndpoints.props"
+          target="build\Microsoft.AspNetCore.StaticWebAssetEndpoints.props" />
+    <file src="obj\$configuration$\net10.0\staticwebassets\msbuild.build.BaseCore.Admin.props"
+          target="build\BaseCore.Admin.props" />
+    <file src="obj\$configuration$\net10.0\staticwebassets\msbuild.buildMultiTargeting.BaseCore.Admin.props"
+          target="buildMultiTargeting\BaseCore.Admin.props" />
+    <file src="obj\$configuration$\net10.0\staticwebassets\msbuild.buildTransitive.BaseCore.Admin.props"
+          target="buildTransitive\BaseCore.Admin.props" />
+
+    <file src="readme.md" target="" />
+  </files>
+</package>

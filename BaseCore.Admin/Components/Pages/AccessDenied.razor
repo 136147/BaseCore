@@ -1,0 +1,12 @@
+@page "/admin/denied"
+@layout LoginLayout
+@attribute [AllowAnonymous]
+
+<div class="bc-login-body">
+    <h1 class="h5">没有访问权限</h1>
+    <p class="text-muted">
+        该区域与当前登录身份不匹配，或会话已失效。
+        同一个浏览器同时只保留一份登录身份；要换成其他账号（例如平台管理员 ↔ 租户用户），请点下面的按钮进入登录页并选择「退出并切换账号」。
+    </p>
+    <a class="btn btn-primary w-100" href="/admin/login?switch=1">重新登录 / 切换账号</a>
+</div>

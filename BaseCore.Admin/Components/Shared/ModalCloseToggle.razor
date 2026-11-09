@@ -1,0 +1,21 @@
+@* 弹窗底部的「交互关闭」选项：勾选（默认）时点确定、保存成功就关闭弹窗；
+   取消勾选则保存后保持打开，方便连续录入。所有新增/编辑类弹窗共用这一个组件，不要各写一个复选框。 *@
+<label class="bc-modal-close-opt" data-modal-close-opt
+       title="勾选后点确定并保存成功，弹窗自动关闭；取消勾选则保存后留在弹窗里继续录入">
+    <input type="checkbox" checked="@Value" @onchange="OnChanged" />
+    <span>交互关闭</span>
+</label>
+
+@code {
+    /// <summary>交互完成后是否关闭弹窗（默认开启）</summary>
+    [Parameter]
+    public bool Value { get; set; } = true;
+
+    [Parameter]
+    public EventCallback<bool> ValueChanged { get; set; }
+
+    private async Task OnChanged(ChangeEventArgs args)
+    {
+        await ValueChanged.InvokeAsync(args.Value is bool flag && flag);
+    }
+}

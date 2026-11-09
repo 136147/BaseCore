@@ -1,0 +1,116 @@
+@namespace BaseCore.Admin.Components.Shared
+@implements IDisposable
+@inject UiToastService Toast
+
+@*
+    气泡提示（Toast）的渲染宿主：挂在 MainLayout 上一次，全站共用。
+
+    - 右下角固定一列，多条自上而下排队，最多同时显示 4 条（再多就挤掉最老的）；
+    - 每条有图标、正文、关闭按钮，默认 4 秒（错误 6 秒）后自动消失；
+    - 正文太长会自动换行，宿主整体有最大宽度，不会把页面撑出横向滚动条。
+*@
+<div class="bc-toast-host" aria-live="polite" aria-atomic="false">
+    @foreach (var item in _items)
+    {
+        <div class="bc-toast bc-toast-@LevelClass(item.Level)" @key="item.Id" role="status">
+            <span class="bc-toast-icon" aria-hidden="true">@LevelIcon(item.Level)</span>
+            <span class="bc-toast-text">@item.Text</span>
+            <button type="button" class="bc-toast-close" title="关闭" aria-label="关闭" @onclick="() => Close(item.Id)">×</button>
+        </div>
+    }
+</div>
+
+@code {
+    /// <summary>同时在屏的最多条数：再多就把最老的一条挤掉，避免堆满右半边屏幕</summary>
+    private const int MaxVisible = 4;
+
+    private readonly List<UiToastMessage> _items = new();
+
+    private readonly Dictionary<long, CancellationTokenSource> _timers = new();
+
+    protected override void OnInitialized() => Toast.Shown += OnShown;
+
+    private void OnShown(UiToastMessage message)
+        => _ = InvokeAsync(() =>
+        {
+            _items.Add(message);
+            if (_items.Count > MaxVisible)
+            {
+                Close(_items[0].Id);
+            }
+
+            StartTimer(message);
+            StateHasChanged();
+        });
+
+    private void StartTimer(UiToastMessage message)
+    {
+        if (message.Seconds <= 0)
+        {
+            return;
+        }
+
+        var cts = new CancellationTokenSource();
+        _timers[message.Id] = cts;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(message.Seconds), cts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
+            _ = InvokeAsync(() => Close(message.Id));
+        });
+    }
+
+    private void Close(long id)
+    {
+        if (_timers.TryGetValue(id, out var cts))
+        {
+            _timers.Remove(id);
+            cts.Cancel();
+            cts.Dispose();
+        }
+
+        _items.RemoveAll(x => x.Id == id);
+        try
+        {
+            StateHasChanged();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
+        {
+            // 组件已销毁（整页跳转）：忽略，定时器随后也会被 Dispose 收掉
+        }
+    }
+
+    private static string LevelClass(UiToastLevel level) => level switch
+    {
+        UiToastLevel.Success => "success",
+        UiToastLevel.Danger => "danger",
+        _ => "info"
+    };
+
+    private static string LevelIcon(UiToastLevel level) => level switch
+    {
+        UiToastLevel.Success => "✓",
+        UiToastLevel.Danger => "!",
+        _ => "i"
+    };
+
+    public void Dispose()
+    {
+        Toast.Shown -= OnShown;
+        foreach (var cts in _timers.Values)
+        {
+            cts.Cancel();
+            cts.Dispose();
+        }
+
+        _timers.Clear();
+        _items.Clear();
+    }
+}

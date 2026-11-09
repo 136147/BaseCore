@@ -1,0 +1,36 @@
+@page "/admin/sys/role"
+@using BaseCore.Admin.Components.Shared
+
+<EntityCrud Title="角色管理"
+            Description="角色是权限的集合：菜单与按钮权限都通过角色下发，用户再绑定角色。"
+            Controller="SysRole"
+            Entity="SysRole"
+            PermissionPrefix="sys_role"
+            SearchField="name"
+            SearchPlaceholder="按角色名模糊查询"
+            Fields="@Columns"
+            FormFields="@EditFields">
+    <RowActions Context="row">
+        <RoleAuthorizeButton Row="row" />
+    </RowActions>
+</EntityCrud>
+
+@code {
+    private static readonly string[] Columns =
+    {
+        "name|角色名称",
+        "dataScope|数据范围|select|||||dict:DATA_SCOPE",
+        "isSys|系统内置|bool", "isSuperAdmin|超级管理员|bool"
+    };
+
+    private static readonly string[] EditFields =
+    {
+        "name|角色名称|text||required",
+        // 租户侧只能是租户角色（RoleType=TenantRole）：服务端 AddCheckBefore 强制、修改时以库里为准，
+        // 界面上不再提供「角色类型」选择。
+        // 数据范围：功能权限管「能进哪个页面」，数据范围管「进去以后能看谁的行」。
+        // 用户有多个角色时取并集（全部 > 组织 > 自己）；超管角色不受限制。
+        "dataScope|数据范围|select|||||dict:DATA_SCOPE",
+        "isSys|系统内置|bool", "isSuperAdmin|超级管理员|bool"
+    };
+}

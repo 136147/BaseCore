@@ -1,0 +1,68 @@
+@namespace BaseCore.Admin.Components.Shared
+@implements IAsyncDisposable
+@inject UiToastService Toast
+@inject IJSRuntime JS
+
+@*
+    基础数据页的「正在维护模板租户」提示条。
+
+    以前这五个页签各自铺一条 .bc-alert 通栏：整条蓝底、和下面的列表卡片紧贴着，
+    页面一进来先看到一大块提示，跟卡片叠在一起很难看，而且和别的页面的一行说明风格也不统一。
+    改成统一组件：左侧一枚「模板租户 BASEDATA」标签，右侧说明，整体是一条细的维护态提示，
+    下方由 .bc-basedata-notice 的 margin 留出间距（见 app.css）。
+
+    说明文字最多显示两行（app.css 里 -webkit-line-clamp: 2），超出用省略号收掉，
+    这样文案长短不会再影响提示条高度；被截断时右侧出现「全文」，
+    点它用气泡提示（Toast）把完整说明展开，鼠标悬停也能从 title 看到原文。
+*@
+<div class="bc-basedata-notice" data-basedata-hint>
+    <span class="bc-basedata-tag">@Tag</span>
+    <span class="bc-basedata-text" data-basedata-text @ref="_textRef" title="@Text">@Text</span>
+    @if (_clamped)
+    {
+        <button type="button" class="bc-basedata-more" data-basedata-more title="用气泡显示完整说明"
+                @onclick="ShowFullText">全文</button>
+    }
+</div>
+
+@code {
+    /// <summary>左侧标签：默认写明当前维护的是模板租户，避免和“本租户配置”混淆</summary>
+    [Parameter]
+    public string Tag { get; set; } = "模板租户 BASEDATA";
+
+    /// <summary>右侧说明文字（一句话讲清改动会影响什么）</summary>
+    [Parameter]
+    public string Text { get; set; } = string.Empty;
+
+    private ElementReference _textRef;
+
+    /// <summary>说明文字是否真的被两行截断（真被截断了才给「全文」入口，短说明不打扰）</summary>
+    private bool _clamped;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+        {
+            return;
+        }
+
+        try
+        {
+            // 文案长度 × 容器宽度的组合太多，按实际排版结果判断，别用字数猜
+            var clamped = await JS.InvokeAsync<bool>("bcLayout.isClamped", _textRef);
+            if (clamped != _clamped)
+            {
+                _clamped = clamped;
+                StateHasChanged();
+            }
+        }
+        catch (Exception ex) when (ex is JSException or InvalidOperationException or ObjectDisposedException)
+        {
+            // 预渲染/已销毁/JS 未就绪：不显示「全文」即可，提示条本身照常显示
+        }
+    }
+
+    private void ShowFullText() => Toast.Show(Text, UiToastLevel.Info, 8);
+
+    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+}

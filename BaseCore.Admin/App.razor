@@ -1,0 +1,73 @@
+@namespace BaseCore.Admin
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <base href="/" />
+    <!-- 浏览器标题由布局输出（MainLayout / LoginLayout 的 HeadContent），
+         这样平台配置里改的界面名称能直接生效；这里不再写死，
+         否则会出现两个 <title> 且浏览器只认前一个。 -->
+
+    <!-- 站点图标：以前 head 里一个 icon 都没有，浏览器每次都会去要 /favicon.ico 拿到 404，
+         控制台里永远挂着一条红色的 "Failed to load resource"。这里显式指一份随 RCL 发布的 SVG。 -->
+    <link rel="icon" type="image/svg+xml" href="_content/BaseCore.Admin/favicon.svg" />
+
+    <!-- BootstrapBlazor 组件样式随包提供（_content/BootstrapBlazor/**） -->
+    <link rel="stylesheet" href="_content/BootstrapBlazor/css/bootstrap.blazor.bundle.min.css" />
+    <link rel="stylesheet" href="_content/BootstrapBlazor.FontAwesome/css/font-awesome.min.css" />
+    <link rel="stylesheet" href="_content/BaseCore.Admin/app.css" />
+
+    <!-- 左侧菜单「收起/展开」的持久化状态：必须在 body 解析前就落到 <html> 上，
+         否则预渲染出来的首帧是展开的 232px，等 layout.js 跑起来再变成 64px，会看到侧栏跳一下。
+         状态与交互见 layout.js 的 window.bcSidebar；这里只读一次 localStorage，失败就按展开渲染。 -->
+    <script>
+        (function () {
+            try {
+                var collapsed = window.localStorage.getItem('bc.sidebar.collapsed') === '1';
+                var mobile = window.matchMedia && window.matchMedia('(max-width: 900px)').matches;
+                if (collapsed && !mobile) {
+                    document.documentElement.setAttribute('data-bc-sidebar', 'collapsed');
+                }
+            } catch (e) { }
+        })();
+    </script>
+
+    <HeadOutlet @rendermode="RenderMode" />
+</head>
+<body>
+    <Routes @rendermode="RenderMode" />
+
+    <div id="blazor-error-ui" style="display:none;position:fixed;right:1rem;bottom:1rem;z-index:9999;padding:.75rem 1rem;background:#ff6a00;color:#fff;border-radius:.25rem;">
+        页面发生错误，请刷新重试。<a href="" class="reload" style="color:#fff;text-decoration:underline;">重新加载</a>
+    </div>
+
+    <script src="_content/BootstrapBlazor/js/bootstrap.blazor.bundle.min.js"></script>
+    <!-- 表格列宽拖拽脚本（window.bcGrid），供 EntityCrud 通过 JS 互操作调用 -->
+    <script src="_content/BaseCore.Admin/grid.js"></script>
+    <!-- 登录页“记住上次选择”（window.bcLogin，localStorage 存身份与租户编码） -->
+    <script src="_content/BaseCore.Admin/login.js"></script>
+    <!-- 机器指纹（window.bcDeviceFp）：同一台电脑上的 Chrome / Edge 算出同一个值，
+         供「设备单点登录」判定「同一台设备」，登录表单的隐藏域 input[data-device-fp] 由它填值 -->
+    <script src="_content/BaseCore.Admin/device-fp.js"></script>
+    <!-- 登录表单页内提交：密码/验证码错了只提示并换图，不整页刷新 -->
+    <script src="_content/BaseCore.Admin/login-submit.js"></script>
+    <!-- 内部 Socket（SignalR）：官方浏览器客户端 + 本项目的封装（window.bcSocket），
+         MainLayout 首帧渲染后调 bcSocket.connect 与服务端 /admin/hub/internal 建链 -->
+    <script src="_content/BaseCore.Admin/signalr.min.js"></script>
+    <script src="_content/BaseCore.Admin/internal-socket.js"></script>
+    <script src="_content/BaseCore.Admin/data-transfer.js"></script>
+    <!-- 布局级小工具（window.bcLayout）：切换页签后把内容区滚动位置归零 -->
+    <script src="_content/BaseCore.Admin/layout.js"></script>
+    <!-- 文件预览页的浏览器端 Office 渲染（window.bcFilePreview）：本身只有几 KB，
+         真正干活的 docx-preview / SheetJS / pptx-preview 共约 2.4MB，由它按需注入，不在这里全局引入 -->
+    <script src="_content/BaseCore.Admin/preview.js"></script>
+    <script src="_framework/blazor.web.js"></script>
+    <!-- 断线重连提示中文化（框架内置英文文案：Attempting to reconnect… / Rejoin failed… trying again in 25 seconds） -->
+    <script src="_content/BaseCore.Admin/reconnect-zh.js"></script>
+</body>
+</html>
+
+@code {
+    private static readonly InteractiveServerRenderMode RenderMode = new(prerender: true);
+}

@@ -1,0 +1,405 @@
+@page "/admin/extapp/{Code}"
+@using BaseCore.DBCore.ViewModel
+@inject UiSessionAccessor SessionAccessor
+@inject UiApiClient Api
+@inject IJSRuntime JS
+@inject NavigationManager Nav
+@implements IAsyncDisposable
+
+@*
+    外部（或另一个内部）前端服务的承载页：把目标服务的地址 + 菜单路由 + 登录 Token 组装成完整 URL，
+    用 iframe 装进「页签」里，这样左侧菜单/页签的体验和内置页面一致。
+
+    为什么用 iframe 而不是直接跳转：跳转会离开后台外壳（左侧菜单、页签全丢），回来还得重新点。
+
+    凭证怎么给目标页（安全要点，见 docs/应用配置-风险与解决方案.md 方案 A/B/D/E）：
+      · 不再把会话令牌拼进网址（?Token= 会进目标站点访问日志、Referer，还容易被复制成“共享链接”）；
+      · 改由服务端签发**一次性票据**（POST /api/ExtAppTicket/Create）：60 秒有效、只能兑换一次、
+        绑定目标站点来源，票据本身不代表权限，丢了也换不到别处的令牌；
+      · 票据出现在 iframe 的 fragment（#Ticket=…）——浏览器不会把 fragment 发给服务端；
+      · 真正的投递走 postMessage：目标页加载后先发 {type:'bc-extapp-ready'}，
+        外壳再用**目标自己的 origin**（绝不用 '*'）把 {type:'bc-extapp-ticket', ticket} 发过去；
+      · 目标页拿到票据后 POST /api/ExtAppTicket/Exchange 换访问令牌（令牌只在响应体里，不进 URL）。
+        两种接法任选：收 postMessage，或从 location.hash 里读 Ticket=…（示例见对接说明页）。
+
+    目标页面若设置了 X-Frame-Options / CSP frame-ancestors 拒绝被嵌入，12 秒后会给出提示，
+    这时点「在新窗口打开」。
+*@
+
+@if (string.IsNullOrWhiteSpace(_src))
+{
+    <div class="bc-empty">
+        <p>@_message</p>
+    </div>
+}
+else
+{
+    <div class="bc-extapp">
+        <div class="bc-extapp-bar">
+            <span class="bc-extapp-url" title="@_display">@_display</span>
+            @* 新窗口不能沿用 _src：票据是单次使用的，iframe 已经兑换过一次了。
+               新窗口打开时不带票据，目标站点按自己的登录态处理（或提示先登录）。*@
+            <a class="btn btn-sm btn-outline-secondary" href="@_plainUrl" target="_blank" rel="noopener noreferrer">在新窗口打开</a>
+        </div>
+        @if (!string.IsNullOrWhiteSpace(_warning))
+        {
+            <div class="bc-extapp-warn">@_warning</div>
+        }
+        @* 目标页面多为独立前端（Vue/React），要允许它用自己的 localStorage/cookie 维持会话，
+           所以 sandbox 必须带 allow-same-origin；不加的话目标站点会被当成“不透明源”，
+           访问 localStorage 直接抛 SecurityError。*@
+        <iframe @ref="_frame"
+                class="bc-extapp-frame"
+                src="@_src"
+                title="@Code"
+                referrerpolicy="no-referrer"
+                sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads"></iframe>
+    </div>
+}
+
+@code {
+    /// <summary>菜单编码（路由参数）</summary>
+    [Parameter] public string? Code { get; set; }
+
+    private string? _src;
+    private string? _plainUrl;
+    private string? _message;
+    private string? _display;
+    private string? _warning;
+    private string? _targetOrigin;
+    private string? _ticket;
+    private string? _exchangeUrl;
+    private string? _menuCode;
+    private ElementReference _frame;
+    private IJSObjectReference? _module;
+    private IJSObjectReference? _channel;
+    private DotNetObjectReference<ExtApp>? _dotnetRef;
+    private bool _attached;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        _src = null;
+        _plainUrl = null;
+        _message = null;
+        _display = null;
+        _warning = null;
+        _targetOrigin = null;
+        _ticket = null;
+        _exchangeUrl = null;
+        _menuCode = null;
+        _attached = false;
+
+        await DetachAsync();
+
+        if (string.IsNullOrWhiteSpace(Code))
+        {
+            _message = "缺少菜单编码。";
+            return;
+        }
+
+        var session = await SessionAccessor.GetAsync();
+        var menu = FindMenu(session?.Menus, Code!);
+        if (menu is null)
+        {
+            _message = $"菜单「{Code}」不在当前账号的导航树里，或已被删除。";
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(menu.AppUrl))
+        {
+            _message = $"菜单「{menu.Name}」所属的应用没有配置地址，无法打开。";
+            return;
+        }
+
+        _menuCode = menu.Code ?? menu.Id.ToString();
+
+        // 先拼一份「不带凭证」的地址：用于展示和「在新窗口打开」（票据只能用一次，不能给它）
+        var plain = Compose(menu.AppUrl!, menu.Path, null);
+        if (plain.Error is not null)
+        {
+            _message = plain.Error;
+            return;
+        }
+
+        _plainUrl = plain.Url;
+        _targetOrigin = plain.TargetOrigin;
+
+        // 再向服务端申请一次性票据：60 秒内有效、只能兑换一次、绑定目标站点来源
+        var ticketResult = await Api.PostAsync<ExtAppTicketCreateResult>("/api/ExtAppTicket/Create", new
+        {
+            appCode = menu.AppCode,
+            menuCode = _menuCode
+        });
+
+        if (!ticketResult.Succeeded || ticketResult.Data is null || string.IsNullOrWhiteSpace(ticketResult.Data.Ticket))
+        {
+            _message = string.IsNullOrWhiteSpace(ticketResult.Message)
+                ? "申请外部页面票据失败，请稍后重试。"
+                : ticketResult.Message;
+            return;
+        }
+
+        _ticket = ticketResult.Data.Ticket;
+        // 兑换地址统一给成绝对地址：外部页面是另一个站点，拿相对路径没法直接 fetch
+        var exchange = string.IsNullOrWhiteSpace(ticketResult.Data.ExchangeUrl)
+            ? "/api/ExtAppTicket/Exchange"
+            : ticketResult.Data.ExchangeUrl;
+        _exchangeUrl = exchange.StartsWith("http", StringComparison.OrdinalIgnoreCase)
+            ? exchange
+            : new Uri(new Uri(Nav.BaseUri), exchange).ToString();
+
+        var result = Compose(menu.AppUrl!, menu.Path, _ticket);
+        if (result.Error is not null)
+        {
+            _message = result.Error;
+            return;
+        }
+
+        _src = result.Url;
+        _targetOrigin = result.TargetOrigin;
+        _display = Redact(_src!);
+
+        // 混合内容：外层是 https、目标却是 http，浏览器会直接按混合内容拦截（iframe 里只剩空白）
+        if (Nav.BaseUri.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+            && _src!.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+        {
+            _warning = "目标地址是 http，而当前后台是 https，浏览器会按“混合内容”拦截这个页面；请把外部应用地址改成 https。";
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        // 参数变化（切换菜单）后也会走到这里：AttachAsync 自己用 _attached 去重
+        await AttachAsync();
+    }
+
+    /// <summary>
+    /// 组装 iframe 地址：
+    /// 目标 = 应用地址（去尾斜杠） + 菜单路由 + <c>#Ticket=xxx</c>。
+    /// 菜单路由会做白名单式校验（必须以 / 开头、不能是 //、不能带 .. 或协议头），
+    /// 拼完再用 <see cref="Uri"/> 复核最终 origin 与应用 origin 一致，防止越权跳到别的站点。
+    /// </summary>
+    private (string? Url, string? TargetOrigin, string? Error) Compose(string appUrl, string? path, string? ticket)
+    {
+        var trimmedApp = appUrl.Trim();
+        Uri? appUri = Uri.TryCreate(trimmedApp, UriKind.Absolute, out var absoluteApp) ? absoluteApp : null;
+
+        if (appUri is not null
+            && !string.Equals(appUri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(appUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+        {
+            return (null, null, $"应用地址只支持 http/https，当前是 {appUri.Scheme}。");
+        }
+
+        var url = trimmedApp.TrimEnd('/');
+        if (!string.IsNullOrWhiteSpace(path))
+        {
+            var error = ValidatePath(path!);
+            if (error is not null)
+            {
+                return (null, null, error);
+            }
+
+            url += path!.StartsWith('/') ? path : "/" + path;
+        }
+
+        if (!string.IsNullOrWhiteSpace(ticket))
+        {
+            // fragment 不会进服务端日志，也不会跟着 Referer 走
+            url += "#Ticket=" + Uri.EscapeDataString(ticket!);
+        }
+
+        string targetOrigin;
+        if (appUri is not null)
+        {
+            // 未知字符（空号、非 ASCII 域名）会让 Uri 解析失败，这里直接拒绝，避免拼出奇怪地址
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var finalUri))
+            {
+                return (null, null, "应用地址不是合法的 URL。");
+            }
+
+            var appOrigin = appUri.GetLeftPart(UriPartial.Authority);
+            var finalOrigin = finalUri.GetLeftPart(UriPartial.Authority);
+            if (!string.Equals(appOrigin, finalOrigin, StringComparison.OrdinalIgnoreCase))
+            {
+                return (null, null, "菜单路由把地址拼接到了另一个站点，已阻止打开（请检查菜单路由是否以 // 或协议开头）。");
+            }
+
+            targetOrigin = finalOrigin;
+        }
+        else
+        {
+            // 内部前端：相对前缀（如 /sysout），与后台同源，postMessage 的 targetOrigin 就是本站 origin
+            targetOrigin = new Uri(Nav.BaseUri).GetLeftPart(UriPartial.Authority);
+        }
+
+        return (url, targetOrigin, null);
+    }
+
+    /// <summary>菜单路由校验：只允许站内相对路径</summary>
+    private static string? ValidatePath(string path)
+    {
+        var value = path.Trim();
+        if (value.Length == 0)
+        {
+            return null;
+        }
+
+        if (value.StartsWith("//", StringComparison.Ordinal) || value.StartsWith("/\\", StringComparison.Ordinal))
+        {
+            return "菜单路由不能以 // 开头（会被浏览器当成别的站点）。";
+        }
+
+        if (value.Contains("..", StringComparison.Ordinal) || value.Contains('\\'))
+        {
+            return "菜单路由不能包含 .. 或反斜杠。";
+        }
+
+        // 允许 ? 和 #（页面自己的查询/fragment），但不允许出现第二个协议头
+        var queryIndex = value.IndexOfAny(new[] { '?', '#' });
+        var pathPart = queryIndex >= 0 ? value[..queryIndex] : value;
+        if (pathPart.Contains(':', StringComparison.Ordinal))
+        {
+            return "菜单路由不能包含协议头（如 http:、javascript:）。";
+        }
+
+        return null;
+    }
+
+    /// <summary>界面上把票据截断显示，避免整串票据摆在页面上（虽是一次性的，也没必要露全）</summary>
+    private static string Redact(string url)
+    {
+        var index = url.IndexOf("Ticket=", StringComparison.Ordinal);
+        if (index < 0)
+        {
+            return url;
+        }
+
+        var head = url[..index];
+        var tail = url[(index + "Ticket=".Length)..];
+        var visible = tail.Length > 6 ? tail[..6] : tail;
+        return head + "Ticket=" + visible + "…（已隐藏）";
+    }
+
+    /// <summary>在当前账号的导航树里按 Code 找菜单（导航树本身已按权限过滤过）</summary>
+    private static MenuTreeOut? FindMenu(IEnumerable<MenuTreeOut>? menus, string code)
+    {
+        if (menus is null)
+        {
+            return null;
+        }
+
+        foreach (var menu in menus)
+        {
+            if (string.Equals(menu.Code, code, StringComparison.OrdinalIgnoreCase))
+            {
+                return menu;
+            }
+
+            var child = FindMenu(menu.Children, code);
+            if (child is not null)
+            {
+                return child;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// 把 iframe 交给 extapp.js：加载完成投票据、收到 ready 再投一次、12 秒未 load 就提示。
+    /// </summary>
+    private async Task AttachAsync()
+    {
+        if (_attached || string.IsNullOrWhiteSpace(_src) || string.IsNullOrWhiteSpace(_targetOrigin))
+        {
+            return;
+        }
+
+        // 先置位：避免初始化失败后每次渲染都重试、进而无限 StateHasChanged
+        _attached = true;
+
+        try
+        {
+            _module ??= await JS.InvokeAsync<IJSObjectReference>("import", "./_content/BaseCore.Admin/extapp.js");
+            _dotnetRef ??= DotNetObjectReference.Create(this);
+            _channel = await _module.InvokeAsync<IJSObjectReference>("attach", _frame, _dotnetRef, _targetOrigin, new
+            {
+                ticket = _ticket,
+                menu = _menuCode,
+                exchangeUrl = _exchangeUrl,
+                issuedAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
+            });
+            _attached = true;
+        }
+        catch (Exception ex)
+        {
+            // 脚本加载失败不该让整页空白：票据仍在 fragment 里，目标页退化成读 hash 也能用
+            _warning = "对外部页面的安全投递通道初始化失败（" + ex.GetType().Name + "），已退回 fragment 传递票据。";
+            StateHasChanged();
+        }
+    }
+
+    private async Task DetachAsync()
+    {
+        _attached = false;
+
+        if (_channel is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await _channel.InvokeVoidAsync("dispose");
+            await _channel.DisposeAsync();
+        }
+        catch
+        {
+            // 页面已在离开/电路已断开，忽略
+        }
+        finally
+        {
+            _channel = null;
+        }
+    }
+
+    /// <summary>iframe 加载完成（由 extapp.js 回调）</summary>
+    [JSInvokable]
+    public Task OnFrameLoaded()
+    {
+        if (!string.IsNullOrWhiteSpace(_warning) && _warning!.StartsWith("12 秒", StringComparison.Ordinal))
+        {
+            _warning = null;
+        }
+
+        return InvokeAsync(StateHasChanged);
+    }
+
+    /// <summary>iframe 12 秒还没 load：多半被 X-Frame-Options / frame-ancestors 拦了</summary>
+    [JSInvokable]
+    public Task OnFrameTimeout()
+    {
+        _warning = "12 秒内没能加载目标页面：目标站点可能用了 X-Frame-Options / CSP frame-ancestors 禁止被嵌入，或地址不可达。可点右上角「在新窗口打开」。";
+        return InvokeAsync(StateHasChanged);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await DetachAsync();
+
+        if (_module is not null)
+        {
+            try
+            {
+                await _module.DisposeAsync();
+            }
+            catch
+            {
+                // 电路已断开
+            }
+        }
+
+        _dotnetRef?.Dispose();
+    }
+}

@@ -1,0 +1,54 @@
+@page "/admin/plat/basedata/config"
+@implements IAsyncDisposable
+@inject UiApiClient Api
+
+@*
+    基础数据 → 系统配置：平台管理员在这里维护「模板租户 BASEDATA」的键值配置，
+    新租户审核通过时以模板为准拷一份（见 TenantInitService.CopyConfigs）。
+    身份切换靠请求头 X-Act-Tenant= BASEDATA（服务端只接受这一个值，且必须是平台身份）。
+*@
+<BaseDataNotice Text="维护的是模板的系统配置：这里的内容会在新租户审核通过时被拷贝一份。" />
+
+@* 默认密码 / JWT 超时的模板值不在这张卡里维护：它们和租户自己的安全设置是同一批输入项，
+   统一放在「基础数据 → 租户配置」（模板租户作用域）里，避免两处都能改、值对不上。 *@
+
+<EntityCrud Title="基础数据 · 系统配置"
+            Description="模板租户的键值型配置（Code + Value），新租户审核通过后自动拷贝。"
+            Controller="SysConfig"
+            Entity="SysConfig"
+            PermissionPrefix="sys_config"
+            SearchField="code"
+            SearchPlaceholder="按配置编码模糊查询"
+            Fields="@Columns"
+            FormFields="@EditFields" />
+
+@code {
+    // 身份开关归属标记：见 DisposeAsync 里的说明
+    private readonly string _actTenantOwner = "basedata-" + System.Guid.NewGuid().ToString("N");
+    private static readonly string[] Columns = { "code|配置编码", "name|配置名称", "value|配置值" };
+
+    private static readonly string[] EditFields =
+    {
+        "code|配置编码|text||required", "name|配置名称|text||required", "value|配置值|textarea"
+    };
+
+    /// <inheritdoc />
+    protected override void OnInitialized()
+    {
+        // 以模板租户身份工作：服务端据此把租户过滤收紧到 BASEDATA，新增行也落到 BASEDATA
+        Api.ActTenantId = "BASEDATA";
+        Api.ActTenantOwner = _actTenantOwner;
+    }
+
+    /// <summary>离开页面必须清掉身份开关，否则同一条电路里后续页面会带着它去读写模板租户</summary>
+    public ValueTask DisposeAsync()
+    {
+        // 只有归属仍是自己时才清：基础数据页之间跳转时旧页面在新页面之后 Dispose，无脑清空会让列表变空
+        if (string.Equals(Api.ActTenantOwner, _actTenantOwner, StringComparison.Ordinal))
+        {
+            Api.ActTenantId = null;
+            Api.ActTenantOwner = null;
+        }
+        return ValueTask.CompletedTask;
+    }
+}

@@ -1,0 +1,9 @@
+@page "/admin/sys/db-connection"
+@inject UiApiClient Api
+
+@*
+    租户 → 系统 → 数据库连接：只维护本租户自己的连接配置（服务端按 token 里的租户编码过滤）。
+    平台页 / 基础数据页用的是同一个控制器与同一个网格组件，只是身份不同（PLATFORM / BASEDATA）。
+*@
+<DbConnectionGrid Title="数据库连接"
+                  Description="维护本租户可用的数据库服务。连接字符串保存时加密，保存后前端无法查询或复制（编辑时留空表示不修改）。" />

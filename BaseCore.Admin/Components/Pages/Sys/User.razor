@@ -1,0 +1,80 @@
+@page "/admin/sys/user"
+@inject UiApiClient Api
+
+<EntityCrud Title="用户管理"
+            Description="租户内的登录账号：支持新增、修改、停用与删除；密码不在编辑弹窗里改（新增时由服务端取默认密码），改密码走操作列的「修改密码」（仅管理员可用）。"
+            Controller="SysUser"
+            Entity="SysUser"
+            PermissionPrefix="sys_user"
+            SearchField="userCode"
+            SearchPlaceholder="按账号模糊查询"
+            Fields="@Columns"
+            FormFields="@EditFields"
+            Hidden="@HiddenColumns"
+            LabelSpecs="@Labels"
+            MultiValueProvider="LoadSelectedRolesAsync"
+            TransferCode="sys_user">
+    <RowActions Context="row">
+        @* 只有平台管理员/租户管理员能看到这个按钮（组件内部自己判身份） *@
+        <ChangePasswordButton Row="row" />
+    </RowActions>
+</EntityCrud>
+
+@code {
+    private static readonly string[] Columns =
+    {
+        "userCode|账号", "userName|姓名", "nickName|昵称", "email|邮箱", "phone|手机号",
+        // 第 8 段 dict:USER_STATUS → 表头查询行的状态下拉直接用数据字典（用户状态）里的字典项
+        "status|状态|select|||||dict:USER_STATUS",
+        "userType|用户类型|select|||||dict:USER_TYPE",
+        // 用户级数据范围：与角色范围并行叠加（并集），0 表示只看角色
+        "dataScope|数据范围|select|||||dict:DATA_SCOPE"
+    };
+
+    private static readonly string[] EditFields =
+    {
+        "userCode|账号|text||required", "userName|姓名|text||required", "nickName|昵称",
+        // 编辑弹窗不出现密码：改密码是高风险操作，统一走操作列的「修改密码」按钮（单独弹窗 + 二次确认），
+        // 新增用户由服务端取「系统配置 / 平台配置」里的默认密码（兜底 123456），也不在这里录入。
+        "email|邮箱", "phone|手机号",
+        // 所属组织：必填（不能是 0/空），顶层组织也可以选；服务端 SysUserService 会再校验一次
+        "orgId|所属组织|select||required|SysOrg:id:name",
+        "status|状态|select|||||dict:USER_STATUS",
+        // 用户级数据范围：与角色范围<b>并行取并集</b>。例：这里选 2(本组织) + 角色选 4(仅本人)
+        // → 该用户同时看到本组织及下级的行 和 本人创建的行；选 0 则只看角色。
+        "dataScope|数据范围|select|||||dict:DATA_SCOPE",
+        // 角色决定登录后能看到哪些菜单，不勾就等于“没有权限”的空账号
+        "roleIds|角色|multiselect|||SysRole:id:name"
+    };
+
+    private static readonly string[] HiddenColumns = { "password", "salt", "avatarUrl" };
+
+    private static readonly string[] Labels =
+    {
+        "status=0=未审核,1=正常,2=禁用,3=锁定",
+        "userType=0=租户用户,1=平台管理员,2=超级管理员",
+        "dataScope=0=跟随角色,1=全部数据,2=本组织及下级,4=仅本人"
+    };
+
+    /// <summary>
+    /// 编辑弹窗回填租户角色：列表接口不返回 roleIds，单独查一次，
+    /// 否则编辑时角色勾选框全空，用户会以为角色丢了。
+    /// </summary>
+    private async Task<Dictionary<string, List<string>>> LoadSelectedRolesAsync(Dictionary<string, JsonElement> row)
+    {
+        var selection = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+
+        if (!row.TryGetValue("id", out var idElement))
+        {
+            return selection;
+        }
+
+        var result = await Api.PostAsync<List<decimal>>("/api/SysUser/GetRoles", new { userId = idElement.GetRawText() });
+        if (result.Succeeded && result.Data is { Count: > 0 })
+        {
+            selection["roleIds"] = result.Data.Select(x => x.ToString()).ToList();
+        }
+
+        return selection;
+    }
+}

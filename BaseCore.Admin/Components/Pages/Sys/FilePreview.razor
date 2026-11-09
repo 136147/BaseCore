@@ -1,0 +1,488 @@
+@page "/admin/file/preview/{Id}"
+@inject UiApiClient Api
+@inject UiPermissionService Permissions
+@inject NavigationManager Navigation
+@inject IJSRuntime JS
+@using System.Globalization
+@using System.Text.Json
+
+@*
+    文件预览页（从「文件管理」网格的行内「预览」按钮进来，路由带主键）。
+
+    几处做法是被约束逼出来的，改之前请先看这里：
+    1) 预览内容的 src / fetch 地址一律指向同源的 /admin/api/file/content 代理端点，绝不直连 /api/File/Stream
+       或 /api/File/Download。浏览器里在 /admin/** 下用的是 Cookie 身份，而 /api/** 只认 Bearer
+       令牌，私有文件直连必然 401；代理端点由服务端拿会话令牌取回字节再原样吐给浏览器。
+    2) 元数据走 /api/File/Get，不在这里单独查库：Blazor 交互式渲染里没有 HttpContext，
+       绕过统一入口查库会丢掉租户过滤。
+    3) Word(.docx) / Excel(.xlsx .xls) / PPT(.pptx) 不靠服务端转码，由 wwwroot/preview.js 按需加载
+       docx-preview / SheetJS / pptx-preview 在浏览器里画（本机没有 LibreOffice，文件又是私有的，
+       Office Online 那类在线查看器拿不到同源 Cookie，用不了）。旧版 .doc/.ppt 二进制格式这三套库都读不了，
+       统一按「请下载后查看」处理。
+    4) 页面根节点带 .bc-preview-card：.bc-content 是 flex column + overflow:auto，
+       不把根节点做成 flex:1 的话，内容一高就把整个后台页面顶出纵向滚动条（用户明确要求不要）。
+*@
+
+<div class="bc-card bc-preview-card">
+    <div class="bc-page-head">
+        <div class="bc-page-titles">
+            <h2>文件预览</h2>
+            <InfoHint Text="浏览器里能直接看：图片、PDF、视频、音频、文本；Word（.docx）、Excel（.xlsx/.xls）、PPT（.pptx）在页面内直接渲染；.doc/.ppt 这类旧版二进制格式、压缩包等只能下载后查看。" />
+        </div>
+        <div class="bc-page-actions">
+            @if (_canDownload)
+            {
+                <button type="button" class="btn btn-sm btn-outline-primary" data-action="download" disabled="@(_meta is null)" @onclick="DownloadFile">下载</button>
+            }
+            <button type="button" class="btn btn-sm btn-outline-secondary" data-action="back" @onclick="BackToList">返回文件管理</button>
+        </div>
+    </div>
+
+    @if (!string.IsNullOrWhiteSpace(_error))
+    {
+        <div class="bc-alert bc-alert-danger">@_error</div>
+    }
+
+    @if (_loading)
+    {
+        <p class="bc-muted">正在读取文件信息…</p>
+    }
+    else if (_meta is not null)
+    {
+        <div class="bc-preview-layout">
+            <div class="bc-preview-stage @StageClass">
+                @switch (_kind)
+                {
+                    case FilePreviewKind.Image:
+                        <img class="bc-preview-image" src="@_contentUrl" alt="@_fileName" data-preview-kind="image" />
+                        break;
+                    case FilePreviewKind.Video:
+                        <video class="bc-preview-video" src="@_contentUrl" controls preload="metadata" data-preview-kind="video"></video>
+                        break;
+                    case FilePreviewKind.Audio:
+                        <audio class="bc-preview-audio" src="@_contentUrl" controls preload="metadata" data-preview-kind="audio"></audio>
+                        break;
+                    case FilePreviewKind.Pdf:
+                    case FilePreviewKind.Text:
+                        <iframe class="bc-preview-frame" src="@_contentUrl" title="@_fileName" data-preview-kind="@(_kind == FilePreviewKind.Pdf ? "pdf" : "text")"></iframe>
+                        break;
+                    case FilePreviewKind.Word:
+                    case FilePreviewKind.Excel:
+                    case FilePreviewKind.Ppt:
+                        @* 这个 div 的 children 只由 preview.js 写：Blazor 这边永远保持“没有子节点”，
+                           否则重渲染时的 diff 会把浏览器画出来的内容删掉/报节点找不到。 *@
+                        @if (!_officeRenderDone)
+                        {
+                            <p class="bc-muted bc-office-loading" data-preview-loading="@_officeKind">正在渲染 @_fileName …</p>
+                        }
+                        <div class="bc-office-stage" @ref="_officeStage" data-preview-kind="@_officeKind"></div>
+                        break;
+                    default:
+                        <div class="bc-preview-empty" data-preview-kind="unsupported">
+                            <strong>这个类型浏览器渲染不了</strong>
+                            <span>@_fileName（@_typeText）</span>
+                            <span class="bc-preview-hint">@_unsupportedHint</span>
+                            <button type="button" class="btn btn-sm btn-outline-primary" @onclick="DownloadFile">下载后查看</button>
+                        </div>
+                        break;
+                }
+            </div>
+
+            <div class="bc-preview-info" data-previewinfo>
+                <h3>文件信息</h3>
+                <dl class="bc-detail-list bc-preview-facts">
+                    <div class="bc-detail-row"><dt>文件名</dt><dd title="@_fileName">@_fileName</dd></div>
+                    <div class="bc-detail-row"><dt>类型</dt><dd title="@_typeText">@_typeText</dd></div>
+                    <div class="bc-detail-row"><dt>大小</dt><dd title="@_sizeText">@_sizeText</dd></div>
+                    <div class="bc-detail-row"><dt>存储方式</dt><dd title="@_providerText">@_providerText</dd></div>
+                    <div class="bc-detail-row"><dt>业务类型</dt><dd title="@Dash(_bizType)">@Dash(_bizType)</dd></div>
+                    <div class="bc-detail-row"><dt>业务主键</dt><dd title="@Dash(_bizId)">@Dash(_bizId)</dd></div>
+                    <div class="bc-detail-row"><dt>访问范围</dt><dd title="@(_isPublic ? "公开（可匿名访问）" : "私有（需登录访问）")">@(_isPublic ? "公开（可匿名访问）" : "私有（需登录访问）")</dd></div>
+                    @* 访问地址最长，允许换行但最多 200px 高（用户 m00196 明确要求），别用默认的单行省略 *@
+                    <div class="bc-detail-row bc-detail-row-long"><dt>访问地址</dt><dd title="@Dash(_url)">@Dash(_url)</dd></div>
+                    <div class="bc-detail-row"><dt>SHA256</dt><dd title="@Dash(_sha256)">@Dash(_sha256)</dd></div>
+                    <div class="bc-detail-row"><dt>创建时间</dt><dd title="@Dash(_createdTime)">@Dash(_createdTime)</dd></div>
+                </dl>
+            </div>
+        </div>
+
+        @if (!string.IsNullOrWhiteSpace(_officeError))
+        {
+            <div class="bc-alert bc-alert-danger bc-preview-render-error" data-preview-error>
+                浏览器内渲染失败：@_officeError（可点右上角「下载」用本机 Office 打开）
+            </div>
+        }
+    }
+</div>
+
+@code {
+    /// <summary>预览形态：由内容类型 + 扩展名共同判定。</summary>
+    private enum FilePreviewKind
+    {
+        Image,
+        Video,
+        Audio,
+        Pdf,
+        Text,
+        Word,
+        Excel,
+        Ppt,
+        Unsupported
+    }
+
+    private static readonly HashSet<string> ImageExts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "png", "jpg", "jpeg", "gif", "bmp", "webp", "svg", "ico", "avif", "apng", "tif", "tiff"
+    };
+
+    private static readonly HashSet<string> VideoExts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "mp4", "webm", "ogv", "mov", "m4v", "mkv"
+    };
+
+    private static readonly HashSet<string> AudioExts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "mp3", "wav", "ogg", "m4a", "flac", "aac", "oga"
+    };
+
+    private static readonly HashSet<string> TextExts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "txt", "log", "json", "xml", "csv", "tsv", "md", "markdown", "yml", "yaml", "ini", "config",
+        "cs", "js", "ts", "css", "html", "htm", "razor", "sql", "py", "java", "go", "rs", "sh", "bat", "ps1", "env"
+    };
+
+    /// <summary>docx-preview 能读的：只有 OOXML 文字处理格式。旧版 .doc 是 OLE 复合文档，读不了。</summary>
+    private static readonly HashSet<string> WordExts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "docx", "docm"
+    };
+
+    /// <summary>SheetJS 能读的：xlsx/xlsm 与 BIFF8 的 .xls 都支持。</summary>
+    private static readonly HashSet<string> ExcelExts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "xlsx", "xlsm", "xls"
+    };
+
+    /// <summary>pptx-preview 能读的：只有 OOXML 演示文稿格式。旧版 .ppt 读不了。</summary>
+    private static readonly HashSet<string> PptExts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "pptx", "pptm"
+    };
+
+    /// <summary>Office 家族里的旧二进制格式：明确告诉用户要下载，而不是给个含糊的「渲染不了」。</summary>
+    private static readonly HashSet<string> LegacyOfficeExts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "doc", "dot", "ppt", "pps", "pot", "rtf", "odt", "ods", "odp"
+    };
+
+    [Parameter] public string? Id { get; set; }
+
+    private Dictionary<string, JsonElement>? _meta;
+    private bool _loading;
+
+    /// <summary>按钮级权限：下载文件（file:download）</summary>
+    private bool _canDownload;
+    private string? _error;
+
+    private decimal _fileId;
+    private string _contentUrl = string.Empty;
+    private FilePreviewKind _kind = FilePreviewKind.Unsupported;
+
+    /// <summary>已经加载过的路由主键：同一个页面实例被不同主键复用时才会重新拉取。</summary>
+    private string? _loadedKey;
+
+    private string _fileName = string.Empty;
+    private string _typeText = string.Empty;
+    private string _sizeText = string.Empty;
+    private string _providerText = string.Empty;
+    private string? _bizType;
+    private string? _bizId;
+    private string? _url;
+    private string? _sha256;
+    private string? _createdTime;
+    private bool _isPublic;
+    private string _unsupportedHint = "这类文件浏览器没法直接显示，下载后用本机软件打开。";
+
+    /// <summary>Word/Excel/PPT 的渲染舞台（内容只由 preview.js 写）。</summary>
+    private ElementReference _officeStage;
+
+    /// <summary>已交给 preview.js 渲染的「主键:类型」：同一个文件不重复渲染。</summary>
+    private string? _officeRenderedKey;
+
+    private string? _officeError;
+
+    /// <summary>office 渲染是否已结束（用来收掉「正在渲染…」提示，渲染完就不能再挂在舞台上）。</summary>
+    private bool _officeRenderDone;
+
+    private bool IsOfficeKind => _kind is FilePreviewKind.Word or FilePreviewKind.Excel or FilePreviewKind.Ppt;
+
+    private string _officeKind => _kind switch
+    {
+        FilePreviewKind.Word => "word",
+        FilePreviewKind.Excel => "excel",
+        FilePreviewKind.Ppt => "ppt",
+        _ => "none"
+    };
+
+    /// <summary>
+    /// 舞台布局：文档类（PDF/文本/Office）要块级撑满，媒体类居中显示，不支持类只放提示。
+    /// </summary>
+    private string StageClass => _kind switch
+    {
+        FilePreviewKind.Word or FilePreviewKind.Excel or FilePreviewKind.Ppt
+            or FilePreviewKind.Pdf or FilePreviewKind.Text => "bc-preview-stage-doc",
+        FilePreviewKind.Unsupported => "bc-preview-stage-empty",
+        _ => "bc-preview-stage-media"
+    };
+
+    protected override async Task OnParametersSetAsync()
+    {
+        // 下载是独立取数据动作（走后端 File.Download），单独授权；没有这个码就不显示按钮
+        _canDownload = await Permissions.CanAsync("file", "download");
+
+        // 页签切换时同一个组件实例会被复用，主键没变就不要重复请求。
+        if (string.Equals(_loadedKey, Id, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _loadedKey = Id;
+        await LoadAsync();
+    }
+
+    /// <summary>
+    /// Word/Excel/PPT 必须等 DOM 落地后再交给浏览器渲染：Blazor 的 @ref 在 OnAfterRender 之后才有效。
+    /// </summary>
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_meta is null || !IsOfficeKind)
+        {
+            return;
+        }
+
+        var key = _fileId.ToString(CultureInfo.InvariantCulture) + ":" + _officeKind;
+        if (string.Equals(_officeRenderedKey, key, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _officeRenderedKey = key;
+        _officeError = null;
+
+        try
+        {
+            var outcome = await JS.InvokeAsync<PreviewOutcome>(
+                "bcFilePreview.show",
+                _officeKind,
+                _officeStage,
+                _contentUrl);
+
+            if (outcome is not null && !outcome.Ok)
+            {
+                _officeError = outcome.Error ?? "未知原因";
+            }
+        }
+        catch (Exception ex)
+        {
+            // JS 互操作本身失败（脚本没加载、元素被卸载等）：降级成提示 + 下载，不让页面白屏。
+            _officeError = ex.Message;
+        }
+
+        // 渲染结束（成功或失败）都要收掉「正在渲染…」提示；OnAfterRender 里改状态要自己触发重渲染，
+        // 否则那句提示会一直挂在舞台上（实测：Word/Excel/PPT 渲染成功后仍然显示）。
+        _officeRenderDone = true;
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task LoadAsync()
+    {
+        _meta = null;
+        _error = null;
+        _officeError = null;
+        _officeRenderedKey = null;
+        _officeRenderDone = false;
+
+        if (!decimal.TryParse(Id, NumberStyles.Number, CultureInfo.InvariantCulture, out var id) || id <= 0)
+        {
+            _error = "地址里缺少文件主键，无法预览。";
+            return;
+        }
+
+        _fileId = id;
+        _loading = true;
+        try
+        {
+            var result = await Api.PostAsync<Dictionary<string, JsonElement>>("/api/File/Get", new { id });
+            if (!result.Succeeded || result.Data is null || result.Data.Count == 0)
+            {
+                _error = "读取文件信息失败：" + (string.IsNullOrWhiteSpace(result.Message) ? "文件不存在或已被删除。" : result.Message);
+                return;
+            }
+
+            _meta = result.Data;
+            Fill(result.Data);
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private void Fill(Dictionary<string, JsonElement> row)
+    {
+        _fileName = Text(row, "originalName") ?? "(未命名)";
+        var contentType = Text(row, "contentType");
+        var ext = Text(row, "ext");
+        _kind = DetectKind(contentType, ext);
+        _typeText = string.IsNullOrWhiteSpace(contentType)
+            ? (string.IsNullOrWhiteSpace(ext) ? "未知" : ext!)
+            : contentType!;
+
+        var name = (ext ?? string.Empty).Trim().TrimStart('.').ToLowerInvariant();
+        _unsupportedHint = LegacyOfficeExts.Contains(name)
+            ? "旧版 Office 二进制格式（.doc/.ppt/.rtf 等）浏览器端无法直接渲染，请下载后用本机 Office 打开，或另存为 .docx/.pptx 再上传。"
+            : "这类文件浏览器没法直接显示，下载后用本机软件打开。";
+
+        var size = Number(row, "size");
+        _sizeText = size is null || size <= 0 ? "未知" : $"{FormatSize(size.Value)}（{size.Value} 字节）";
+        _providerText = ProviderText(Text(row, "storageProvider"));
+        _bizType = Text(row, "bizType");
+        _bizId = Text(row, "bizId");
+        _url = Text(row, "url");
+        _sha256 = Text(row, "sha256");
+
+        var created = Text(row, "createdTime");
+        _createdTime = DateTime.TryParse(created, CultureInfo.InvariantCulture, DateTimeStyles.None, out var time)
+            ? time.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)
+            : created;
+
+        _isPublic = string.Equals(Text(row, "isPublic"), "true", StringComparison.OrdinalIgnoreCase);
+
+        // 文本预览强制 text/plain：库里存的内容类型可能是 application/octet-stream，
+        // 那样浏览器会当附件下载，iframe 里只会看到一个空白框。
+        _contentUrl = "/admin/api/file/content?id=" + _fileId.ToString(CultureInfo.InvariantCulture)
+            + (_kind == FilePreviewKind.Text ? "&asText=true" : string.Empty);
+    }
+
+    private static FilePreviewKind DetectKind(string? contentType, string? ext)
+    {
+        var type = (contentType ?? string.Empty).Trim().ToLowerInvariant();
+        var name = (ext ?? string.Empty).Trim().TrimStart('.').ToLowerInvariant();
+
+        if (type.StartsWith("image/", StringComparison.Ordinal) || ImageExts.Contains(name))
+        {
+            return FilePreviewKind.Image;
+        }
+
+        if (type.StartsWith("video/", StringComparison.Ordinal) || VideoExts.Contains(name))
+        {
+            return FilePreviewKind.Video;
+        }
+
+        if (type.StartsWith("audio/", StringComparison.Ordinal) || AudioExts.Contains(name))
+        {
+            return FilePreviewKind.Audio;
+        }
+
+        if (type == "application/pdf" || name == "pdf")
+        {
+            return FilePreviewKind.Pdf;
+        }
+
+        // Office 先判扩展名、再判官方 MIME：上传时库里存的内容类型有时是 octet-stream，
+        // 只认 MIME 会把 docx/xlsx 误判成「渲染不了」。
+        if (WordExts.Contains(name) || type.Contains("wordprocessingml", StringComparison.Ordinal))
+        {
+            return FilePreviewKind.Word;
+        }
+
+        if (ExcelExts.Contains(name) || type.Contains("spreadsheetml", StringComparison.Ordinal) || type == "application/vnd.ms-excel")
+        {
+            return FilePreviewKind.Excel;
+        }
+
+        if (PptExts.Contains(name) || type.Contains("presentationml", StringComparison.Ordinal))
+        {
+            return FilePreviewKind.Ppt;
+        }
+
+        if (type.StartsWith("text/", StringComparison.Ordinal)
+            || type.Contains("json", StringComparison.Ordinal)
+            || type.Contains("xml", StringComparison.Ordinal)
+            || type.Contains("javascript", StringComparison.Ordinal)
+            || TextExts.Contains(name))
+        {
+            return FilePreviewKind.Text;
+        }
+
+        return FilePreviewKind.Unsupported;
+    }
+
+    private static string? Text(Dictionary<string, JsonElement> row, string key)
+        => row.TryGetValue(key, out var value) ? UiFieldCatalog.RawOf(value) : null;
+
+    private static decimal? Number(Dictionary<string, JsonElement> row, string key)
+        => decimal.TryParse(Text(row, key), NumberStyles.Number, CultureInfo.InvariantCulture, out var value) ? value : null;
+
+    private static string FormatSize(decimal bytes)
+    {
+        string[] units = ["B", "KB", "MB", "GB", "TB"];
+        var value = (double)bytes;
+        var unit = 0;
+        while (value >= 1024d && unit < units.Length - 1)
+        {
+            value /= 1024d;
+            unit++;
+        }
+
+        return unit == 0
+            ? $"{value:0} {units[unit]}"
+            : $"{value:0.##} {units[unit]}";
+    }
+
+    /// <summary>
+    /// 存储方式显示名。接口可能把枚举序列化成数字也可能序列化成名字，两种都认；
+    /// 文案与 FileStorageProviderEnum 的 Description 保持一致（见该枚举的注释）。
+    /// </summary>
+    private static string ProviderText(string? raw)
+    {
+        var value = raw?.Trim();
+        return value switch
+        {
+            null or "" => "—",
+            "0" or "Unspecified" => "跟随服务端配置",
+            "1" or "Local" => "本地磁盘",
+            "2" or "Minio" => "MinIO 对象存储",
+            "3" or "AliyunOss" => "阿里云 OSS",
+            "4" or "HuaweiObs" => "华为云 OBS",
+            _ => value
+        };
+    }
+
+    private static string Dash(string? value) => string.IsNullOrWhiteSpace(value) ? "—" : value;
+
+    private void DownloadFile()
+    {
+        if (_meta is null)
+        {
+            return;
+        }
+
+        // 下载必须走代理端点（原因见文件头注释），并让浏览器按附件处理。
+        Navigation.NavigateTo(
+            "/admin/api/file/content?id=" + _fileId.ToString(CultureInfo.InvariantCulture) + "&download=true",
+            forceLoad: true);
+    }
+
+    private void BackToList() => Navigation.NavigateTo("/admin/file");
+
+    /// <summary>preview.js 的返回结构（bcFilePreview.show）。</summary>
+    private sealed class PreviewOutcome
+    {
+        public bool Ok { get; set; }
+
+        public string? Error { get; set; }
+
+        public string? Detail { get; set; }
+    }
+}

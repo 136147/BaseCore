@@ -1,0 +1,932 @@
+@namespace BaseCore.Admin.Components.Shared
+@inject UiApiClient Api
+@inject UiSessionAccessor SessionAccessor
+@inject UiSessionEvents SessionEvents
+@inject NavigationManager Navigation
+@inject IJSRuntime JS
+
+@*
+    通用的“左树 + 右列表”结构页面：
+    - 左边是结构树（可折叠、带图标），用来定位层级与上级；
+    - 右边复用通用 CRUD 面板，只列“当前选中节点的直接下级”。
+    菜单管理 / 平台菜单 / 组织管理 / 数据字典 都走这个组件，
+    各页面的差异（树取哪个控制器、哪一列当名称、父级字段名、是否排除按钮行）全部由参数决定。
+*@
+<div class="bc-tree-manage">
+    <aside class="bc-tree-panel">
+        <div class="bc-tree-head">
+            <span class="bc-tree-title">@TreeTitle</span>
+            <div class="bc-tree-actions">
+                @if (AllowTreeEdit)
+                {
+                    @* 树实体与右侧实体不同源时（数据字典：树是类型、右侧是字典项），类型维护放在树上 *@
+                    @if (_canTreeCreate)
+                    {
+                        <button type="button" class="btn btn-sm btn-outline-primary" @onclick="BeginCreateTree">新建</button>
+                    }
+                    @if (_canTreeEdit)
+                    {
+                        <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@(_selectedId is null)" @onclick="BeginEditTree">编辑</button>
+                    }
+                    @if (_canTreeDelete)
+                    {
+                        <button type="button" class="btn btn-sm btn-outline-danger" disabled="@(_selectedId is null)" @onclick="BeginDeleteTree">删除</button>
+                    }
+                }
+                <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="ReloadTreeAsync">刷新</button>
+            </div>
+        </div>
+
+        @if (ShowTreeTransferButtons)
+        {
+            @* 树的导入导出单独一行：树栏只有 300px，塞进标题行会把“新建/编辑/删除/刷新”挤换行 *@
+            <div class="bc-tree-transfer" data-tree-transfer-bar>
+                @if (_canTreeTemplate)
+                {
+                    <button type="button" class="btn btn-sm btn-outline-secondary" data-tree-transfer="template" @onclick="DownloadTreeTemplate">模板</button>
+                }
+                @if (_canTreeExport)
+                {
+                    <button type="button" class="btn btn-sm btn-outline-secondary" data-tree-transfer="export" @onclick="ExportTreeAsync">导出</button>
+                }
+                @if (_canTreeImport)
+                {
+                    <button type="button" class="btn btn-sm btn-outline-secondary" data-tree-transfer="import" disabled="@_treeTransferBusy" @onclick="ImportTreeAsync">@(_treeTransferBusy ? "导入中…" : "导入")</button>
+                }
+            </div>
+        }
+
+        @if (!string.IsNullOrWhiteSpace(_treeTransferNotice))
+        {
+            <div class="bc-tree-hint bc-tree-transfer-notice" data-tree-transfer-notice>@_treeTransferNotice</div>
+        }
+
+        @if (_loadingTree)
+        {
+            <div class="bc-muted bc-tree-hint">加载中…</div>
+        }
+        else
+        {
+            <ul class="bc-tree">
+                <li class="bc-tree-item @(IsRootSelected ? "bc-tree-item-active" : null)">
+                    <button type="button" class="bc-tree-label bc-tree-root" @onclick="SelectRoot">
+                        <i class="@RootIcon bc-tree-icon"></i>
+                        <span class="bc-tree-text">@RootLabel</span>
+                        <span class="bc-tree-count">@RootCount</span>
+                    </button>
+                </li>
+
+                @foreach (var row in VisibleNodes)
+                {
+                    var node = row;
+                    <li class="bc-tree-item @(IsSelected(node.Id) ? "bc-tree-item-active" : null)"
+                        style="padding-left:@((node.Depth - 1) * 14)px">
+                        @if (node.HasChildren)
+                        {
+                            <button type="button" class="bc-tree-toggle" title="@(IsCollapsed(node.Id) ? "展开" : "收起")"
+                                    @onclick="() => ToggleCollapse(node.Id)">
+                                <i class="@(IsCollapsed(node.Id) ? "fa-solid fa-caret-right" : "fa-solid fa-caret-down")"></i>
+                            </button>
+                        }
+                        else
+                        {
+                            <span class="bc-tree-toggle bc-tree-toggle-empty"></span>
+                        }
+                        <button type="button" class="bc-tree-label" @onclick="() => SelectNode(node.Id)">
+                            <i class="@IconClass(node.Icon) bc-tree-icon"></i>
+                            <span class="bc-tree-text">@node.Name</span>
+                            <span class="bc-tree-count">@node.ChildCount</span>
+                        </button>
+                    </li>
+                }
+            </ul>
+        }
+    </aside>
+
+    <section class="bc-tree-body">
+        <div class="bc-tree-path">
+            @CurrentLabelPrefix：<strong>@CurrentLabel</strong>
+            <span class="bc-muted">@RightScopeHint</span>
+        </div>
+
+        <EntityCrud Title="@Title"
+                    Description="@Description"
+                    Controller="@Controller"
+                    Entity="@Entity"
+                    PermissionPrefix="@PermissionPrefix"
+                    SearchField="@SearchField"
+                    SearchPlaceholder="@SearchPlaceholder"
+                    PageSize="@PageSize"
+                    Fields="@Fields"
+                    FormFields="@FormFields"
+                    LabelSpecs="@LabelSpecs"
+                    FixedFilters="@FixedFilters"
+                    RefreshKey="@RefreshKey"
+                    TransferCode="@TransferCode"
+                    RowActions="RowActions"
+                    AfterChanged="OnCrudChangedAsync" />
+    </section>
+</div>
+
+@if (_treeFormOpen)
+{
+    <div class="bc-modal-mask" @onclick="CloseTreeForm">
+        <div class="bc-modal bc-tree-form" @onclick:stopPropagation="true">
+            <div class="bc-modal-head">
+                <h3>@(_treeFormIsNew ? "新建" : "编辑")@TreeTitle</h3>
+                <button type="button" class="bc-modal-close" @onclick="CloseTreeForm">×</button>
+            </div>
+            <div class="bc-modal-body">
+                @if (!string.IsNullOrWhiteSpace(_treeFormError))
+                {
+                    <div class="bc-alert bc-alert-danger">@_treeFormError</div>
+                }
+                <div class="bc-form-row">
+                    <label>编码</label>
+                    <input class="form-control" data-field="code" @bind="_treeFormCode" placeholder="留空则用名称作为编码" />
+                </div>
+                <div class="bc-form-row">
+                    <label>名称</label>
+                    <input class="form-control" data-field="name" @bind="_treeFormName" />
+                </div>
+            </div>
+            <div class="bc-modal-foot">
+                <ModalCloseToggle @bind-Value="_treeAutoClose" />
+                <button type="button" class="btn btn-outline-secondary" @onclick="CloseTreeForm">取消</button>
+                <button type="button" class="btn btn-primary" disabled="@_treeFormSaving" @onclick="SaveTreeFormAsync">
+                    @(_treeFormSaving ? "保存中…" : "保存")
+                </button>
+            </div>
+        </div>
+    </div>
+}
+
+@if (_treeDeleteOpen)
+{
+    <div class="bc-modal-mask" @onclick="CloseTreeDelete">
+        <div class="bc-modal bc-tree-form" @onclick:stopPropagation="true">
+            <div class="bc-modal-head">
+                <h3>删除@TreeTitle</h3>
+                <button type="button" class="bc-modal-close" @onclick="CloseTreeDelete">×</button>
+            </div>
+            <div class="bc-modal-body">
+                @if (!string.IsNullOrWhiteSpace(_treeDeleteError))
+                {
+                    <div class="bc-alert bc-alert-danger">@_treeDeleteError</div>
+                }
+                <p>确定删除「@_treeDeleteName」？删除后不可恢复。</p>
+            </div>
+            <div class="bc-modal-foot">
+                <button type="button" class="btn btn-outline-secondary" @onclick="CloseTreeDelete">取消</button>
+                <button type="button" class="btn btn-danger" disabled="@_treeDeleteSaving" @onclick="ConfirmDeleteTreeAsync">
+                    @(_treeDeleteSaving ? "删除中…" : "确认删除")
+                </button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    /// <summary>右侧面板标题（如“菜单管理”）</summary>
+    [Parameter, EditorRequired] public string Title { get; set; } = "结构管理";
+
+    /// <summary>右侧面板说明</summary>
+    [Parameter] public string? Description { get; set; }
+
+    /// <summary>控制器名：树的列表与右侧 CRUD 默认都走它</summary>
+    [Parameter, EditorRequired] public string Controller { get; set; } = "SysMenu";
+
+    /// <summary>实体类型名（元数据用）</summary>
+    [Parameter] public string? Entity { get; set; }
+
+    /// <summary>权限码前缀</summary>
+    [Parameter] public string? PermissionPrefix { get; set; }
+
+    /// <summary>搜索字段</summary>
+    [Parameter] public string? SearchField { get; set; }
+
+    /// <summary>搜索框提示</summary>
+    [Parameter] public string? SearchPlaceholder { get; set; }
+
+    /// <summary>分页大小</summary>
+    [Parameter] public int PageSize { get; set; } = 20;
+
+    /// <summary>右侧表格列</summary>
+    [Parameter] public string[] Fields { get; set; } = Array.Empty<string>();
+
+    /// <summary>右侧表单字段</summary>
+    [Parameter] public string[]? FormFields { get; set; }
+
+    /// <summary>列标签映射</summary>
+    [Parameter] public string[] LabelSpecs { get; set; } = Array.Empty<string>();
+
+    // ---------------- 树侧参数 ----------------
+
+    /// <summary>左侧树标题</summary>
+    [Parameter] public string TreeTitle { get; set; } = "结构树";
+
+    /// <summary>树的控制器（数据字典用 SysParamType，其余与右侧同源）</summary>
+    [Parameter] public string? TreeController { get; set; }
+
+    /// <summary>树节点显示名称取的字段</summary>
+    [Parameter] public string TreeNameField { get; set; } = "name";
+
+    /// <summary>树节点图标取的字段（实体没有该字段时忽略）</summary>
+    [Parameter] public string? TreeIconField { get; set; } = "icon";
+
+    /// <summary>树节点的父级字段（组织/菜单是 mstId，字典类型是 mstId）</summary>
+    [Parameter] public string TreeParentField { get; set; } = "mstId";
+
+    /// <summary>右侧列表按哪个字段过滤出“当前节点的下级”</summary>
+    [Parameter] public string ParentFilterField { get; set; } = "mstId";
+
+    /// <summary>要把哪些行排除在树外（菜单里按钮的 type = 2 不是导航节点）</summary>
+    [Parameter] public string? TreeExcludeField { get; set; }
+
+    /// <summary>被排除行的取值</summary>
+    [Parameter] public decimal TreeExcludeValue { get; set; } = 2;
+
+    /// <summary>“顶级/无上级”那一行的文案</summary>
+    [Parameter] public string RootLabel { get; set; } = "顶级（无上级）";
+
+    /// <summary>“顶级”那一行的图标</summary>
+    [Parameter] public string RootIcon { get; set; } = "fa-solid fa-layer-group";
+
+    /// <summary>路径提示前缀</summary>
+    [Parameter] public string CurrentLabelPrefix { get; set; } = "当前上级";
+
+    /// <summary>
+    /// 是否允许在树上维护树实体（新建/编辑/删除）
+    /// </summary>
+    /// <remarks>
+    /// 只有“树实体与右侧实体不同源”的页面才需要：数据字典的树是字典类型（SysParamType），
+    /// 右侧是字典项（SysParam），不在这里加就没人能建类型。菜单/组织右侧就是同一张表，不用开。
+    /// </remarks>
+    [Parameter] public bool AllowTreeEdit { get; set; }
+
+    /// <summary>树实体里“编码”字段名（AllowTreeEdit 时用来回填）</summary>
+    [Parameter] public string TreeCodeField { get; set; } = "code";
+
+    /// <summary>
+    /// 右侧列表的导入配置编码（如 <c>sys_param_item</c>）：给了就在工具栏显示「模板 / 导出 / 导入」。
+    /// </summary>
+    [Parameter] public string? TransferCode { get; set; }
+
+    /// <summary>
+    /// 树实体的导入配置编码（如 <c>sys_param</c>）：给了就在树头显示「模板 / 导出 / 导入」。
+    /// 树实体和右侧实体不同源时才会用到（数据字典的“字典类型”）。
+    /// </summary>
+    [Parameter] public string? TreeTransferCode { get; set; }
+
+    /// <summary>
+    /// 「顶级」那一行是否要列出所有下级节点的数据（而不只是父级字段 = 0 的那批）。
+    /// </summary>
+    /// <remarks>
+    /// 数据字典打开它：字典项挂在字典类型下，左侧「顶级类型」下面是类型树，
+    /// 只按 mstId = 0 查会一条都查不到，用户要的是「所有下级类型里的字典项」。
+    /// 菜单/组织不打开：它们的右侧就是同一张表的直接下级，混在一起就没法维护层级了。
+    /// </remarks>
+    [Parameter] public bool RootIncludesDescendants { get; set; }
+
+    /// <summary>右侧列表每行的额外按钮</summary>
+    [Parameter] public RenderFragment<Dictionary<string, JsonElement>>? RowActions { get; set; }
+
+    private sealed class TreeNode
+    {
+        public decimal Id { get; init; }
+        public decimal ParentId { get; init; }
+        public string Name { get; init; } = string.Empty;
+        public string? Code { get; init; }
+        public string? Icon { get; init; }
+        public int Depth { get; init; }
+        public int ChildCount { get; set; }
+        public bool HasChildren => ChildCount > 0;
+    }
+
+    private readonly List<TreeNode> _nodes = new();
+    private readonly Dictionary<decimal, List<TreeNode>> _children = new();
+    private readonly List<TreeNode> _visible = new();
+    private readonly HashSet<decimal> _collapsed = new();
+
+    private bool _loadingTree = true;
+    private bool _loaded;
+    private bool _treeTransferBusy;
+    private string? _treeTransferNotice;
+
+    /// <summary>树头按钮是否显示（由导入配置的 ShowButtons 决定，读不到配置时按显示处理）</summary>
+    private bool _treeTransferVisible = true;
+
+    /// <summary>树头要不要渲染那排「模板 / 导出 / 导入」按钮</summary>
+    private bool ShowTreeTransfer => !string.IsNullOrWhiteSpace(TreeTransferCode) && _treeTransferVisible;
+
+    // 树侧按钮的权限标记（与右侧列表同一个 PermissionPrefix，超级管理员恒为 true）
+    private bool _canTreeCreate = true;
+    private bool _canTreeEdit = true;
+    private bool _canTreeDelete = true;
+    private bool _canTreeTemplate = true;
+    private bool _canTreeExport = true;
+    private bool _canTreeImport = true;
+
+    /// <summary>树头「模板 / 导出 / 导入」里至少有一个有权限，才显示整排</summary>
+    private bool ShowTreeTransferButtons => ShowTreeTransfer && (_canTreeTemplate || _canTreeExport || _canTreeImport);
+
+    /// <summary>模板/导出文件名用的名称：优先用页面标题（菜单名），没有就退回树标题</summary>
+    private string TreeTransferTitle => string.IsNullOrWhiteSpace(Title) ? TreeTitle : Title;
+
+    /// <summary>当前选中的节点主键（null 表示“顶级”，即父级字段 = 0）</summary>
+    private decimal? _selectedId;
+
+    private bool IsRootSelected => _selectedId is null;
+
+    private int RootCount => _nodes.Count(x => x.ParentId == 0 || !_nodes.Any(parent => parent.Id == x.ParentId));
+
+    /// <summary>右侧网格的刷新序号：树侧导入/改动后自增，强制右侧重新拉数据</summary>
+    private string _gridRefreshKey = Guid.NewGuid().ToString("N");
+
+    private string RefreshKey => $"{_selectedId ?? 0}-{_gridRefreshKey}";
+
+    /// <summary>
+    /// 让右侧网格重查一次（树侧增删改之后调用）：
+    /// 树节点改名/删除会改变右侧的分组标题与过滤范围，不刷新就会看到过期的数据。
+    /// </summary>
+    private void RefreshGrid()
+    {
+        _gridRefreshKey = Guid.NewGuid().ToString("N");
+    }
+
+    private IReadOnlyDictionary<string, object?> FixedFilters
+    {
+        get
+        {
+            // 「顶级」+ 聚合模式：右侧要列的是「所有下级节点里的数据」。
+            // 数据字典就是这种页面：字典项挂在字典类型下，而顶级类型下面还有类型树，
+            // 只按 mstId = 0 查会一条都查不到，必须把整棵树的 id 都带上按 IN 查。
+            // 聚合模式（如数据字典：字典项挂在类型下，类型还分模块层）：
+            // 选中某个节点时，右侧要列「该节点及其所有下级」的数据，只按直接下级查的话
+            // 点模块节点永远是空的（用户看到的就是“查询没有数据”）。
+            if (RootIncludesDescendants)
+            {
+                var scope = _selectedId is null
+                    ? _nodes.Select(x => x.Id)
+                    : SelfAndDescendants(_selectedId.Value);
+                return new Dictionary<string, object?>
+                {
+                    [ParentFilterField] = new UiInFilter(scope.Select(x => (object?)x))
+                };
+            }
+
+            return new Dictionary<string, object?>
+            {
+                [ParentFilterField] = _selectedId ?? 0m
+            };
+        }
+    }
+
+    /// <summary>右侧作用范围的提示文案：聚合模式下要说清楚“这里列的是所有下级”</summary>
+    private string RightScopeHint => _selectedId is null && RootIncludesDescendants
+        ? (_selectedId is null ? "（右侧列出所有下级类型的数据）" : "（右侧列出该节点及其全部下级的数据）")
+        : "（右侧只列该节点下的直接下级）";
+
+    private string CurrentLabel
+    {
+        get
+        {
+            if (_selectedId is null)
+            {
+                return RootLabel;
+            }
+
+            var node = _nodes.FirstOrDefault(x => x.Id == _selectedId.Value);
+            return node is null ? _selectedId.Value.ToString() : $"{node.Name}（{_selectedId.Value}）";
+        }
+    }
+
+    /// <summary>取某节点自身 + 全部下级（用于聚合模式的 IN 过滤）</summary>
+    private List<decimal> SelfAndDescendants(decimal id)
+    {
+        var result = new List<decimal> { id };
+        var stack = new Stack<decimal>();
+        stack.Push(id);
+        while (stack.Count > 0)
+        {
+            var current = stack.Pop();
+            if (!_children.TryGetValue(current, out var kids))
+            {
+                continue;
+            }
+
+            foreach (var kid in kids)
+            {
+                if (result.Contains(kid.Id))
+                {
+                    continue;
+                }
+
+                result.Add(kid.Id);
+                stack.Push(kid.Id);
+            }
+        }
+
+        return result;
+    }
+    private IReadOnlyList<TreeNode> VisibleNodes => _visible;
+
+    private string SourceController => string.IsNullOrWhiteSpace(TreeController) ? Controller : TreeController!;
+
+    /// <inheritdoc />
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        // 静态预渲染阶段没有 HttpContext/令牌，等交互式渲染起来再要数据
+        if (!firstRender || _loaded)
+        {
+            return;
+        }
+
+        _loaded = true;
+        await ResolveTreePermissionsAsync();
+        await ReloadTreeAsync();
+        await ResolveTreeTransferAsync();
+        StateHasChanged();
+    }
+
+    /// <summary>
+    /// 树上的「新建/编辑/删除/模板/导出/导入」也按菜单权限码显隐（与右侧列表共用同一套 <see cref="PermissionPrefix"/>）。
+    /// </summary>
+    private async Task ResolveTreePermissionsAsync()
+    {
+        var session = await SessionAccessor.GetAsync();
+        var isSuper = session?.IsSuperAdmin == true;
+        bool Has(string action)
+            => string.IsNullOrWhiteSpace(PermissionPrefix)
+               || isSuper
+               || (session?.PermissionCodes?.Any(code => string.Equals(code, PermissionPrefix + ":" + action, StringComparison.OrdinalIgnoreCase)) ?? false);
+
+        _canTreeCreate = Has("add");
+        _canTreeEdit = Has("upd");
+        _canTreeDelete = Has("del");
+        _canTreeTemplate = Has("template");
+        _canTreeExport = Has("export");
+        _canTreeImport = Has("import");
+    }
+
+    /// <summary>
+    /// 按导入配置里的「是否显示导入导出按钮」决定树头那排按钮显不显示。
+    /// </summary>
+    /// <remarks>
+    /// 页面只要给了 <see cref="TreeTransferCode"/> 就说明“这个树实体有导入配置”，
+    /// 但是否真的给用户看按钮要听配置的——数据字典左侧的字典类型树就只做导航，不给导 Excel。
+    /// </remarks>
+    private async Task ResolveTreeTransferAsync()
+    {
+        if (string.IsNullOrWhiteSpace(TreeTransferCode))
+        {
+            _treeTransferVisible = false;
+            return;
+        }
+
+        try
+        {
+            var result = await Api.PostAsync<List<ImportConfigView>>("/api/UiDataTransfer/Configs", new Dictionary<string, object?>());
+            if (!result.Succeeded || result.Data is null)
+            {
+                _treeTransferVisible = true;
+                return;
+            }
+
+            var config = result.Data.FirstOrDefault(x => string.Equals(x.Code, TreeTransferCode, StringComparison.OrdinalIgnoreCase));
+            _treeTransferVisible = config?.ShowButtons ?? true;
+        }
+        catch (Exception ex)
+        {
+            // 读配置失败不能把树的按钮一起吞掉：按显示处理，用户至少还能用
+            System.Console.WriteLine($"[TreeDetailPanel] 读取导入配置失败：{ex.Message}");
+            _treeTransferVisible = true;
+        }
+    }
+
+    /// <summary>
+    /// 右侧 CRUD 保存/删除后：先重拉左侧树，再（菜单类页面）广播菜单变化，让布局重拉侧边导航。
+    /// 不广播的话“删掉的菜单刷新后还在”，因为导航树是登录时缓存进会话的。
+    /// </summary>
+    private async Task OnCrudChangedAsync()
+    {
+        await ReloadTreeAsync();
+        NotifyMenusIfMenuController();
+    }
+
+    /// <summary>只有菜单类控制器才需要通知侧边导航重拉</summary>
+    private void NotifyMenusIfMenuController()
+    {
+        if (string.Equals(SourceController, "SysMenu", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(SourceController, "PlatMenu", StringComparison.OrdinalIgnoreCase))
+        {
+            SessionEvents.NotifyMenusChanged();
+        }
+    }
+
+    /// <summary>树实体（如字典类型）下载导入模板</summary>
+    private Task DownloadTreeTemplate()
+    {
+        if (string.IsNullOrWhiteSpace(TreeTransferCode))
+        {
+            return Task.CompletedTask;
+        }
+
+        Navigation.NavigateTo(
+            $"/admin/api/transfer/template?code={Uri.EscapeDataString(TreeTransferCode!)}&title={Uri.EscapeDataString(TreeTransferTitle)}",
+            forceLoad: true);
+        return Task.CompletedTask;
+    }
+
+    /// <summary>树实体导出（浏览器直接下载 xlsx）</summary>
+    private Task ExportTreeAsync()
+    {
+        if (string.IsNullOrWhiteSpace(TreeTransferCode))
+        {
+            return Task.CompletedTask;
+        }
+
+        Navigation.NavigateTo(
+            $"/admin/api/transfer/export?code={Uri.EscapeDataString(TreeTransferCode!)}&title={Uri.EscapeDataString(TreeTransferTitle)}",
+            forceLoad: true);
+        return Task.CompletedTask;
+    }
+
+    /// <summary>树实体导入：选文件 → 上传解析 → 刷新树</summary>
+    private async Task ImportTreeAsync()
+    {
+        if (string.IsNullOrWhiteSpace(TreeTransferCode) || _treeTransferBusy)
+        {
+            return;
+        }
+
+        _treeTransferBusy = true;
+        _treeTransferNotice = null;
+        StateHasChanged();
+
+        try
+        {
+            // 用户在文件选择框里点“取消”时 JS 会 resolve(null)；万一脚本卡住（Promise 永不返回），
+            // 这里再兜一道超时，按钮不会永远停在“导入中…（无法点击）”。
+            using var pickTimeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
+            var json = await JS.InvokeAsync<string?>("bcTransfer.importFile", pickTimeout.Token, TreeTransferCode);
+            if (string.IsNullOrWhiteSpace(json))
+            {
+                return;
+            }
+
+            var result = JsonSerializer.Deserialize<ImportResult>(json, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+            if (result is null)
+            {
+                return;
+            }
+
+            if (result.Succeeded)
+            {
+                if (result.MasterRows == 0 && result.DetailRows == 0)
+                {
+                    _treeTransferNotice = "导入失败：文件里没有数据行（只有表头？请在表头下面填数据后再导入）。";
+                }
+                else
+                {
+                    _treeTransferNotice = $"导入完成：新增 {result.Inserted}、更新 {result.Updated}、跳过 {result.Skipped}。";
+
+                    // 树文档里改了数据，右侧网格也必须重拉：只刷树的话用户会以为“导入没生效”
+                    // 等 200ms 再拉：导入的事务可能刚提交，立刻查会把新节点漏掉
+                    await Task.Delay(200);
+                    _gridRefreshKey = Guid.NewGuid().ToString("N");
+                    await ReloadTreeAsync();
+                    NotifyMenusIfMenuController();
+                }
+            }
+            else
+            {
+                _treeTransferNotice = "导入失败：" + string.Join("；", result.Errors.Take(6));
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // 超时兜底：告诉用户这次没导入成功，而不是留在“导入中…”
+            _treeTransferNotice = "导入已取消：等待选择文件超时，请重新点击「导入」。";
+        }
+        catch (Exception ex)
+        {
+            _treeTransferNotice = "导入失败：" + ex.Message;
+        }
+        finally
+        {
+            _treeTransferBusy = false;
+            StateHasChanged();
+        }
+    }
+
+    /// <summary>
+    /// 拉全量数据建树：树只用来导航与筛选，分页交给右侧表格，所以这里一次取 500 条。
+    /// </summary>
+    private async Task ReloadTreeAsync()
+    {
+        _loadingTree = true;
+
+        var body = new Dictionary<string, object?>
+        {
+            ["pageIndex"] = 1,
+            ["pageSize"] = 500,
+            ["all"] = true,
+            ["queryParams"] = new Dictionary<string, object?> { ["filedParams"] = new List<object>() }
+        };
+
+        var result = await Api.PostAsync<UiPagedResult<Dictionary<string, JsonElement>>>($"/api/{SourceController}/List", body);
+
+        _nodes.Clear();
+        _children.Clear();
+
+        if (result.Succeeded && result.Data?.Datas is not null)
+        {
+            foreach (var item in result.Data.Datas)
+            {
+                if (!TryReadDecimal(item, "id", out var id))
+                {
+                    continue;
+                }
+
+                // 排除不该进树的行（菜单里的按钮）
+                if (!string.IsNullOrWhiteSpace(TreeExcludeField)
+                    && TryReadDecimal(item, TreeExcludeField!, out var excluded)
+                    && excluded == TreeExcludeValue)
+                {
+                    continue;
+                }
+
+                TryReadDecimal(item, TreeParentField, out var parentId);
+
+                _nodes.Add(new TreeNode
+                {
+                    Id = id,
+                    ParentId = parentId,
+                    Name = TryReadString(item, TreeNameField) ?? id.ToString(),
+                    Code = string.IsNullOrWhiteSpace(TreeCodeField) ? null : TryReadString(item, TreeCodeField),
+                    Icon = string.IsNullOrWhiteSpace(TreeIconField) ? null : TryReadString(item, TreeIconField!)
+                });
+            }
+        }
+
+        // 组树：父不存在（或父级 = 0）的都当根节点，避免历史脏数据整棵消失
+        var ids = new HashSet<decimal>(_nodes.Select(x => x.Id));
+        foreach (var node in _nodes)
+        {
+            var parentId = node.ParentId != 0 && ids.Contains(node.ParentId) ? node.ParentId : 0m;
+            if (!_children.TryGetValue(parentId, out var list))
+            {
+                list = new List<TreeNode>();
+                _children[parentId] = list;
+            }
+
+            list.Add(node);
+        }
+
+        foreach (var node in _nodes)
+        {
+            node.ChildCount = _children.TryGetValue(node.Id, out var children) ? children.Count : 0;
+        }
+
+        Flatten();
+
+        _loadingTree = false;
+    }
+
+    /// <summary>按折叠状态把树摊平成可渲染列表（带层级与子节点数）</summary>
+    private void Flatten()
+    {
+        _visible.Clear();
+        Walk(0m, 1);
+
+        void Walk(decimal parentId, int depth)
+        {
+            if (!_children.TryGetValue(parentId, out var children))
+            {
+                return;
+            }
+
+            foreach (var node in children.OrderBy(x => x.Name, StringComparer.Ordinal))
+            {
+                _visible.Add(new TreeNode
+                {
+                    Id = node.Id,
+                    ParentId = node.ParentId,
+                    Name = node.Name,
+                    Code = node.Code,
+                    Icon = node.Icon,
+                    Depth = depth,
+                    ChildCount = node.ChildCount
+                });
+
+                if (!_collapsed.Contains(node.Id))
+                {
+                    Walk(node.Id, depth + 1);
+                }
+            }
+        }
+    }
+
+    private bool IsSelected(decimal id) => _selectedId == id;
+
+    private bool IsCollapsed(decimal id) => _collapsed.Contains(id);
+
+    private void ToggleCollapse(decimal id)
+    {
+        if (!_collapsed.Remove(id))
+        {
+            _collapsed.Add(id);
+        }
+
+        Flatten();
+    }
+
+    private void SelectRoot() => _selectedId = null;
+
+    private void SelectNode(decimal id) => _selectedId = id;
+
+    // ---------------- 树实体维护（AllowTreeEdit） ----------------
+
+    private bool _treeFormOpen;
+    private bool _treeFormIsNew;
+    private decimal _treeFormId;
+    private decimal _treeFormParentId;
+    private string _treeFormCode = string.Empty;
+    private string _treeFormName = string.Empty;
+    private string? _treeFormError;
+    private bool _treeFormSaving;
+    /// <summary>「交互关闭」：勾选时保存成功即关闭弹窗，取消勾选则留在弹窗里继续录入</summary>
+    private bool _treeAutoClose = true;
+
+    private bool _treeDeleteOpen;
+    private string _treeDeleteName = string.Empty;
+    private string? _treeDeleteError;
+    private bool _treeDeleteSaving;
+
+    private void BeginCreateTree()
+    {
+        _treeFormOpen = true;
+        _treeAutoClose = true;
+        _treeFormIsNew = true;
+        _treeFormId = 0;
+        // 新建时父级默认落到当前选中节点，没选就是顶级
+        _treeFormParentId = _selectedId ?? 0m;
+        _treeFormCode = string.Empty;
+        _treeFormName = string.Empty;
+        _treeFormError = null;
+    }
+
+    private void BeginEditTree()
+    {
+        if (_selectedId is null)
+        {
+            return;
+        }
+
+        var node = _nodes.FirstOrDefault(x => x.Id == _selectedId!.Value);
+        if (node is null)
+        {
+            return;
+        }
+
+        _treeFormOpen = true;
+        _treeAutoClose = true;
+        _treeFormIsNew = false;
+        _treeFormId = node.Id;
+        _treeFormParentId = node.ParentId;
+        _treeFormCode = node.Code ?? string.Empty;
+        _treeFormName = node.Name;
+        _treeFormError = null;
+    }
+
+    private void CloseTreeForm() => _treeFormOpen = false;
+
+    private async Task SaveTreeFormAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_treeFormName))
+        {
+            _treeFormError = "名称不能为空。";
+            return;
+        }
+
+        _treeFormSaving = true;
+        _treeFormError = null;
+
+        try
+        {
+            var body = new Dictionary<string, object?>
+            {
+                [TreeCodeField] = string.IsNullOrWhiteSpace(_treeFormCode) ? _treeFormName.Trim() : _treeFormCode.Trim(),
+                [TreeNameField] = _treeFormName.Trim(),
+                [TreeParentField] = _treeFormParentId,
+                // 实体上多数说明列是 NotNull，留空串避免 23502
+                ["description"] = string.Empty
+            };
+
+            if (!_treeFormIsNew)
+            {
+                body["id"] = _treeFormId;
+            }
+
+            var result = await Api.PostAsync<bool>($"/api/{SourceController}/{(_treeFormIsNew ? "Add" : "Upd")}", body);
+            if (!result.Succeeded || !result.Data)
+            {
+                _treeFormError = result.Message ?? "保存失败。";
+                return;
+            }
+
+            // 不勾「交互关闭」时保存后弹窗留着，方便连续录入同级的多个节点
+            _treeFormOpen = !_treeAutoClose;
+            await ReloadTreeAsync();
+            RefreshGrid();
+            NotifyMenusIfMenuController();
+            StateHasChanged();
+        }
+        catch (Exception ex)
+        {
+            _treeFormError = "保存失败：" + ex.Message;
+        }
+        finally
+        {
+            _treeFormSaving = false;
+        }
+    }
+
+    private void BeginDeleteTree()
+    {
+        if (_selectedId is null)
+        {
+            return;
+        }
+
+        var node = _nodes.FirstOrDefault(x => x.Id == _selectedId!.Value);
+        _treeDeleteName = node?.Name ?? _selectedId!.Value.ToString();
+        _treeDeleteError = null;
+        _treeDeleteOpen = true;
+    }
+
+    private void CloseTreeDelete() => _treeDeleteOpen = false;
+
+    private async Task ConfirmDeleteTreeAsync()
+    {
+        if (_selectedId is null)
+        {
+            return;
+        }
+
+        _treeDeleteSaving = true;
+        _treeDeleteError = null;
+
+        try
+        {
+            var result = await Api.PostAsync<bool>($"/api/{SourceController}/Dels", new Dictionary<string, object?>
+            {
+                ["ids"] = new List<object?> { _selectedId!.Value }
+            });
+
+            if (!result.Succeeded || !result.Data)
+            {
+                _treeDeleteError = result.Message ?? "删除失败。";
+                return;
+            }
+
+            _treeDeleteOpen = false;
+            _selectedId = null;
+            await ReloadTreeAsync();
+            RefreshGrid();
+            NotifyMenusIfMenuController();
+            StateHasChanged();
+        }
+        catch (Exception ex)
+        {
+            _treeDeleteError = "删除失败：" + ex.Message;
+        }
+        finally
+        {
+            _treeDeleteSaving = false;
+        }
+    }
+
+    private static string IconClass(string? icon)
+        => string.IsNullOrWhiteSpace(icon) ? "fa-solid fa-folder bc-tree-icon" : icon!;
+
+    private static bool TryReadDecimal(Dictionary<string, JsonElement> row, string name, out decimal value)
+    {
+        value = 0;
+        if (!row.TryGetValue(name, out var element))
+        {
+            return false;
+        }
+
+        return element.ValueKind switch
+        {
+            JsonValueKind.Number => element.TryGetDecimal(out value),
+            JsonValueKind.String => decimal.TryParse(element.GetString(), out value),
+            _ => false
+        };
+    }
+
+    private static string? TryReadString(Dictionary<string, JsonElement> row, string name)
+        => row.TryGetValue(name, out var element) && element.ValueKind == JsonValueKind.String ? element.GetString() : null;
+}

@@ -1,0 +1,385 @@
+@namespace BaseCore.Admin.Components.Shared
+@inject UiApiClient Api
+@inject UiSessionAccessor SessionAccessor
+@inject UiPermissionService Permissions
+@inject UiToastService Toast
+
+@*
+    角色管理行操作里的「授权」。
+    弹窗里加载该角色可用的全部菜单（租户菜单 SYS_MENU / 平台菜单 PLAT_MENU），
+    用复选框按树形勾选，保存到既有的 SYS_ROLE_PERMISSION / PLAT_ROLE_PERMISSION；
+    显隐按菜单权限码 sys_role:upd / plat_role:upd 控制（超级管理员恒为 true）；
+    身份校验在服务端（SysRolePermissionService.EnsureCanAuthorizeAsync /
+    PlatRolePermissionService.EnsureCanAuthorize），界面隐藏只是第一道门。
+*@
+@if (_allowed)
+{
+    <button type="button"
+            class="btn btn-sm btn-outline-primary"
+            data-action="authorize"
+            @onclick="OpenAsync">
+        授权
+    </button>
+}
+
+@if (_open)
+{
+    <div class="bc-modal-mask" @onclick="Close">
+        <div class="bc-modal bc-authorize-modal" @onclick:stopPropagation="true">
+            <div class="bc-modal-head">
+                <h3>角色授权@(string.IsNullOrWhiteSpace(_roleName) ? string.Empty : $" · {_roleName}")</h3>
+                <button type="button" class="btn btn-link" @onclick="Close">关闭</button>
+            </div>
+            <div class="bc-modal-body">
+                @if (_loading)
+                {
+                    <div class="bc-alert bc-alert-info" data-authorize-loading>正在加载菜单…</div>
+                }
+                @if (_builtIn)
+                {
+                    <div class="bc-alert bc-alert-danger" data-authorize-builtin>
+                        内置角色与超级管理员角色的权限由系统控制，不允许在界面修改。
+                    </div>
+                }
+                @if (!string.IsNullOrWhiteSpace(_error))
+                {
+                    <div class="bc-alert bc-alert-danger" data-authorize-error>@_error</div>
+                }
+                @if (!_loading && _flat.Count > 0)
+                {
+                    <div class="bc-authorize-toolbar">
+                        <span class="bc-authorize-summary" data-authorize-count>
+                            已选 <strong>@_selected.Count</strong> 项 / 共 @_flat.Count 项
+                        </span>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@(_builtIn)" @onclick="SelectAll">全选</button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@(_builtIn)" @onclick="ClearAll">清空</button>
+                    </div>
+                    <div class="bc-authorize-tree" data-authorize-tree>
+                        @foreach (var item in _flat)
+                        {
+                            var node = item.Node;
+                            <div class="bc-authorize-node" style="@($"padding-left:{item.Depth * 1.15:0.##}rem")">
+                                <label class="bc-checkbox">
+                                    <input type="checkbox"
+                                           data-menu-id="@node.Id"
+                                           checked="@_selected.Contains(node.Id)"
+                                           disabled="@_builtIn"
+                                           @onchange="e => Toggle(node, e.Value is true)" />
+                                    <span class="bc-authorize-name">@node.Name</span>
+                                </label>
+                                <span class="bc-authorize-type">@TypeText(node.Type)</span>
+                                @if (!string.IsNullOrWhiteSpace(node.PermissionCode))
+                                {
+                                    <code class="bc-authorize-code">@node.PermissionCode</code>
+                                }
+                            </div>
+                        }
+                    </div>
+                    <div class="bc-alert bc-alert-info">
+                        保存后，相关账号需要重新登录才会生效（菜单与权限码是登录时写入令牌的）。
+                    </div>
+                }
+            </div>
+            <div class="bc-modal-foot">
+                <ModalCloseToggle @bind-Value="_autoClose" />
+                <button type="button" class="btn btn-outline-secondary" @onclick="Close">取消</button>
+                <button type="button" class="btn btn-primary"
+                        disabled="@(_saving || _loading || _builtIn)"
+                        @onclick="SaveAsync">
+                    @(_saving ? "保存中…" : "保存")
+                </button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    /// <summary>列表当前行（网格行数据，至少含 id）。</summary>
+    [Parameter]
+    public Dictionary<string, JsonElement> Row { get; set; } = new();
+
+    /// <summary>true 走平台角色菜单（PlatRolePermission / PlatMenu），false 走租户角色菜单（SysRolePermission / SysMenu）。</summary>
+    [Parameter]
+    public bool IsPlatform { get; set; }
+
+    private bool _allowed;
+    private bool _open;
+    private bool _loading;
+    private bool _saving;
+    private bool _builtIn;
+    /// <summary>「交互关闭」：勾选时保存成功即关闭弹窗，取消勾选则留在弹窗里继续调授权</summary>
+    private bool _autoClose = true;
+    private string? _id;
+    private string? _roleName;
+    private string? _error;
+    private decimal _roleId;
+    private List<MenuNode> _nodes = new();
+    private List<FlatNode> _flat = new();
+    private readonly Dictionary<decimal, decimal> _parentOf = new();
+    private HashSet<decimal> _selected = new();
+
+    private string Controller => IsPlatform ? "PlatRolePermission" : "SysRolePermission";
+
+    protected override async Task OnInitializedAsync()
+    {
+        var session = await SessionAccessor.GetAsync();
+
+        // 授权属于敏感操作：平台角色看 plat_role:upd，租户角色看 sys_role:upd（超管恒 true）
+        _allowed = session is not null && await Permissions.CanAsync(IsPlatform ? "plat_role" : "sys_role", "upd");
+
+        _id = RawText("id");
+        _roleName = RawText("name");
+    }
+
+    private async Task OpenAsync()
+    {
+        _error = null;
+        _builtIn = false;
+        _autoClose = true;
+        _open = true;
+
+        if (!decimal.TryParse(_id, out _roleId) || _roleId <= 0)
+        {
+            _error = "无法识别要授权的角色。";
+            return;
+        }
+
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _error = null;
+        _loading = true;
+
+        var result = await Api.PostAsync<AuthorizeData>($"/api/{Controller}/AuthorizeMenus",
+            new Dictionary<string, object?> { ["id"] = _roleId });
+
+        _loading = false;
+
+        if (!result.Succeeded || result.Data is null)
+        {
+            _nodes = new List<MenuNode>();
+            _flat = new List<FlatNode>();
+            _selected = new HashSet<decimal>();
+            _error = result.Message ?? "加载菜单失败。";
+            return;
+        }
+
+        var data = result.Data;
+        _roleName = string.IsNullOrWhiteSpace(data.RoleName) ? _roleName : data.RoleName;
+        _builtIn = data.IsBuiltIn;
+        _nodes = data.Menus ?? new List<MenuNode>();
+
+        _flat = new List<FlatNode>();
+        _parentOf.Clear();
+        Flatten(_nodes, 0);
+
+        _selected = new HashSet<decimal>((data.MenuIds ?? new List<decimal>()).Where(x => x > 0));
+    }
+
+    private void Flatten(List<MenuNode> nodes, int depth)
+    {
+        foreach (var node in nodes)
+        {
+            _parentOf[node.Id] = node.MstId;
+            _flat.Add(new FlatNode(node, depth));
+            if (node.Children is { Count: > 0 })
+            {
+                Flatten(node.Children, depth + 1);
+            }
+        }
+    }
+
+    private void Toggle(MenuNode node, bool isChecked)
+    {
+        if (_builtIn)
+        {
+            return;
+        }
+
+
+        if (isChecked)
+        {
+            AddSelfAndDescendants(node);
+            AddAncestors(node);
+        }
+        else
+        {
+            RemoveSelfAndDescendants(node);
+        }
+    }
+
+    /// <summary>勾选时补齐祖先，否则菜单树拿不到父级，页面不会出现在侧边栏</summary>
+    private void AddAncestors(MenuNode node)
+    {
+        var cursor = node;
+        while (_parentOf.TryGetValue(cursor.Id, out var parentId) && parentId > 0)
+        {
+            var parent = FindNode(parentId);
+            if (parent is null)
+            {
+                break;
+            }
+
+            _selected.Add(parent.Id);
+            cursor = parent;
+        }
+    }
+
+    private void AddSelfAndDescendants(MenuNode node)
+    {
+        foreach (var id in EnumerateIds(node))
+        {
+            _selected.Add(id);
+        }
+    }
+
+    private void RemoveSelfAndDescendants(MenuNode node)
+    {
+        foreach (var id in EnumerateIds(node))
+        {
+            _selected.Remove(id);
+        }
+    }
+
+    private static IEnumerable<decimal> EnumerateIds(MenuNode node)
+    {
+        yield return node.Id;
+
+        if (node.Children is not { Count: > 0 })
+        {
+            yield break;
+        }
+
+        foreach (var child in node.Children)
+        {
+            foreach (var id in EnumerateIds(child))
+            {
+                yield return id;
+            }
+        }
+    }
+
+    private MenuNode? FindNode(decimal id)
+    {
+        foreach (var item in _flat)
+        {
+            if (item.Node.Id == id)
+            {
+                return item.Node;
+            }
+        }
+
+        return null;
+    }
+
+    private void SelectAll()
+    {
+        _selected = new HashSet<decimal>(_flat.Select(x => x.Node.Id));
+    }
+
+    private void ClearAll()
+    {
+        _selected = new HashSet<decimal>();
+    }
+
+    private static string TypeText(int type) => type switch
+    {
+        0 => "菜单",
+        1 => "页签",
+        2 => "按钮",
+        _ => "其他"
+    };
+
+    private async Task SaveAsync()
+    {
+        _error = null;
+
+        if (_saving || _loading)
+        {
+            return;
+        }
+
+        _saving = true;
+        var result = await Api.PostAsync<bool>($"/api/{Controller}/SaveAuthorizeMenus",
+            new Dictionary<string, object?>
+            {
+                ["roleId"] = _roleId,
+                ["menuIds"] = _selected.ToList()
+            });
+        _saving = false;
+
+        if (result.Succeeded && result.Data)
+        {
+            Toast.Success($"已保存 {_selected.Count} 项授权。");
+            if (_autoClose)
+            {
+                _open = false;
+            }
+
+            return;
+        }
+
+        _error = result.Message ?? "保存授权失败。";
+    }
+
+    private void Close()
+    {
+        _open = false;
+        _error = null;
+    }
+
+    private string? RawText(string field)
+    {
+        foreach (var pair in Row)
+        {
+            if (!string.Equals(pair.Key, field, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            return UiFieldCatalog.RawOf(pair.Value);
+        }
+
+        return null;
+    }
+
+    private readonly record struct FlatNode(MenuNode Node, int Depth);
+
+    private sealed class MenuNode
+    {
+        public decimal Id { get; set; }
+
+        public decimal MstId { get; set; }
+
+        public string? Code { get; set; }
+
+        public string? Name { get; set; }
+
+        public string? PermissionCode { get; set; }
+
+        public int Type { get; set; }
+
+        public bool IsVisible { get; set; }
+
+        public decimal OrderNo { get; set; }
+
+        public List<MenuNode> Children { get; set; } = new();
+    }
+
+    private sealed class AuthorizeData
+    {
+        public decimal RoleId { get; set; }
+
+        public string? RoleName { get; set; }
+
+        public string? RoleDescription { get; set; }
+
+        public bool IsBuiltIn { get; set; }
+
+        public List<decimal> MenuIds { get; set; } = new();
+
+        public List<MenuNode> Menus { get; set; } = new();
+    }
+}
