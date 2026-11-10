@@ -191,7 +191,10 @@ namespace BaseCore.Core.Security
                     continue;
                 }
 
-                result.Add((BuildKid(extra, configuredKid), extra));
+                // 轮换过渡期的旧公钥：**必须按内容派生 kid**，不能套用当前 Kid——
+                // 否则多把公钥同 kid，下面的 GroupBy 会只剩第一把，旧公钥被悄悄丢掉，
+                // 轮换窗口内旧令牌全部验签失败（且 JWKS 里也看不到旧公钥）。
+                result.Add((BuildKid(extra, configuredKid: null), extra));
             }
 
             return result

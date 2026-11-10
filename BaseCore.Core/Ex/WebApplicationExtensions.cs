@@ -43,6 +43,19 @@ namespace BaseCore.Core.Ex
                 Logging.BaseCoreLoggingExtensions.BindLogSink(app.Services);
             }
 
+            // S1-5 灰度：把生效的权限码模式打到启动日志（值来自 Security:PermissionMode，每次请求实时读配置，
+            // 改 appsettings.json 后热生效、不用重启）。线上漏扫到第三方动作时，临时改 Shadow 收一轮日志即可。
+            if (options.EnableJwt)
+            {
+                var permissionMode = BaseCoreRuntime.PermissionMode;
+                Console.WriteLine($"[BaseCore] 权限码模式：{permissionMode}" +
+                    (BaseCoreRuntime.IsPermissionShadow
+                        ? "（Shadow：未登记动作只记日志、不拦截；收齐后改为 Strict）"
+                        : BaseCoreRuntime.IsPermissionStrict
+                            ? "（Strict：推导不出权限码的动作按 控制器:蛇形动作 校验，未授权即 403）"
+                            : "（Lenient：推导不出权限码的动作不校验，仅用于兼容旧行为）"));
+            }
+
             // app.UseMiddleware<ExceptionHandlingMiddleware>(); // 必须在 app.UseRouting() 之前
 
             // 错误响应模型：选 ProblemDetails 时用标准异常管线（RFC 7807），否则仍由统一结果提供器接管。

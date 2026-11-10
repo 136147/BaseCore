@@ -63,6 +63,10 @@ public sealed class JobHostJwtValidator
 
         validation.IssuerSigningKeys = keys;
 
+        // 密钥轮换：令牌头里没有 kid（Furion 不写 kid），必须允许多把公钥都参与验签，
+        // 否则轮换窗口内旧令牌会被判成「签名无效」。只有 1 把钥匙时该开关无副作用。
+        validation.TryAllIssuerSigningKeys = true;
+
         if (!string.IsNullOrWhiteSpace(settings.Algorithm))
         {
             validation.ValidAlgorithms = [settings.Algorithm.Trim()];
@@ -187,16 +191,19 @@ public sealed class JobHostJwtValidator
 
         if (!string.IsNullOrWhiteSpace(settings.IssuerSigningKey))
         {
-            keys.Add(CreateKey(settings.IssuerSigningKey.Trim(), symmetric));
+            // 当前签发公钥用配置里的 Kid；没配就按内容派生，和 BaseCore 的 JWKS 口径一致
+            keys.Add(CreateKey(settings.IssuerSigningKey.Trim(), symmetric, settings.Kid));
         }
 
         if (settings.RsaPublicKeys is { Length: > 0 })
         {
+            // 轮换过渡期的旧公钥：一律按内容派生 kid（配置里只有一个 Kid，不能套给多把钥匙，
+            // 否则 BaseCore 的 JWKS 会按 kid 去重、把旧公钥丢掉）
             foreach (var pem in settings.RsaPublicKeys)
             {
                 if (!string.IsNullOrWhiteSpace(pem))
                 {
-                    keys.Add(CreateKey(pem.Trim(), symmetric: false));
+                    keys.Add(CreateKey(pem.Trim(), symmetric: false, kid: null));
                 }
             }
         }
@@ -204,16 +211,29 @@ public sealed class JobHostJwtValidator
         return keys;
     }
 
-    private static SecurityKey CreateKey(string material, bool symmetric)
+    private static SecurityKey CreateKey(string material, bool symmetric, string? kid)
     {
         if (symmetric)
         {
-            return new SymmetricSecurityKey(Encoding.UTF8.GetBytes(material));
+            var symmetricKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(material));
+            if (!string.IsNullOrWhiteSpace(kid))
+            {
+                symmetricKey.KeyId = kid;
+            }
+
+            return symmetricKey;
         }
 
         var rsa = RSA.Create();
         rsa.ImportFromPem(material);
-        return new RsaSecurityKey(rsa);
+        return new RsaSecurityKey(rsa) { KeyId = string.IsNullOrWhiteSpace(kid) ? DeriveKid(material) : kid };
+    }
+
+    /// <summary>按公钥内容派生 kid（与 BaseCore.Core/Security/JwtKeyProvider 的算法一致）</summary>
+    private static string DeriveKid(string pem)
+    {
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(pem.Trim()));
+        return "k-" + Convert.ToHexString(hash)[..16].ToLowerInvariant();
     }
 
     private sealed class JwtSettingsFile
@@ -243,6 +263,10 @@ public sealed class JobHostJwtValidator
 
         public string? Algorithm { get; set; }
 
+        /// <summary>当前签发公钥的 kid（与 BaseCore 的 <c>JWTSettings:Kid</c> 保持一致）</summary>
+        public string? Kid { get; set; }
+
+        /// <summary>轮换过渡期额外受信的公钥（PEM），每把按内容派生 kid</summary>
         public string[]? RsaPublicKeys { get; set; }
     }
 }

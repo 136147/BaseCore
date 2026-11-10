@@ -20,16 +20,16 @@
 | 横切能力完备度（租户、权限、日志、导入导出、文件、流水号、字典、消息、定时任务） | 强：几乎不用第三方轮子补齐 | **9.0** |
 | 分层与模块边界 | 中上：`BaseCore.Biz` 已独立，认证与 `Ui*` 网关仍在 `BaseCore.Base` | **8.0** |
 | 数据访问与事务 | 中上：泛型 CRUD + 连接解析器（S1-4）；基类对 `SYS_USER` 的依赖已可降级（S1-3） | **8.0** |
-| 安全与鉴权 | 中上：权限码已可 fail-closed（S1-5，默认仍 Lenient）；JWKS 端点就位（S1-6，仍 HS256 + 示例密钥） | **8.0** |
+| 安全与鉴权 | 强：权限码 fail-closed（S1-5，默认 `Strict`，163 项自检覆盖）+ RS256/JWKS/双公钥轮换（S1-6） | **8.5** |
 | 可测试性与可验证性 | 中上：xUnit 21 项 + SelfTest 157 项；仍缺「真实 PG/Redis 的集成测试」 | **7.0** |
 | 演进与可迁移性（schema / 装配 / 打包） | 强：`SYS_SCHEMA_VERSION` + 版本化脚本（S1-1）+ 四段装配（S1-2）+ 框架迁出（S2-8） | **8.5** |
 | 可观测性与运维面 | 中上：Serilog + 日志队列 + 保留期 + 健康检查 + OTel | **8.0** |
-| **加权综合** | 已具备「可被引用 / 可拆服务」的地基；剩余是巨型文件与密钥切换 | **8.1** |
+| **加权综合** | S1/S2/S3 方案全部落地并进 CI；剩余是产品级决策（拆服务）与运维演练（KMS、密钥轮换） | **8.2** |
 
-**复核后的三件最该先做的事**（2026-11-09 17:44 实测；11-08 版的「schema 版本化 / 装配分段 / 测试自动化」已全部完成）：
-1. **把 S2-1 剩余 4 个巨型文件拆完**：`EntityCrud.razor` 5567 行、`DBSeedService.cs` 1621、`TenantInitService.cs` 1113、`BaseCoreAdminExtensions.cs` 1050——执行方案见 §11 P3；
-2. **S1-5 灰度收口**：配置 `Security:PermissionMode=Strict`，先用 Warning 收集漏登记的「控制器:动作」，再切 fail-closed；
-3. **S1-6 真正切 RS256**：私钥出仓（文件挂载/KMS）、`jwt.json` 改 `Algorithm=RS256`、JWKS 联调、双公钥轮换演练。
+**复核后的三件最该先做的事**（2026-11-10 更新；11-08 的「schema 版本化 / 装配分段 / 测试自动化」与 11-09 的「拆四个巨型文件 / Strict / RS256」均已完成，见 §11）：
+1. **决定是否拆服务**：S1 六条已清、JobHost 已验证独立宿主路线，下一步是产品边界决策，不是技术债；
+2. **补真实依赖的集成测试**：现有 21 项契约测试 + 163 项自检不连 PG/Redis，回归仍靠人工；建议给「登录 → 网格 → 导入导出 → 垃圾站」各加一条 Testcontainers 用例；
+3. **把密钥迁到 KMS/密钥库**：现在私钥是部署机文件（`secrets/jwt-private.pem`，`.gitignore` 已排除），多机部署需要集中管理 + 轮换演练。
 
 ---
 
@@ -341,8 +341,8 @@ BaseCore（宿主，Web）
 | S1-2 | ✅ 已落地 | `BaseCoreOptions`（14 个开关）+ `AddBaseCore` 组合壳（`WebApplicationBuilderExtensions.cs:129`）拆出 `AddBaseCoreCore(:159)` / `AddBaseCoreApi(:210)` / `AddBaseCoreData(:277)`；`UseBaseCore` 分段（`WebApplicationExtensions.cs:33`），`AddCustomInit` / `app.AddCustomInit` 保留兼容壳 | 宿主 `BaseCore\Program.cs:20/72` 仍走兼容壳，可平滑改成按需段（自身即最佳示例） |
 | S1-3 | ✅ 已落地 | `BaseServiceT.FillAuditNamesAsync(:672)` 三重保护：`BaseCore:Modules:AuditNames=false` 直接跳过、`IAuditNameResolver` 可替换、异常 catch 后记 `[降级]` 不再抛 | — |
 | S1-4 | ✅ 已落地 | `ITenantConnectionResolver` / `TenantConnectionResolver`（精确别名 → 租户 → `DefaultCode` → 第一个）；`ConnInit.GetConnConfigs(:111)` 改用 `DBConfigHelper.RequireDBConfig()`，缺 `DBConfig` 时明确报错；`BaseServiceT` 构造注入 resolver | 彻底解耦要把 `ConfigId` 从租户字段里拆出来（`DBConnModel` 改版），属破坏性变更 |
-| S1-5 | 🟡 机制就位，默认宽松 | `JwtHandler.ActionVerbPrefixes(:600)` 前缀表按长度倒序匹配；推导不出动词时 `BuildPermissionCode(:633)` 按 `BaseCoreRuntime.IsPermissionStrict` 分支：严格 = `{controller}:{snake(action)}` fail-closed，宽松 = null 放行；`PermissionMapRegistry` 支持运行期注册自定义动作 | **appsettings 还没有 `Security:PermissionMode` 键（默认 Lenient）**；切 `Strict` 前要把 `UiRecycle`/`UiLogRetention`/`SysJob` 等自定义动作登记齐，否则会误 403 |
-| S1-6 | 🟡 部分落地 | `JwtKeyProvider`（`/.well-known/jwks.json`、`kid`、RSA 公钥导出）+ `WebApplicationExtensions.cs:90` 匿名 JWKS 端点（带缓存头）；`jwt.json:84` 注释写明 RS256 配置法 | **仍是 `Algorithm=HS256` + 仓库内示例密钥**（HS256 下 JWKS 返回 `{"keys":[]}`）；未做双密钥轮换与 `kid` 校验 |
+| S1-5 | ✅ 已落地 | `BaseCoreRuntime.PermissionMode` 三态（`Lenient`/`Shadow`/`Strict`，默认 `Strict`）；`AuthorizeEndpoint` 推导不出码时 Shadow 每动作每进程记一次 `[权限码未登记]`、Strict 回落 `{controller}:{snake(action)}` fail-closed；补齐 `UiRecycle`/`UiLogRetention`/`SysJob`/`PlatApiToken` 等 30+ 自定义动作，`SelfServiceControllers`/`SelfServiceActions` 显式豁免登录页配置类接口；启动日志打印当前模式，`Security:PermissionMode` 热生效 | SelfTest「接口权限码覆盖率」扫描全部控制器动作，漏登记即失败 |
+| S1-6 | ✅ 已落地 | RSA-3072 密钥对；私钥 `secrets/jwt-private.pem`（`.gitignore`，启动由 `ApplyJwtKeyFiles` 读入）、公钥内联 `jwt.json` 并通过 `/.well-known/jwks.json` 下发（`kid=bc-2026a`）；`RsaPublicKeys` 旧公钥按内容派生 `kid`，JobHost 侧 `TryAllIssuerSigningKeys` 参与验签 | 换钥需重启且全员重登；多机部署应把私钥迁到 KMS/密钥库（见 §11 后续可选项） |
 
 > 结论：S1 已从「会直接导致数据错误 / 安全事故 / 无法被复用」降级为「机制就位、剩两处配置切换」。状态机化的下一步见 §11。
 
@@ -966,9 +966,9 @@ app.MapGet("/.well-known/jwks.json", (IKeyRing ring) => Results.Json(ring.Public
 - 好处：**边际成本极低**，加第 N 张表几乎不增加理解成本——这是它能覆盖「用户中心 + 权限 + 文件 + 日志 + 导入导出 + 多租户运营 + 消息 + 定时任务」还只有 **8 万行**的原因。
 - 代价：**约定的例外一旦出现（外部库、裁剪部署、非标准动作、独立库），成本陡增**——因为约定是隐式的、编译器不检查的。
 
-所以对它的评价应该分两个问题（2026-11-09 复核后更新）：
-1. 「作为**自用**的 SaaS 底座，它合格吗？」→ **合格且优秀**（8.1/10，分数主要来自运营面、效率与 11-08 之后补齐的横切能力）。
-2. 「作为**给别人用的**平台底座，它合格吗？」→ **从「不合格」升到「基本可用」**：11-08 卡住复用的三件事（schema 无版本、装配全有、基类绑业务表）**已全部解决**；剩下的不是架构缺陷，而是三处「收尾」——`EntityCrud.razor` 未拆分（可维护性）、权限码仍默认 Lenient（安全默认值）、认证仍 HS256 + 示例密钥（跨服务与密钥轮换）。另外 **2410 项变更尚未提交**，这本身是交付风险。
+所以对它的评价应该分两个问题（2026-11-10 复核后更新）：
+1. 「作为**自用**的 SaaS 底座，它合格吗？」→ **合格且优秀**（8.2/10，分数主要来自运营面、效率与 11-08 之后补齐的横切能力）。
+2. 「作为**给别人用的**平台底座，它合格吗？」→ **基本可用，可以对外交付**：11-08 卡住复用的三件事（schema 无版本、装配全有、基类绑业务表）**已全部解决**；11-09 的四处收尾（拆四个巨型文件、Strict 默认、RS256、S3 拼写）也已全部完成，2412 项变更分 12 个提交进 `main`、CI 全绿。剩下的都是**产品级/运维级**事项：是否拆服务（待决策）、真实依赖的集成测试、私钥迁 KMS、密钥轮换演练——不再是「架构缺陷」。
 
 `docs/BaseCore-微服务化与消费方接入方案.md` 里给的 R1–R6 接入矩阵与 `BaseCore:Modules:*` 开关，本质就是把「隐式约定」变成「显式契约」的第一批动作——这批动作现在已落到 `BaseCoreOptions` 与 `AddBaseCore*` 四段装配上。
 
@@ -980,14 +980,14 @@ app.MapGet("/.well-known/jwks.json", (IKeyRing ring) => Results.Json(ring.Public
 | --- | --- | --- |
 | **P0 第 1 周** | S1-3 审计降级 · S1-2 装配分段 · S1-1 的 `Schema.Mode` 开关 · S2-7 xUnit 骨架 | ✅ 全部完成（`dotnet test` 21 项已可跑） |
 | **P0 第 2–3 周** | S1-4 空配置校验 + 连接别名 · S1-1 版本化 · S2-3 业务异常码 + TraceId · S3-1/S3-2 清理 | ✅ 全部完成（`SYS_SCHEMA_VERSION` + 7 个脚本；`DbScope` 135 处；`[降级]` 40 处） |
-| **P1 第 4–6 周** | S1-5 权限码 fail-closed 灰度 · S1-4 C 步 · S2-1 分批拆文件 | 🟡 机制全部就位：S1-5 有 Lenient/Strict 开关（**默认仍 Lenient**）、S1-4 有 `TenantConnectionResolver`、S2-1 完成 2/6 |
+| **P1 第 4–6 周** | S1-5 权限码 fail-closed 灰度 · S1-4 C 步 · S2-1 分批拆文件 | ✅ 全部完成（`PermissionMode` 三态默认 `Strict`；`TenantConnectionResolver`；S2-1 四个巨型文件全部拆分完成） |
 | **P1 之后** | S2-2 迁模块 · S2-4 定位器 · S2-6 日志 · S2-8 vendored 迁出 | ✅ 全部完成（另加 S2-5 消息模块） |
-| **拆服务之前（硬前置）** | S1-6 RS256+JWKS+轮换 · S2-5 outbox+MQ · S1-1 版本化 | 🟡 S2-5 ✅、S1-1 ✅、**S1-6 只完成 JWKS 骨架（当前 HS256）** |
+| **拆服务之前（硬前置）** | S1-6 RS256+JWKS+轮换 · S2-5 outbox+MQ · S1-1 版本化 | ✅ 三项全部完成（RS256 + `kid` + `RsaPublicKeys` 轮换 + JobHost 验签；outbox/inbox；7 个版本化脚本） |
 
 **三条「不做就反复踩坑」的风险点，现状**：
 1. `Schema.Mode = None` —— ✅ 已存在（`BaseCore:Schema:Mode`），消费方引用底座不会再被动建表；
 2. `FillAuditNamesAsync` 可降级 —— ✅ 已实现（`BaseCore:Modules:AuditNames` + `IAuditNameResolver`）；
-3. 权限码可枚举、可拦截 —— 🟡 机制已具备（前缀表 + 运行期注册表 + Strict 模式），但**默认宽默认值**意味着「漏登记仍会放行」，切 Strict 是最后一步。
+3. 权限码可枚举、可拦截 —— ✅ 已具备（前缀表 + 运行期注册表 + 三态模式，**默认 `Strict`**）；SelfTest「接口权限码覆盖率」把所有控制器动作扫一遍，漏登记即失败，线上需要时改 `Shadow` 收日志。
 
 **11-09 之后要做的事**（原表已不适用）：见 §11。
 
@@ -1163,11 +1163,13 @@ app.MapGet("/.well-known/jwks.json", (IKeyRing ring) => Results.Json(ring.Public
 1. **S3-4 拼写**：`SysPermisionController` → `SysPermissionController`、`SysQueryControllorController` → `SysQueryController`，两处都加双 `[Route]`（`api/SysPermission` + `api/SysPermision`、`api/SysQuery` + `api/SysQueryControllor`）；`JwtHandler` 加 `LegacyControllerAliases`，旧权限码与新码同时通过，已授权菜单无需改库。
 2. **S3-6 自检锚点**：`SelfTest.EntryPointAnchors()` 断言 6 个方法存在——`SchemaMigrator.Apply`、`DBInit.InitDBTable`、`BaseServiceT.FillAuditNamesAsync`、`JwtHandler.BuildPermissionCode`、`JwtKeyProvider.BuildJwksJson`、`LogRetentionCleaner.ExecuteAsync`（改名即失败）。
 
-### 后续可选项（不属于本轮）
+### 后续可选项（2026-11-10 更新：①②③ 已工程化，拆服务待决策）
 
-| 项 | 说明 |
-| --- | --- |
-| Strict 灰度 | 已直接切 Strict；若线上有未扫到的第三方动作，可临时改 `Shadow` 收日志再切回 |
-| 密钥轮换 | 目前单把 `kid=bc-2026a`；换钥时 `RsaPublicKeys` 追加旧公钥过渡，旧令牌过期后再删 |
-| 拆服务 | S1 六条已全部落地，JobHost 已验证独立宿主路线；下一步可按 §6 的模块边界拆认证/业务服务 |
-| 框架包升级 | `nuget-framework/` 是 10.1.1.1 快照；升级需同步 `Directory.Packages.props` 与本文档 |
+| 项 | 现状 | 怎么做 |
+| --- | --- | --- |
+| Strict 灰度 | ✅ 已切 `Strict`（`Security:PermissionMode`），启动日志打印模式，`Shadow` 可随时切回收日志（每动作每进程只记一次 `[权限码未登记]`），配置热生效 | 线上发现第三方动作被 403：改 `"PermissionMode": "Shadow"` → 复现一遍 → 看 `Data/logs` 或控制台的 `[权限码未登记]` → 登记进 `JwtHandler.CustomActionPermissions`（或 `SelfServiceActions`）→ 改回 `Strict` |
+| 密钥轮换 | ✅ 已支持双公钥窗口：`JwtKeyProvider` 对 `RsaPublicKeys` 按内容派生 `kid`（`k-<sha256 前 16 位>`），JobHost `TryAllIssuerSigningKeys=true` | `.\scripts\jwt-keygen.ps1` 生成新钥 → 旧公钥进 `RsaPublicKeys`、主公钥/`Kid` 换新 → **BaseCore 与 JobHost 两份 `jwt.json` 都改** → 重启（不热加载）→ 旧令牌过期后删 `RsaPublicKeys` |
+| 框架包升级 | ✅ `nuget-framework/` 8 包 + 相对路径源；本机与 CI 同源 | 迁出仓库 `dotnet pack` → `.\scripts\update-framework-packages.ps1 -Version 10.1.1.2`（校验版本/包 ID → 替换 → 改 `Directory.Packages.props` → 清缓存 → restore）→ 一起提交 |
+| 拆服务 | ⏸ 未做（需要产品决策，规模最大） | S1 六条已清、JobHost 已验证独立宿主路线；按 §6 的模块边界先拆认证/文件服务，再拆业务面 |
+| 真实依赖集成测试 | ⏸ 未做 | 21 项契约测试 + 163 项自检不连 PG/Redis；给登录/网格/导入导出/垃圾站各加一条 Testcontainers 用例 |
+| 私钥进 KMS | ⏸ 未做 | 现在私钥是部署机文件；多机部署前把 `IssuerSigningPrivateKeyFile` 换成 KMS/密钥库读取 |

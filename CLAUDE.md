@@ -147,7 +147,9 @@ nuget.config                 # 包源：nuget.org + 本地迁出分支源（Furi
 - **默认 RS256 非对称签名**：`jwt.json` 的 `IssuerSigningKey` 填**公钥 PEM**（内联，`\n` 转义），私钥放在部署机的 `secrets/jwt-private.pem`（`IssuerSigningPrivateKeyFile`，**已在 `.gitignore`，不进仓库**），启动时由 `ApplyJwtKeyFiles` 读入并覆盖 `JWTSettings:IssuerSigningPrivateKey`；非对称算法下缺私钥/公钥不是 PEM 会**启动即抛**（不静默退回对称，否则签出的令牌自己验不过）。`/.well-known/jwks.json` 下发公钥（含 `kid`），下游服务按 JWKS 验签。
   - 发布/部署时必须把 `secrets/jwt-private.pem` 拷到程序目录（`Test/demo/secrets/`；JobHost 目录用 `jwt.json` 里的公钥验签，不需要私钥）。
   - 从 HS256 切 RS256 或轮换密钥后，**所有已签发令牌立即失效**（含界面 Cookie 会话），需重新登录。
-  - 换密钥：生成新密钥对 → `jwt.json` 的 `Kid` 改新值、`RsaPublicKeys` 追加旧公钥过渡 → 旧令牌过期后再删。
+  - 换密钥：`.\scripts\jwt-keygen.ps1`（默认写 `secrets/`，`-Force` 才覆盖）→ 输出里的单行 JSON 替换 `jwt.json` 的 `IssuerSigningKey`、`Kid` 改新值、旧公钥追加进 `RsaPublicKeys` 过渡 → 旧令牌过期后再删。**BaseCore 与 JobHost 两份 `jwt.json` 都要改**（JobHost 靠它验签），然后重启（`jwt.json` 不热加载）。
+  - `RsaPublicKeys` 里的旧公钥按**内容**派生 `kid`（`k-<sha256 前 16 位>`），不能套用当前 `Kid`——否则多把公钥同 `kid`，JWKS 的 `GroupBy(kid)` 会丢掉旧公钥、轮换窗口内旧令牌全挂。
+  - JobHost 侧设了 `TryAllIssuerSigningKeys = true`：令牌头没有 `kid`，轮换窗口内必须让所有登记的公钥都参与验签。
 - 自定义 `JwtHandler` 处理：OPTIONS 放行、Token 校验、`JWTEncryption.AutoRefreshToken` 无感刷新、Redis 缓存同步、**接口级授权**（平台接口隔离 + 权限码比对）
 - 多租户 + 多设备 — 登录缓存 Key = `LoginCache:{TenantId}:{UserId}:{DeviceType}`；缓存 Key、在线表、Token claim 三处必须用同一个 `DeviceType`，`NormalizeDeviceType()` 会把未定义值 `0` 归一为 `Web`
 - RefreshToken 带使用次数追踪；超过 `UserTokenRfTime` 后强制重新登录
@@ -157,7 +159,7 @@ nuget.config                 # 包源：nuget.org + 本地迁出分支源（Furi
 | 键 | 默认 | 作用 |
 | --- | --- | --- |
 | `UsePermissionCodeCheck` | `true` | 按权限码校验接口，`IsSuperAdmin` 直接放行 |
-| `PermissionMode` | `Strict` | 权限码模式：`Lenient`（推导不出码的动作不校验）/ `Shadow`（只记录不拦截）/ `Strict`（fail-closed，回落 `控制器:蛇形动作`） |
+| `PermissionMode` | `Strict` | 权限码模式：`Lenient`（推导不出码的动作不校验）/ `Shadow`（只记录不拦截）/ `Strict`（fail-closed，回落 `控制器:蛇形动作`）。启动日志会打印当前模式；`BaseCoreRuntime` 每次请求实时读配置，改 `appsettings.json` 后**热生效不用重启**——线上漏扫到第三方动作时临时改 `Shadow` 收一轮日志（`[权限码未登记]`）再切回 |
 | `UsePlatApiIsolation` | `true` | `Plat*Controller` 仅允许带 `IsPlatformUser=true` claim 的令牌访问 |
 | `PermissionCheckSkipControllers` | `["Auth","PlatAuth"]` | 跳过权限码校验的控制器 |
 | `UseGlobalTenantFilter` | `true` | 全局租户过滤器（`ITenantInfo`）；平台身份与后台任务不过滤 |
@@ -772,10 +774,13 @@ nuget.config                 # 包源：nuget.org + 本地迁出分支源（Furi
   根目录 `nuget.config` 的本地源是**相对路径** `furion-sqlsugar-local = nuget-framework`，所以 CI（linux）也能还原，不依赖 F: 盘。
 - `BaseCore.Dependencies.csproj` 用 `PackageReference`；`Directory.Packages.props` 版本 `10.1.1.1`；
   `BaseCore.nuspec` 的 `<dependencies>` 同步为 `10.1.1.1`。
-- **本机全局 NuGet.Config 启用了 `packageSourceMapping`**：新增包源必须在 `nuget.config` 里同时登记映射
-  （`Furion*` / `SqlSugar*` → 本地源），否则 restore 报 `NU1100: 无法解析 …`。
-- 升级流程：迁出仓库改源码 → 递增版本 → `dotnet pack` → **把新 nupkg 复制进本仓库 `nuget-framework/`（删旧包）** →
-  改 `Directory.Packages.props` → 清 `~/.nuget/packages/furion*`、`sqlsugar` 对应版本缓存 → `dotnet restore`。
+- **本机全局 NuGet.Config 启用了 `packageSourceMapping`**：本仓库 `nuget.config` 里本地源必须**逐个写包 ID**
+  （`Furion`、`Furion.Extras.*`、`SqlSugar`），**不能写 `SqlSugar*`**——`SqlSugarCore` / `SqlSugarCore.Dm` /
+  `SqlSugarCore.Kdbndp` 来自 nuget.org，前缀通配会把它们一并钉到本地源，冷缓存下直接
+  `NU1101: 找不到包 SqlSugarCore.Dm`（CI 首轮就是这么挂的）。
+- 升级流程（`scripts/update-framework-packages.ps1` 覆盖 2–4 步）：迁出仓库改源码 → 递增版本 → `dotnet pack` →
+  `.\scripts\update-framework-packages.ps1 -Version 10.1.1.2`（校验版本与包 ID 集合 → 替换 `nuget-framework/` →
+  改 `Directory.Packages.props` → 清旧版本缓存 → `dotnet restore`）→ 一起提交 `nuget-framework/` 与 `Directory.Packages.props`。
 
 ### 演示账号
 
