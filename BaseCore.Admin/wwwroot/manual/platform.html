@@ -168,7 +168,7 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 1.6rem 0; }
 <ul><li>上传 / 预览 / 下载 / 删除，元数据落 <code>SYS_FILE</code>，按租户隔离；存储后端可切本地或 MinIO（<code>FileStorage</code> 配置节）。</li><li>非公开文件匿名访问返回 401，下载走 <code>/api/file/stream?fileKey=…</code>（云存储走预签名地址，有有效期）。</li><li>单文件大小上限与扩展名白名单由配置决定，超限直接中断并提示。</li></ul>
 <h2 id="s-13-在线用户">13. 在线用户</h2>
 <p><img src="img/p16-online.png" alt="在线用户" loading="lazy" /><span class="shot-cap">在线用户</span></p>
-<ul><li>列出当前在线的会话（账号 / 设备类型 / 登录时间 / 最近活跃 / IP）。</li><li>「强制下线」会清掉该会话的登录缓存，用户下一次请求被踢回登录页；平台与租户两处都能踢，平台侧能踢所有租户的会话。</li></ul>
+<ul><li>列出当前在线的会话（账号 / 设备类型 / 登录时间 / 最近活跃 / IP）。</li><li><strong>这里只有平台自己的会话</strong>：<code>/admin/plat/online</code> 按 <code>SYS_ONLINE.TENANTID = PLATFORM</code> 过滤，平台账号各租户的在线用户不在这一页；各租户的在线会话由租户在自己的「系统管理 → 在线用户」里维护，互不越界。</li><li><strong>平台踢不了租户的会话</strong>：作用域由服务端按登录身份强制决定，平台身份访问这条接口只会拿到 <code>PLATFORM</code> 的行；对其它租户的行调「强制下线」会被直接拒绝（<code>没有权限操作其它租户的在线用户。</code>）。需要某租户的会话下线，走该租户管理员自己的「在线用户」。</li><li>「基础数据 → 在线用户」是另一个页面，它带 <code>X-Act-Tenant: BASEDATA</code>（服务端只接受这一个值、且必须是平台身份），作用域是模板租户 <code>BASEDATA</code> 的会话，正常运行时为空——它的用途是排查模板数据，不是跨租户踢人。</li><li>「强制下线」会清掉该会话的登录缓存，对方下一次请求就被切回登录页。</li></ul>
 <h2 id="s-14-权限与常见问题">14. 权限与常见问题</h2>
 <p><strong>为什么某个按钮看得见、点下去 403？</strong> 页面按钮显隐按控制器自己的权限前缀判断（<code>PermissionPrefix</code> 必须等于控制器名），接口校验按权限码。两者对不上就是这个症状——先看菜单里有没有对应的按钮节点，再看角色有没有勾。</p>
 <p><strong>接口 403 但菜单明明勾了？</strong> 权限码模式是 <code>Strict</code>（<code>Security:PermissionMode</code>）：推导不出权限码的动作会 fail-closed。新增自定义动作名必须登记（业务模块用 <code>PermissionMapRegistry.Register</code>），否则前端能点、后端拒绝。</p>
