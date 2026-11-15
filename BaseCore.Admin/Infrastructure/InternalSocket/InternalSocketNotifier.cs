@@ -224,7 +224,10 @@ public sealed class InternalSocketNotifier(
                 await Hub.Clients.Client(target.ConnectionId).SendAsync("forceLogout", new
                 {
                     reason,
-                    redirect = "/admin/login",
+                    // 落点用 /admin/logout?expired=1：强踢之后服务端会话已经不可用，浏览器 Cookie 却可能还在。
+                    // 直接去 /admin/login 会被「已登录还打开登录页」的规则送回后台，后台再 401 → 重复弹窗；
+                    // /admin/logout 会清残留会话、登录 Cookie 与设备 Cookie，再停在 /admin/login?logout=1 的表单页。
+                    redirect = "/admin/logout?expired=1",
                     time = DateTime.Now
                 });
                 sent++;

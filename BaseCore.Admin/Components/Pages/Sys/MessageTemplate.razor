@@ -1,0 +1,830 @@
+@page "/admin/sys/message/template"
+@page "/admin/plat/message/template"
+@using System.Text.Json
+@using BaseCore.DBCore.ViewModel
+@inject UiApiClient Api
+@inject UiPermissionService Permissions
+@inject UiToastService Toast
+@inject NavigationManager Navigation
+
+<PageTitle>消息模板</PageTitle>
+
+@* 主子表：上半部分是模板（一条通知），下半部分是这个模板绑定的按钮动作。
+   模板的编辑仍然走自定义弹窗（字段比网格自动表单复杂：动作多选、正文模板、跳转路径/参数），
+   但动作本身已经落到子表，网格里能直接看到它绑了几个动作、分别是哪些。
+   新增/编辑按钮放在工具栏与行内，是因为 EntityCrud 的默认表单不支持这些字段。 *@
+<MasterDetailPanel MasterTitle="消息模板"
+                   MasterDescription="模板 = 一条通知的标题/正文与点击跳转；「按钮动作」是子表，一条模板可以同时绑多个动作（如审核通过 + 驳回），也能监听自定义状态按钮（如菜单启用/停用）。订阅页只选模板 + 人 + 渠道，动作与主题由模板带出。正文/标题/跳转串里可写 {属性名} 占位（实体的 camelCase 属性，如 {name}/{code}）。"
+                   MasterController="UiMessageTemplate"
+                   MasterEntity="SysMessageTemplate"
+                   MasterPermissionPrefix="ui_message_template"
+                   MasterSearchField="name"
+                   MasterSearchPlaceholder="模板编码 / 名称 / 主题 / 动作"
+                   MasterPageKey="message.template"
+                   MasterFields="@_columns"
+                   MasterCellTemplates="@_cellTemplates"
+                   MasterFilterOptionSources="@_tenantOptions.Filters"
+                   MasterAllowCreate="false"
+                   MasterAllowEdit="false"
+                   MasterAllowDelete="true"
+                   MasterRowDeletable="@CanDeleteRow"
+                   MasterRowDeleteDisabledHint="内置模板不允许删除：它是种子数据，删掉后下次启动又会补回来。"
+                   MasterRefreshKey="@_refreshKey"
+                   DetailTitle="按钮动作"
+                   DetailDescription="这个模板会监听哪些按钮动作（权限码）。修改动作请点上半部分行内的「编辑」，在弹窗里多选。"
+                   DetailController="UiMessageTemplateAction"
+                   DetailEntity="SysMessageTemplateAction"
+                   DetailPermissionPrefix="ui_message_template"
+                   DetailPageKey="message.template.action"
+                   DetailFields="@DetailColumns"
+                   DetailCellTemplates="@_detailCellTemplates"
+                   DetailAllowCreate="false"
+                   DetailAllowEdit="false"
+                   DetailAllowDelete="false">
+    <MasterToolbar>
+        @if (_canAdd)
+        {
+            <button type="button" class="btn btn-primary" data-msg-template-add @onclick="OpenCreateAsync">新增模板</button>
+        }
+    </MasterToolbar>
+    <MasterRowActions Context="row">
+        @if (_canEdit)
+        {
+            <button type="button" class="btn btn-sm btn-outline-secondary" data-msg-template-edit
+                    @onclick="() => OpenEdit(row)">编辑</button>
+        }
+    </MasterRowActions>
+</MasterDetailPanel>
+
+@if (_formOpen)
+{
+    <div class="bc-modal-mask">
+        <div class="bc-modal bc-msg-sub-modal bc-msg-template-modal" @onclick:stopPropagation="true">
+            <div class="bc-modal-head">
+                <h3>@(_formId > 0 ? "编辑模板" : "新增模板")</h3>
+                <button type="button" class="btn-close" aria-label="关闭" @onclick="CloseForm" disabled="@_saving"></button>
+            </div>
+            <div class="bc-modal-body">
+                @if (!string.IsNullOrWhiteSpace(_formError))
+                {
+                    <div class="bc-alert bc-alert-danger bc-msg-sub-form-error">@_formError</div>
+                }
+
+                <div class="bc-form-row">
+                    <label>模板编码</label>
+                    <input class="form-control" @bind="_formCode" placeholder="如 msg.tenant.audit" disabled="@(_formId > 0)" />
+                </div>
+
+                <div class="bc-form-row">
+                    <label>模板名称</label>
+                    <input class="form-control" @bind="_formName" placeholder="如 新增租户待审核" />
+                </div>
+
+                <div class="bc-form-row bc-form-row-top">
+                    <label>按钮动作</label>
+                    <div class="bc-picker">
+                        @* 一个模板可以监听多个按钮动作（如「审核通过」「驳回」都走同一条通知）。
+                           交互固定为「已选 chips + 关键字过滤 + 复选列表」：候选多（平台 150+）时
+                           也比「输入框 + 逐个添加」快，且不会因为只显示前 80 条被误认为数据不全。 *@
+                        <div class="bc-chips bc-action-chips">
+                            @if (_formActions.Count == 0)
+                            {
+                                <span class="bc-muted">未绑定动作（只能按主题/模板编码发送）</span>
+                            }
+                            @foreach (var item in _formActions)
+                            {
+                                <span class="bc-chip">
+                                    @item.Name
+                                    <button type="button" class="bc-chip-remove" title="移除"
+                                            @onclick="() => RemoveAction(item)">×</button>
+                                </span>
+                            }
+                        </div>
+                        <input class="form-control form-control-sm bc-picker-search"
+                               placeholder="@($"搜索按钮动作（共 {PickerActions().Count} 个，输入名称或权限码）")"
+                               @bind="_actionFilter" @bind:event="oninput" />
+                        <div class="bc-picker-list">
+                            @foreach (var action in FilteredActions())
+                            {
+                                var picked = IsActionPicked(action.Code);
+                                <label class="bc-picker-item @(picked ? "is-picked" : null)">
+                                    <input type="checkbox" checked="@picked"
+                                           @onchange="e => ToggleActionAsync(action, e.Value is true)" />
+                                    <span class="bc-picker-name">@action.Name</span>
+                                    <span class="bc-picker-code">@action.Code</span>
+                                </label>
+                            }
+                            @if (FilteredActions().Count == 0)
+                            {
+                                <div class="bc-picker-empty">没有匹配的按钮动作。</div>
+                            }
+                        </div>
+                        <div class="bc-suggest-hint" title="@ActionCodeHint()">@ActionCodeHint()</div>
+                    </div>
+                </div>
+
+                <div class="bc-form-row">
+                    <label>分类</label>
+                    <input class="form-control" @bind="_formCategory" placeholder="如 审核 / 运维" />
+                </div>
+
+                <div class="bc-form-row">
+                    <label>标题模板</label>
+                    <input class="form-control" @bind="_formTitleTemplate" placeholder="如 有要审核的新增租户 {name}" />
+                </div>
+
+                <div class="bc-form-row bc-form-row-top">
+                    <label>正文模板</label>
+                    <textarea class="form-control" rows="3" @bind="_formContentTemplate"
+                              placeholder="如 租户 {name}（租户编号 {code}）已提交入驻申请。"></textarea>
+                </div>
+
+                <div class="bc-form-row bc-form-row-top">
+                    <label>参数说明</label>
+                    <div class="bc-picker">
+                        @* 参数就是动作所属页面「列设置」里的列，不再手输：勾几个就写几个，
+                           渲染时按字段名从实体属性取（{name}/{code} 这种占位）。 *@
+                        <div class="bc-chips">
+                            @if (_formParams.Count == 0)
+                            {
+                                <span class="bc-muted">未指定（仅作提示，不勾也能用任意 {属性名}）</span>
+                            }
+                            @foreach (var field in _formParams)
+                            {
+                                <span class="bc-chip">
+                                    @FieldNameOf(field)
+                                    <button type="button" class="bc-chip-remove" title="移除"
+                                            @onclick="() => RemoveParam(field)">×</button>
+                                </span>
+                            }
+                        </div>
+                        <div class="bc-picker-list bc-picker-list-sm">
+                            @if (_fieldOptions.Count == 0)
+                            {
+                                <div class="bc-picker-empty">@FieldsEmptyHint()</div>
+                            }
+                            @foreach (var option in _fieldOptions)
+                            {
+                                var picked = _formParams.Contains(option.Field, StringComparer.OrdinalIgnoreCase);
+                                <label class="bc-picker-item @(picked ? "is-picked" : null)">
+                                    <input type="checkbox" checked="@picked"
+                                           @onchange="e => ToggleParamAsync(option.Field, e.Value is true)" />
+                                    <span class="bc-picker-name">@FieldLabel(option)</span>
+                                    <span class="bc-picker-code">@option.Field</span>
+                                </label>
+                            }
+                        </div>
+                    </div>
+                </div>
+
+                <div class="bc-form-row">
+                    <label>跳转路径</label>
+                    <div class="bc-suggest-field">
+                        @* 跳转路径只从「已选按钮动作所属页面」里选一个：动作绑在哪个页签，通知点开就落到那个页面。
+                           旧模板里已有的路径不在候选里时保留成一项「当前值」，避免打开编辑就把它清掉。 *@
+                        <select class="form-select" @bind="_formLinkPath">
+                            <option value="">不跳转</option>
+                            @foreach (var pageOption in PageOptions())
+                            {
+                                <option value="@pageOption.Path">@pageOption.Label</option>
+                            }
+                            @if (!string.IsNullOrWhiteSpace(_formLinkPath)
+                                 && PageOptions().All(x => !string.Equals(x.Path, _formLinkPath, StringComparison.OrdinalIgnoreCase)))
+                            {
+                                <option value="@_formLinkPath">@($"当前值：{_formLinkPath}")</option>
+                            }
+                        </select>
+                    </div>
+                </div>
+
+                <div class="bc-form-row">
+                    <label>跳转查询串</label>
+                    <div class="bc-suggest-field">
+                        @* 前端统一按 Key 生成：选中字段就写 field={field}，跳转时用实际值替换；
+                           不复用网格查询行的那套条件（那套带操作符，消息链接带不动）。 *@
+                        <select class="form-select" @bind="_formLinkQuery">
+                            <option value="">不传</option>
+                            @foreach (var option in _fieldOptions)
+                            {
+                                var query = QueryOf(option.Field);
+                                <option value="@query">@($"{FieldLabel(option)}（{query}）")</option>
+                            }
+                            @if (!string.IsNullOrWhiteSpace(_formLinkQuery)
+                                 && _fieldOptions.All(x => !string.Equals(QueryOf(x.Field), _formLinkQuery, StringComparison.OrdinalIgnoreCase)))
+                            {
+                                <option value="@_formLinkQuery">@($"当前值：{_formLinkQuery}")</option>
+                            }
+                        </select>
+                    </div>
+                </div>
+
+                <div class="bc-form-row">
+                    <label>启用</label>
+                    <input type="checkbox" @bind="_formEnabled" />
+                </div>
+            </div>
+            <div class="bc-modal-foot">
+                <button type="button" class="btn btn-outline-secondary" @onclick="CloseForm" disabled="@_saving">取消</button>
+                <button type="button" class="btn btn-primary" @onclick="SaveAsync" disabled="@_saving">
+                    @(_saving ? "保存中…" : "保存")
+                </button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    /// <summary>
+    /// 列表列：列名必须是接口返回的 JSON 字段名，也必须是实体上真实存在的列。
+    /// </summary>
+    /// <remarks>
+    /// 查询/排序走的是标准动态条件（queryParams.filedParams）——服务端只认实体真实可写列，
+    /// 所以这里**不能**放派生字段（如 actionNames）：派生内容用 CellTemplates 渲染，而不是另立一列。
+    /// 「模板」「按钮动作」两列给模板接管，一格里上下两行（主文案 + 灰色编码）。
+    /// 平台页（/admin/plat/**）同一张表里既有平台内置模板、也有各租户的覆盖模板，
+    /// 所以多一列「归属」（实体列 tenantId，显示名走 CellTemplates）与同名查询下拉；
+    /// 租户页只看得到本租户，不加这一列。
+    /// </remarks>
+    private string[] _columns = [];
+
+    /// <summary>是否平台页：同一份页面挂了 /admin/sys 与 /admin/plat 两个路由，按路由前缀判断（与区域守卫同一口径）</summary>
+    private bool _isPlatform;
+
+    /// <summary>归属候选与显示名（平台页用；租户页是空实例，列里也不会出现归属列）</summary>
+    private TenantOptions _tenantOptions = TenantOptions.Empty;
+
+    /// <summary>子表（按钮动作）列：动作权限码是实体列，显示名走 DetailCellTemplates。</summary>
+    private static readonly string[] DetailColumns = { "actionCode|按钮动作", "orderNo|排序" };
+
+    private readonly Dictionary<string, RenderFragment<Dictionary<string, JsonElement>>> _cellTemplates = new();
+    private readonly Dictionary<string, RenderFragment<Dictionary<string, JsonElement>>> _detailCellTemplates = new();
+
+    private readonly List<MessageActionOptionDto> _actions = new();
+
+    /// <summary>动作列表的搜索词（复选列表按名称/权限码过滤，不再走 SuggestInput 的 80 条截断）</summary>
+    private string? _actionFilter;
+
+    /// <summary>按钮动作所属页面的列设置字段（参数说明 / 跳转查询串共用）</summary>
+    private List<MessageActionFieldDto> _fieldOptions = new();
+
+    private string _refreshKey = "0";
+
+    private bool _canEdit;
+    private bool _canAdd;
+
+    private bool _formOpen;
+    private bool _saving;
+    private decimal _formId;
+    private string? _formCode;
+    private string? _formName;
+
+    /// <summary>已选中的按钮动作（一个模板可绑多个；value 是权限码）</summary>
+    private readonly List<ActionPick> _formActions = new();
+
+    /// <summary>参数说明选中的字段（保存时拼成逗号串；渲染仍取实体属性）</summary>
+    private readonly List<string> _formParams = new();
+
+    private string? _formCategory;
+    private string? _formTitleTemplate;
+    private string? _formContentTemplate;
+    private string? _formLinkPath;
+    private string? _formLinkQuery;
+    private bool _formEnabled = true;
+    private string? _formError;
+
+    protected override async Task OnInitializedAsync()
+    {
+        BuildCellTemplates();
+
+        _isPlatform = UiTenantOptions.IsPlatformPage(Navigation);
+        BuildColumns();
+        if (_isPlatform)
+        {
+            _tenantOptions = await UiTenantOptions.LoadAsync(Api);
+        }
+
+        _canAdd = await Permissions.CanAsync("ui_message_template", "add");
+        _canEdit = await Permissions.CanAsync("ui_message_template", "upd");
+
+        await LoadActionsAsync();
+    }
+
+    /// <summary>平台页多一列「归属」，租户页不加（同一份代码两处复用）。</summary>
+    private void BuildColumns()
+    {
+        var columns = new List<string>
+        {
+            "name|模板", "actionNames|按钮动作", "category|分类",
+            "titleTemplate|标题模板", "isSystem|内置|bool", "isEnabled|启用|bool", "createdTime|创建时间|datetime"
+        };
+        if (_isPlatform)
+        {
+            // 紧跟「模板」：一眼看出这条是平台内置还是某个租户的覆盖模板。
+            columns.Insert(1, "tenantId|归属|select");
+        }
+
+        _columns = columns.ToArray();
+    }
+
+    /// <summary>一个已选按钮动作：权限码 + 菜单按钮显示名</summary>
+    private sealed record ActionPick(string Code, string Name);
+
+    /// <summary>跳转路径的一个候选项：所属页面的路由 + 显示名</summary>
+    private sealed record ActionPage(string Path, string Label);
+
+    /// <summary>
+    /// 跳转路径候选 = 已选按钮动作所属页面（去重）。按钮绑在哪个页签，通知点开就落到那个页面；
+    /// 一次只能选一个（下拉单选），同页多个按钮只出现一次。
+    /// </summary>
+    private List<ActionPage> PageOptions()
+    {
+        var options = new List<ActionPage>();
+        foreach (var pick in _formActions)
+        {
+            var action = _actions.FirstOrDefault(x => string.Equals(x.Code, pick.Code, StringComparison.OrdinalIgnoreCase));
+            if (action is null || string.IsNullOrWhiteSpace(action.PagePath))
+            {
+                continue;
+            }
+
+            if (options.Any(x => string.Equals(x.Path, action.PagePath, StringComparison.OrdinalIgnoreCase)))
+            {
+                continue;
+            }
+
+            var label = string.IsNullOrWhiteSpace(action.PageName) ? action.PagePath! : action.PageName!;
+            options.Add(new ActionPage(action.PagePath!, label));
+        }
+
+        return options;
+    }
+
+    /// <summary>按钮动作输入框下面的提示：当前会保存哪些权限码（单行省略，悬停看全文）</summary>
+    private string ActionCodeHint()
+    {
+        if (_formActions.Count == 0)
+        {
+            return "未绑定按钮动作：只能按主题/模板编码发送";
+        }
+
+        return "将保存的权限码：" + string.Join("、", _formActions.Select(x => x.Code));
+    }
+
+    /// <summary>
+    /// 候选动作 = 当前身份可见的菜单按钮 + 已选但已不在候选里的旧权限码
+    /// （后者显示成「不在当前候选」，编辑旧模板时不会被悄悄丢掉）。
+    /// </summary>
+    private List<MessageActionOptionDto> PickerActions()
+    {
+        var list = new List<MessageActionOptionDto>(_actions);
+        foreach (var pick in _formActions)
+        {
+            if (!list.Any(x => string.Equals(x.Code, pick.Code, StringComparison.OrdinalIgnoreCase)))
+            {
+                list.Add(new MessageActionOptionDto { Code = pick.Code, Name = pick.Name + "（不在当前候选）" });
+            }
+        }
+
+        return list;
+    }
+
+    /// <summary>按键名/权限码过滤候选，结果按显示名排序。</summary>
+    private List<MessageActionOptionDto> FilteredActions()
+    {
+        var keyword = _actionFilter?.Trim();
+        return PickerActions()
+            .Where(x => string.IsNullOrWhiteSpace(keyword)
+                        || x.Name.Contains(keyword, StringComparison.OrdinalIgnoreCase)
+                        || x.Code.Contains(keyword, StringComparison.OrdinalIgnoreCase))
+            .OrderBy(x => x.Name, StringComparer.CurrentCulture)
+            .ToList();
+    }
+
+    private bool IsActionPicked(string code)
+        => _formActions.Any(x => string.Equals(x.Code, code, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>复选列表勾选/取消：勾上就进 chips，取消就移除，动作变化后重拉页面字段。</summary>
+    private async Task ToggleActionAsync(MessageActionOptionDto action, bool picked)
+    {
+        if (picked)
+        {
+            if (!IsActionPicked(action.Code))
+            {
+                _formActions.Add(new ActionPick(action.Code, string.IsNullOrWhiteSpace(action.Name) ? action.Code : action.Name));
+
+                // 还没选跳转路径时，默认落到这个动作所属页面（用户仍可在下拉里改成别的）
+                if (string.IsNullOrWhiteSpace(_formLinkPath) && !string.IsNullOrWhiteSpace(action.PagePath))
+                {
+                    _formLinkPath = action.PagePath;
+                }
+            }
+        }
+        else
+        {
+            _formActions.RemoveAll(x => string.Equals(x.Code, action.Code, StringComparison.OrdinalIgnoreCase));
+        }
+
+        _formError = null;
+        await LoadFieldsAsync();
+        PruneSelections();
+    }
+
+    /// <summary>参数说明/跳转查询串的候选：所选动作所属页面在列设置里保存的列。</summary>
+    private async Task LoadFieldsAsync()
+    {
+        var codes = _formActions.Select(x => x.Code).ToList();
+        if (codes.Count == 0)
+        {
+            _fieldOptions = new();
+            return;
+        }
+
+        var result = await Api.PostAsync<List<MessageActionFieldDto>>("/api/UiMessageTemplate/Fields", new { actionCodes = codes });
+        if (!result.Succeeded)
+        {
+            _fieldOptions = new();
+            Toast.Danger("读取页面字段失败：" + result.Message);
+            return;
+        }
+
+        _fieldOptions = result.Data ?? new();
+    }
+
+    private string FieldsEmptyHint()
+        => _formActions.Count == 0
+            ? "先选按钮动作，才能按所属页面的列设置挑字段。"
+            : "这个页面还没有保存过列设置（或没有可选的列）。";
+
+    private string FieldNameOf(string field)
+    {
+        var option = _fieldOptions.FirstOrDefault(x => string.Equals(x.Field, field, StringComparison.OrdinalIgnoreCase));
+        return option is null ? UiFieldCatalog.TitleOf(field) : FieldLabel(option);
+    }
+
+    // 列设置里的 title 常为空（页面把中文名声明在 Fields 里），此时回落到 UiFieldCatalog 的通用标题表，
+    // 避免界面上出现「code（code）」这种重复。
+    private static string FieldLabel(MessageActionFieldDto option)
+        => !string.IsNullOrWhiteSpace(option.Name)
+           && !string.Equals(option.Name, option.Field, StringComparison.OrdinalIgnoreCase)
+            ? option.Name
+            : BaseCore.Admin.Infrastructure.UiFieldCatalog.TitleOf(option.Field);
+
+    private void ToggleParamAsync(string field, bool picked)
+    {
+        if (picked)
+        {
+            if (!_formParams.Contains(field, StringComparer.OrdinalIgnoreCase))
+            {
+                _formParams.Add(field);
+            }
+
+            // 查询串还没选时，默认带上刚勾的这个字段（前端统一按 Key 传一个参数）
+            if (string.IsNullOrWhiteSpace(_formLinkQuery))
+            {
+                _formLinkQuery = QueryOf(field);
+            }
+        }
+        else
+        {
+            _formParams.RemoveAll(x => string.Equals(x, field, StringComparison.OrdinalIgnoreCase));
+            if (string.Equals(_formLinkQuery, QueryOf(field), StringComparison.OrdinalIgnoreCase))
+            {
+                _formLinkQuery = null;
+            }
+        }
+    }
+
+    private void RemoveParam(string field)
+        => _formParams.RemoveAll(x => string.Equals(x, field, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>统一 Key 查询串：field={field}，跳转时由前端替换成实际值。</summary>
+    private static string QueryOf(string field) => field + "={" + field + "}";
+
+    /// <summary>
+    /// 两列接管表格单元格：都用「主文案 + 灰色编码」两行，跟消息订阅页的订阅人列观感一致。
+    /// </summary>
+    private void BuildCellTemplates()
+    {
+        _cellTemplates["name"] = row => @<text>
+            <div class="bc-msg-sub-name">@ReadText(row, "name")</div>
+            <div class="bc-muted bc-msg-sub-code">@ReadText(row, "code")</div>
+        </text>;
+
+        _cellTemplates["actionNames"] = row => @<text>
+            <div>@Display(ReadText(row, "actionNames"), ReadText(row, "actionName"), string.Empty)</div>
+            <div class="bc-muted bc-msg-sub-code">@string.Join("、", SplitCodes(ReadText(row, "actionCodes"), ReadText(row, "actionCode")))</div>
+        </text>;
+
+        // 平台页的「归属」列：显示租户名；平台内置的模板显示「平台」（tenantId 为空或 PLATFORM）。
+        _cellTemplates["tenantId"] = row => @<text>
+            <span class="bc-msg-tenant">@_tenantOptions.Label(ReadText(row, "tenantName"), ReadText(row, "tenantId"))</span>
+        </text>;
+
+        _detailCellTemplates["actionCode"] = row => @<text>
+            <div>@Display(ReadText(row, "actionName"), null, ReadText(row, "actionCode"))</div>
+            <div class="bc-muted bc-msg-sub-code">@ReadText(row, "actionCode")</div>
+        </text>;
+    }
+
+    /// <summary>标题模板太长会把行撑高：只显示前 60 个字符。</summary>
+    private static string? FormatCell(Dictionary<string, JsonElement> row, UiFieldDefinition field)
+        => string.Equals(field.Name, "titleTemplate", StringComparison.Ordinal)
+            ? Truncate(ReadText(row, "titleTemplate"), 60)
+            : null;
+
+    /// <summary>内置模板不给删除（种子会补回来，删了只是看起来少一条）。</summary>
+    private static bool CanDeleteRow(Dictionary<string, JsonElement> row) => !ReadBool(row, "isSystem");
+
+    /// <summary>按钮动作由后端按菜单按钮下发：显示「菜单 · 按钮」，值是权限码</summary>
+    private async Task LoadActionsAsync()
+    {
+        var result = await Api.PostAsync<List<MessageActionOptionDto>>("/api/UiMessageTemplate/Actions", new { });
+        if (!result.Succeeded || result.Data is null)
+        {
+            Toast.Danger("读取按钮动作失败：" + result.Message);
+            return;
+        }
+
+        _actions.Clear();
+        _actions.AddRange(result.Data);
+    }
+
+    private void RemoveAction(ActionPick item) => _ = RemoveActionAsync(item);
+
+    /// <summary>
+    /// 取消一个动作：除了删 chip，还要按剩下的动作重拉字段——否则参数说明里会留着上一个动作
+    /// 所属页面的列（用户只选用户管理，却看到菜单管理字段，就是这么来的）。
+    /// </summary>
+    private async Task RemoveActionAsync(ActionPick item)
+    {
+        _formActions.Remove(item);
+        _formError = null;
+        await LoadFieldsAsync();
+        PruneSelections();
+    }
+
+    /// <summary>动作变化后清掉已经不属于任何选中页面的字段/跳转目标，避免把脏值保存进去。</summary>
+    private void PruneSelections()
+    {
+        _formParams.RemoveAll(p => !_fieldOptions.Any(o => string.Equals(o.Field, p, StringComparison.OrdinalIgnoreCase)));
+
+        if (!string.IsNullOrWhiteSpace(_formLinkPath))
+        {
+            var pages = PageOptions();
+            if (pages.Count > 0 && pages.All(x => !string.Equals(x.Path, _formLinkPath, StringComparison.OrdinalIgnoreCase)))
+            {
+                _formLinkPath = null;
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(_formLinkQuery)
+            && _formParams.All(p => !string.Equals(QueryOf(p), _formLinkQuery, StringComparison.OrdinalIgnoreCase)))
+        {
+            _formLinkQuery = null;
+        }
+    }
+
+    /// <summary>让网格重新拉一次列表（EntityCrud 监听 RefreshKey 变化）。</summary>
+    private void Reload() => _refreshKey = Guid.NewGuid().ToString("N");
+
+    private async Task OpenCreateAsync()
+    {
+        if (!_canAdd)
+        {
+            Toast.Danger("没有新增消息模板的权限。");
+            return;
+        }
+
+        _formId = 0;
+        _formCode = null;
+        _formName = null;
+        _formActions.Clear();
+        _actionFilter = null;
+        _formParams.Clear();
+        _fieldOptions = new();
+        _formCategory = null;
+        _formTitleTemplate = null;
+        _formContentTemplate = null;
+        _formLinkPath = null;
+        _formLinkQuery = null;
+        _formEnabled = true;
+        _formError = null;
+        _formOpen = true;
+        await Task.CompletedTask;
+    }
+
+    private async Task OpenEdit(Dictionary<string, JsonElement> row)
+    {
+        _formId = decimal.TryParse(ReadText(row, "id"), out var id) ? id : 0;
+        _formCode = ReadText(row, "code");
+        _formName = ReadText(row, "name");
+        _formActions.Clear();
+        var codes = SplitCodes(ReadText(row, "actionCodes"), ReadText(row, "actionCode"));
+        var names = ReadText(row, "actionNames")
+            .Split('、', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        for (var i = 0; i < codes.Count; i++)
+        {
+            var name = i < names.Length && !string.IsNullOrWhiteSpace(names[i]) ? names[i] : NameOf(codes[i]);
+            _formActions.Add(new ActionPick(codes[i], name));
+        }
+
+        _actionFilter = null;
+        _formParams.Clear();
+        foreach (var field in SplitCodeList(ReadText(row, "paramsSchema")))
+        {
+            _formParams.Add(field);
+        }
+
+        _formCategory = NullIfEmpty(ReadText(row, "category"));
+        _formTitleTemplate = NullIfEmpty(ReadText(row, "titleTemplate"));
+        _formContentTemplate = NullIfEmpty(ReadText(row, "contentTemplate"));
+        _formLinkPath = NullIfEmpty(ReadText(row, "linkPath"));
+        _formLinkQuery = NullIfEmpty(ReadText(row, "linkQuery"));
+        _formEnabled = ReadBool(row, "isEnabled");
+        _formError = null;
+        _formOpen = true;
+
+        await LoadFieldsAsync();
+    }
+
+    private void CloseForm()
+    {
+        _formOpen = false;
+    }
+
+    /// <summary>输入框里的显示名 → 权限码：拿显示名和编码在候选里对一遍，认不出来就当用户直接填了权限码</summary>
+    private string NameOf(string code)
+    {
+        var match = _actions.FirstOrDefault(x => string.Equals(x.Code, code, StringComparison.OrdinalIgnoreCase));
+        return string.IsNullOrWhiteSpace(match?.Name) ? code : match!.Name;
+    }
+
+    /// <summary>
+    /// 把行上的动作（ActionCode 单值 + ActionCodes 多值 JSON/逗号串）拆成去重的权限码列表。
+    /// 服务端 Split 也是同一口径：JSON 数组优先，解析失败再按逗号/分号/换行拆。
+    /// </summary>
+    private static List<string> SplitCodes(string? actionCodes, string? actionCode)
+    {
+        var list = new List<string>();
+
+        void AddCode(string? code)
+        {
+            var value = code?.Trim();
+            if (!string.IsNullOrWhiteSpace(value) && !list.Contains(value, StringComparer.OrdinalIgnoreCase))
+            {
+                list.Add(value);
+            }
+        }
+
+        void Add(string? raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                return;
+            }
+
+            var text = raw.Trim();
+            if (text.StartsWith("[", StringComparison.Ordinal))
+            {
+                try
+                {
+                    var arr = JsonSerializer.Deserialize<List<string?>>(text);
+                    if (arr is not null)
+                    {
+                        foreach (var item in arr)
+                        {
+                            AddCode(item);
+                        }
+
+                        return;
+                    }
+                }
+                catch (JsonException)
+                {
+                    // 不是 JSON 就按分隔符拆
+                }
+            }
+
+            foreach (var part in text.Split(new[] { ',', ';', '\n', '\r' },
+                         StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                AddCode(part);
+            }
+        }
+
+        Add(actionCode);
+        Add(actionCodes);
+        return list;
+    }
+
+    /// <summary>参数说明存的逗号串 → 字段列表（兼容旧数据里的中文逗号/顿号）。</summary>
+    private static List<string> SplitCodeList(string? text)
+    {
+        var list = new List<string>();
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return list;
+        }
+
+        foreach (var part in text.Split(new[] { ',', '，', '、', ';', '\n', '\r' },
+                     StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (!list.Contains(part, StringComparer.OrdinalIgnoreCase))
+            {
+                list.Add(part);
+            }
+        }
+
+        return list;
+    }
+
+    private async Task SaveAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_formCode))
+        {
+            _formError = "请填写模板编码。";
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(_formTitleTemplate))
+        {
+            _formError = "请填写标题模板。";
+            return;
+        }
+
+        var actionCodes = _formActions.Select(x => x.Code).ToList();
+
+        _saving = true;
+        _formError = null;
+
+        var body = new
+        {
+            id = _formId,
+            code = _formCode?.Trim(),
+            name = _formName?.Trim(),
+            // ActionCode 保留第一个（兼容旧列），多值整体以 JSON 数组文本写进 ActionCodes
+            actionCode = actionCodes.FirstOrDefault(),
+            actionCodes = actionCodes.Count == 0 ? null : JsonSerializer.Serialize(actionCodes),
+            category = _formCategory?.Trim(),
+            titleTemplate = _formTitleTemplate?.Trim(),
+            contentTemplate = _formContentTemplate,
+            paramsSchema = _formParams.Count == 0 ? null : string.Join(",", _formParams),
+            linkPath = _formLinkPath?.Trim(),
+            linkQuery = _formLinkQuery?.Trim(),
+            isEnabled = _formEnabled
+        };
+
+        var result = _formId > 0
+            ? await Api.PostAsync<bool>("/api/UiMessageTemplate/Upd", body)
+            : await Api.PostAsync<bool>("/api/UiMessageTemplate/Add", body);
+
+        _saving = false;
+        if (!result.Succeeded)
+        {
+            _formError = result.Message;
+            return;
+        }
+
+        Toast.Success(_formId > 0 ? "模板已保存。" : "模板已新增。");
+        _formOpen = false;
+        Reload();
+    }
+
+    private static string ReadText(Dictionary<string, JsonElement> row, string name)
+        => row.TryGetValue(name, out var element) ? UiFieldCatalog.RawOf(element) : string.Empty;
+
+    private static bool ReadBool(Dictionary<string, JsonElement> row, string name)
+    {
+        if (!row.TryGetValue(name, out var element))
+        {
+            return false;
+        }
+
+        return element.ValueKind switch
+        {
+            JsonValueKind.True => true,
+            JsonValueKind.False => false,
+            JsonValueKind.Number => element.TryGetDecimal(out var number) && number != 0,
+            JsonValueKind.String => bool.TryParse(element.GetString(), out var parsed) ? parsed : element.GetString() is "1",
+            _ => false
+        };
+    }
+
+    private static string? NullIfEmpty(string? text) => string.IsNullOrWhiteSpace(text) ? null : text;
+
+    private static string Display(string? primary, string? fallback)
+        => string.IsNullOrWhiteSpace(primary) ? (string.IsNullOrWhiteSpace(fallback) ? "—" : fallback) : primary;
+
+    private static string Display(string? first, string? second, string? third)
+        => Display(Display(first, second), third);
+
+    private static string Truncate(string? text, int max)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return string.Empty;
+        }
+
+        return text.Length <= max ? text : text[..max] + "…";
+    }
+}

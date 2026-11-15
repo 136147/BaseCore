@@ -1,0 +1,277 @@
+@using System.Text.Json
+@using BaseCore.Admin.Infrastructure
+@using BaseCore.DBCore.ViewModel
+@inject UiApiClient Api
+@inject NavigationManager Navigation
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<div class="bc-msg-bell" @ref="_root">
+    <button type="button" class="bc-msg-bell-btn" title="消息通知" @onclick="ToggleAsync">
+        <span class="bc-msg-bell-icon">🔔</span>
+        @if (_unread > 0)
+        {
+            <span class="bc-msg-badge">@(_unread > 99 ? "99+" : _unread.ToString())</span>
+        }
+    </button>
+
+    @if (_open)
+    {
+        <div class="bc-msg-panel">
+            <div class="bc-msg-panel-head">
+                <strong>消息通知</strong>
+                <div class="bc-msg-panel-actions">
+                    <button type="button" class="btn btn-sm btn-link" disabled="@(_unread == 0)" @onclick="MarkAllAsync">全部已读</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="GoInbox">查看全部</button>
+                </div>
+            </div>
+            @if (_items.Count == 0)
+            {
+                <div class="bc-msg-empty">暂无未读消息</div>
+            }
+            else
+            {
+                <ul class="bc-msg-list">
+                    @foreach (var item in _items)
+                    {
+                        <li class="bc-msg-item" @onclick="() => OpenAsync(item)">
+                            <div class="bc-msg-item-title">@item.Title</div>
+                            <div class="bc-msg-item-content">@Truncate(item.Content, 80)</div>
+                            <div class="bc-msg-item-time">@item.SendTime?.ToString("MM-dd HH:mm")</div>
+                        </li>
+                    }
+                </ul>
+            }
+        </div>
+    }
+</div>
+
+@code {
+    private DotNetObjectReference<MessageCenterBell>? _self;
+    private CancellationTokenSource? _cts;
+    private int _unread;
+    private bool _open;
+    private List<SysMessageOutDto> _items = [];
+    private ElementReference _root;
+    private bool _dismissHooked;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            _self = DotNetObjectReference.Create(this);
+            try
+            {
+                await JS.InvokeVoidAsync("bcSocket.onDotNetMessage", _self);
+            }
+            catch (Exception)
+            {
+                // Socket 封装还没加载（SSR/脚本顺序）：靠下面的轮询兜底。
+            }
+
+            await RefreshAsync();
+            _cts = new CancellationTokenSource();
+            _ = PollAsync(_cts.Token);
+        }
+
+        await SyncDismissAsync();
+    }
+
+    /// <summary>
+    /// 面板展开时挂「点别处就收起」，收起时摘掉（layout.js 的 bcBell）。
+    /// 「点外面」那条路径里 JS 会先自己摘监听再回调 <see cref="CloseFromOutside"/>，
+    /// 所以这里用 _dismissHooked 记一份，避免重复挂/漏摘。
+    /// </summary>
+    private async Task SyncDismissAsync()
+    {
+        if (_self is null)
+        {
+            return;
+        }
+
+        try
+        {
+            if (_open && !_dismissHooked)
+            {
+                _dismissHooked = await JS.InvokeAsync<bool>("bcBell.watch", _root, _self);
+            }
+            else if (!_open && _dismissHooked)
+            {
+                _dismissHooked = false;
+                await JS.InvokeVoidAsync("bcBell.unwatch", _root);
+            }
+        }
+        catch (Exception)
+        {
+            // 预渲染/脚本未就绪：面板仍能用铃铛按钮收起，不影响打开
+            _dismissHooked = false;
+        }
+    }
+
+    /// <summary>点铃铛/面板以外的区域（或按 Esc）时由 layout.js 回调，收起面板。</summary>
+    [JSInvokable]
+    public async Task CloseFromOutside()
+    {
+        if (!_open)
+        {
+            return;
+        }
+
+        _open = false;
+        _dismissHooked = false;
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task PollAsync(CancellationToken cancellationToken)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(60));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(cancellationToken))
+            {
+                await RefreshAsync();
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // 组件销毁
+        }
+    }
+
+    [JSInvokable]
+    public async Task OnSocketMessage(InternalSocketMessage? message)
+    {
+        if (message is null)
+        {
+            return;
+        }
+
+        if (message.Type == "message")
+        {
+            await RefreshAsync();
+            return;
+        }
+
+        if (message.Extra is not null && message.Extra.TryGetValue("unreadCount", out var countText) && int.TryParse(countText, out var count))
+        {
+            _unread = count;
+            await InvokeAsync(StateHasChanged);
+        }
+        else
+        {
+            await RefreshAsync();
+        }
+    }
+
+    private async Task ToggleAsync()
+    {
+        _open = !_open;
+        if (_open)
+        {
+            await RefreshAsync();
+        }
+    }
+
+    private async Task RefreshAsync()
+    {
+        try
+        {
+            var count = await Api.PostAsync<int>("/api/UiMessage/UnreadCount", new { });
+            if (count.Succeeded)
+            {
+                _unread = count.Data;
+            }
+
+            var list = await Api.PostAsync<UiPagedResult<SysMessageOutDto>>("/api/UiMessage/List", new { pageIndex = 1, pageSize = 5, isRead = false });
+            if (list.Succeeded && list.Data is not null)
+            {
+                _items = list.Data.Datas;
+            }
+        }
+        catch (Exception)
+        {
+            // 通知栏失败不打扰用户
+        }
+
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task MarkAllAsync()
+    {
+        var result = await Api.PostAsync<bool>("/api/UiMessage/MarkAllRead", new { });
+        if (result.Succeeded)
+        {
+            _items = [];
+            _unread = 0;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private async Task OpenAsync(SysMessageOutDto item)
+    {
+        await Api.PostAsync<bool>("/api/UiMessage/MarkRead", new { ids = new[] { item.Id } });
+        _open = false;
+
+        var link = BuildLink(item.LinkPath, item.LinkQuery);
+        if (string.IsNullOrWhiteSpace(link))
+        {
+            await RefreshAsync();
+            return;
+        }
+
+        if (link.StartsWith("/", StringComparison.Ordinal))
+        {
+            Navigation.NavigateTo(link);
+        }
+        else
+        {
+            Navigation.NavigateTo(link, forceLoad: true);
+        }
+
+        await RefreshAsync();
+    }
+
+    /// <summary>
+    /// 「查看全部」落点要跟当前所在区域一致：平台身份只能进 /admin/plat/**，租户身份只能进 /admin/**。
+    /// 走错区域会被区域守卫弹到 /admin/denied（文案是「该区域与当前登录身份不匹配」）。
+    /// </summary>
+    private void GoInbox()
+    {
+        var isPlatformArea = Navigation.Uri.Contains("/admin/plat", StringComparison.OrdinalIgnoreCase);
+        Navigation.NavigateTo(isPlatformArea ? "/admin/plat/message/inbox" : "/admin/message/inbox");
+    }
+
+    private static string? BuildLink(string? path, string? query)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return null;
+        }
+
+        if (string.IsNullOrWhiteSpace(query))
+        {
+            return path;
+        }
+
+        return path.Contains('?', StringComparison.Ordinal) ? path + "&" + query : path + "?" + query;
+    }
+
+    private static string? Truncate(string? text, int length)
+        => string.IsNullOrEmpty(text) ? text : (text.Length <= length ? text : text[..length] + "…");
+
+    public async ValueTask DisposeAsync()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("bcBell.unwatch", _root);
+        }
+        catch (Exception)
+        {
+            // 连接已断开/预渲染阶段没有 JS 通道：忽略
+        }
+
+        _cts?.Cancel();
+        _cts?.Dispose();
+        _self?.Dispose();
+    }
+}

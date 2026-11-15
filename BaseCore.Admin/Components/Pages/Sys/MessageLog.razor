@@ -1,0 +1,140 @@
+@page "/admin/sys/message/log"
+@page "/admin/plat/message/log"
+@using System.Text.Json
+@using BaseCore.Admin.Components.Shared
+@inject UiApiClient Api
+@inject UiToastService Toast
+@inject UiPermissionService Permissions
+@inject NavigationManager Navigation
+
+<PageTitle>消息发送日志</PageTitle>
+
+<EntityCrud Title="消息发送日志"
+            Description="每个用户 × 每个渠道一条记录；连续发送失败、重试次数用尽后**自动**进入本渠道的死信队列（不用人工操作），死信行可以在这里重新入队。平台页能看到所有租户的日志，「归属」列与下拉用来区分是哪个租户发出的。"
+            Controller="UiMessageLog"
+            Entity="SysMessageLog"
+            PermissionPrefix="ui_message_log"
+            SearchField="keyword"
+            SearchPlaceholder="发送人 / 接收人 / 模板编号 / 模板名称 / 错误信息"
+            PageSize="20"
+            AllowCreate="false"
+            AllowEdit="false"
+            AllowDelete="false"
+            Fields="@_columns"
+            CellTemplates="@_cellTemplates"
+            FilterOptionSources="@_tenantOptions.Filters"
+            RefreshKey="@_refreshKey">
+    <RowActions Context="row">
+        @* 「重试」不是行编辑动作，显隐单独按菜单按钮 ui_message_log:upd 判定（与接口权限码同源）。 *@
+        @if (Status(row) is 3 or 4 && _canRetry)
+        {
+            <button type="button" class="btn btn-sm btn-outline-primary" @onclick="() => RetryAsync(row)">重试</button>
+        }
+    </RowActions>
+</EntityCrud>
+
+@code {
+    private string _refreshKey = Guid.NewGuid().ToString("N");
+
+    /// <summary>是否平台页：平台身份能看到所有租户的日志，必须带「归属」列才看得出是谁的。</summary>
+    private bool _isPlatform;
+
+    /// <summary>「重试」入口是否有权显示（菜单按钮 ui_message_log:upd；隐藏/停用都按无权限处理）。</summary>
+    private bool _canRetry;
+
+    private string[] _columns = [];
+
+    /// <summary>归属候选与显示名（平台页用；租户页是空实例）</summary>
+    private TenantOptions _tenantOptions = TenantOptions.Empty;
+
+    private readonly Dictionary<string, RenderFragment<Dictionary<string, JsonElement>>> _cellTemplates = new();
+
+    protected override async Task OnInitializedAsync()
+    {
+        _isPlatform = UiTenantOptions.IsPlatformPage(Navigation);
+        BuildColumns();
+        _canRetry = await Permissions.CanAsync("ui_message_log", "upd");
+        if (_isPlatform)
+        {
+            _tenantOptions = await UiTenantOptions.LoadAsync(Api);
+        }
+
+        BuildCellTemplates();
+    }
+
+    private void BuildColumns()
+    {
+        var columns = new List<string>
+        {
+            "receiverName|接收人",
+            // 发送人：入队时按当前登录账号查 SYS_USER 记下的快照；系统自动发的回落「系统」。
+            "senderName|发送人",
+            // 渠道 / 状态在库里都是数字枚举，列规格写 dict: 后列表显示中文、表头查询行出同源下拉，
+            // 不再依赖服务端拼 channelText / statusText（那两列只是旧文案，页面不再展示）。
+            "channel|渠道|select|||||dict:MESSAGE_CHANNEL",
+            // 模板编号/名称是服务端按 TemplateId 回查出来的（日志表没有这两列），
+            // 模板已删时「模板名称」回落到 #模板ID。
+            "templateCode|模板编号",
+            "templateName|模板名称",
+            "status|状态|select|||||dict:MESSAGE_LOG_STATUS",
+            "retryCount|重试次数|number",
+            "receiverAddress|接收地址",
+            "sendTime|发送时间",
+            "lastError|错误信息",
+            "createdTime|创建时间"
+        };
+        if (_isPlatform)
+        {
+            // 紧跟「接收人 / 发送人」：同一张表里混着多个租户的日志，归属先于其余细节。
+            columns.Insert(2, "tenantId|归属|select");
+        }
+
+        _columns = columns.ToArray();
+    }
+
+    /// <summary>归属列文案：显示租户名，平台内置/无归属显示「平台」。</summary>
+    private void BuildCellTemplates()
+    {
+        _cellTemplates["tenantId"] = row => @<text>
+            <span class="bc-msg-tenant">@_tenantOptions.Label(ReadText(row, "tenantName"), ReadText(row, "tenantId"))</span>
+        </text>;
+    }
+
+    /// <summary>读文本单元格（缺列或多形态 JSON 都按空串处理）。</summary>
+    private static string? ReadText(Dictionary<string, JsonElement> row, string name)
+        => row.TryGetValue(name, out var value) ? (value.ValueKind == JsonValueKind.Null ? null : value.ToString()) : null;
+
+    private static int Status(Dictionary<string, JsonElement> row)
+        => row.TryGetValue("status", out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var status)
+            ? status
+            : 0;
+
+    private static decimal RowId(Dictionary<string, JsonElement> row)
+    {
+        if (!row.TryGetValue("id", out var value))
+        {
+            return 0;
+        }
+
+        if (value.ValueKind == JsonValueKind.Number && value.TryGetDecimal(out var id))
+        {
+            return id;
+        }
+
+        return decimal.TryParse(value.ToString(), out var parsed) ? parsed : 0;
+    }
+
+    private async Task RetryAsync(Dictionary<string, JsonElement> row)
+    {
+        var result = await Api.PostAsync<int>("/api/UiMessageLog/Retry", new { ids = new[] { RowId(row) } });
+        if (result.Succeeded)
+        {
+            Toast.Success($"已重新入队 {result.Data} 条");
+            _refreshKey = Guid.NewGuid().ToString("N");
+        }
+        else
+        {
+            Toast.Danger(result.Message);
+        }
+    }
+}

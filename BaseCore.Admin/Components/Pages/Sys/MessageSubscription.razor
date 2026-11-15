@@ -1,0 +1,768 @@
+@page "/admin/sys/message/subscription"
+@page "/admin/plat/message/subscription"
+@using System.Text.Json
+@using BaseCore.DBCore.ViewModel
+@inject UiApiClient Api
+@inject UiPermissionService Permissions
+@inject UiToastService Toast
+@inject NavigationManager Navigation
+
+<PageTitle>消息订阅</PageTitle>
+
+@* 网格用后台统一的 EntityCrud（列设置 / 查询设置 / 表头查询行 / 排序 / 分页都由它管）。
+   渠道列是**运行时长出来的**：列名 channel{枚举值}、kind 写 custom（只显示、不当查询条件、不可排序），
+   每格用 CellTemplates 渲染一个开关，点了直接调接口改 channelMask。
+   订阅人 / 消息模板是接口拼出来的派生字段（subscriberName、templateName），同理走 custom 列。 *@
+@* 主子表：上半部分是一条「订阅配置」（模板 + 渠道 + 启停），下半部分是这条配置的订阅人/角色。
+   渠道列不再按订阅人各长一列开关（一行一个人时才有意义）：渠道在弹窗里勾，列表只用一列文字汇总。
+   新增/编辑仍走自定义弹窗，因为要一次选多个订阅人、还要把渠道按位掩码提交。 *@
+<MasterDetailPanel MasterTitle="消息订阅"
+                   MasterDescription="订阅配置 = 一条模板 + 接收渠道 + 启停，下面维护订阅人/角色。模板本身带按钮动作，所以这里不用再选动作；渠道全不勾 = 订阅保留但不发送。"
+                   MasterController="UiMessageSubscription"
+                   MasterEntity="SysMessageSubscription"
+                   MasterPermissionPrefix="ui_message_subscription"
+                   MasterSearchField="remark"
+                   MasterSearchPlaceholder="主题编码 / 动作码 / 备注"
+                   MasterPageKey="message.subscription"
+                   MasterFields="@_columns"
+                   MasterCellTemplates="@_cellTemplates"
+                   MasterFilterOptionSources="@_tenantOptions.Filters"
+                   MasterDetailHidden="@MasterDetailHiddenFields"
+                   MasterAllowCreate="false"
+                   MasterAllowEdit="false"
+                   MasterAllowDelete="true"
+                   MasterRefreshKey="@_refreshKey"
+                   DetailTitle="订阅人/角色"
+                   DetailDescription="这条订阅配置会把消息发给下面的用户/角色。改订阅人请点上半部分行内的「编辑」。"
+                   DetailController="UiMessageSubscriptionTarget"
+                   DetailEntity="SysMessageSubscriptionTarget"
+                   DetailPermissionPrefix="ui_message_subscription"
+                   DetailPageKey="message.subscription.target"
+                   DetailFields="@DetailColumns"
+                   DetailDetailHidden="@DetailDetailHiddenFields"
+                   DetailAllowCreate="false"
+                   DetailAllowEdit="false"
+                   DetailAllowDelete="false">
+    <MasterToolbar>
+        @if (_canAdd)
+        {
+            <button type="button" class="btn btn-primary" data-msg-sub-add @onclick="OpenCreateAsync">新增订阅</button>
+        }
+    </MasterToolbar>
+    <MasterRowActions Context="row">
+        @if (_canEdit)
+        {
+            <button type="button" class="btn btn-sm btn-outline-secondary" data-msg-sub-edit
+                    @onclick="() => OpenEditAsync(row)">编辑</button>
+            <button type="button" class="btn btn-sm btn-outline-secondary" data-msg-sub-copy
+                    title="以这一行为模板打开「新增」，改完保存就是一条新订阅"
+                    @onclick="() => OpenCopyAsync(row)">复制</button>
+        }
+    </MasterRowActions>
+</MasterDetailPanel>
+
+@if (_formOpen)
+{
+    <div class="bc-modal-mask">
+        <div class="bc-modal bc-msg-sub-modal" @onclick:stopPropagation="true">
+            <div class="bc-modal-head">
+                <h3>@(_formId > 0 ? "编辑订阅" : "新增订阅")</h3>
+                <button type="button" class="btn-close" aria-label="关闭" @onclick="CloseForm" disabled="@_saving"></button>
+            </div>
+            <div class="bc-modal-body">
+                @if (!string.IsNullOrWhiteSpace(_formError))
+                {
+                    <div class="bc-alert bc-alert-danger bc-msg-sub-form-error">@_formError</div>
+                }
+
+                <div class="bc-form-row">
+                    <label>订阅类型</label>
+                    <select class="form-select" @bind="_formSubscriberType" @bind:after="OnSubscriberTypeChangedAsync">
+                        <option value="0">用户</option>
+                        <option value="1">角色</option>
+                    </select>
+                </div>
+
+                <div class="bc-form-row bc-form-row-top">
+                    <label>订阅人/角色</label>
+                    <div class="bc-suggest-field">
+                        <div class="bc-action-chips">
+                            @foreach (var subscriber in _formSubscribers)
+                            {
+                                <span class="bc-chip">
+                                    <span>@subscriber.Display</span>
+                                    <button type="button" class="bc-chip-remove" title="移除" @onclick="() => RemoveSubscriber(subscriber)">×</button>
+                                </span>
+                            }
+                        </div>
+                        <div class="bc-action-add">
+                            <SuggestInput Options="@_subscriberDisplays" Value="@_formSubscriberDraft"
+                                          ValueChanged="OnSubscriberDraftChangedAsync"
+                                          MaxSuggestions="0"
+                                          Placeholder="输入账号/姓名/角色名搜索，或从下拉里选" />
+                            <button type="button" class="btn btn-outline-secondary" @onclick="AddSubscriberAsync">添加</button>
+                        </div>
+                        <div class="bc-suggest-hint">可添加多个用户或角色，保存时每个订阅人各生成一条订阅。</div>
+                    </div>
+                </div>
+
+                <div class="bc-form-row bc-form-row-top">
+                    <label>消息模板</label>
+                    <div class="bc-suggest-field">
+                        <SuggestInput Options="@_templateDisplays" Value="@_formTemplateText"
+                                      ValueChanged="OnTemplateTextChangedAsync"
+                                      Placeholder="输入模板编码/名称搜索，模板决定了动作与文案" />
+                        <div class="bc-suggest-hint" title="@TemplateActionHint()">@TemplateActionHint()</div>
+                    </div>
+                </div>
+
+                <div class="bc-form-row">
+                    <label>接收渠道</label>
+                    <div class="bc-msg-sub-channel-picker">
+                        @foreach (var channel in _channels)
+                        {
+                            <label class="bc-msg-sub-channel-option">
+                                <input type="checkbox" checked="@_formChannels.Contains(channel.Channel)"
+                                       @onchange="e => OnFormChannelChanged(channel, (bool)(e.Value ?? false))" />
+                                <span>@channel.Name</span>
+                            </label>
+                        }
+                    </div>
+                    <div class="bc-suggest-hint">全部不勾 = 这条订阅不往任何渠道发送（订阅关系仍保留）。</div>
+                </div>
+
+                <div class="bc-form-row">
+                    <label>备注</label>
+                    <input class="form-control" @bind="_formRemark" placeholder="例如：运维组值班提醒" />
+                </div>
+
+                <div class="bc-form-row">
+                    <label>启用</label>
+                    <input type="checkbox" @bind="_formEnabled" />
+                </div>
+            </div>
+            <div class="bc-modal-foot">
+                <button type="button" class="btn btn-outline-secondary" @onclick="CloseForm" disabled="@_saving">取消</button>
+                <button type="button" class="btn btn-primary" @onclick="SaveAsync" disabled="@_saving">
+                    @(_saving ? "保存中…" : "保存")
+                </button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    /// <summary>
+    /// 主表列：模板、订阅人摘要、渠道汇总都是派生列（custom），只显示、不进表头查询。
+    /// 明细（订阅人/角色）在下半部分子表里看。
+    /// 平台页（/admin/plat/**）能看到「所有租户 + 平台」的订阅，所以多一列「归属」（实体列 tenantId）
+    /// 并配同名查询下拉；租户页只看得到本租户，不加这一列。
+    /// </summary>
+    private string[] _columns = [];
+
+    /// <summary>是否平台页（同一份页面挂了 /admin/sys 与 /admin/plat 两个路由）</summary>
+    private bool _isPlatform;
+
+    /// <summary>归属候选与显示名（平台页用；租户页是空实例）</summary>
+    private TenantOptions _tenantOptions = TenantOptions.Empty;
+
+    /// <summary>平台页列：多一列「归属」；租户页保持原样。</summary>
+    private void BuildColumns()
+    {
+        var columns = new List<string>
+        {
+            "templateName|消息模板|custom", "subscriberSummary|订阅人/角色|custom", "channelText|接收渠道|custom",
+            // 启用状态是布尔列，走字典 ENABLE_STATUS（true/false 与库里同口径）：列表中文 + 查询行下拉。
+            "isEnabled|启用|select|||||dict:ENABLE_STATUS", "remark|备注", "updatedTime|更新时间|datetime"
+        };
+        if (_isPlatform)
+        {
+            // 靠前放：平台身份下这张表里混着多个租户的订阅，归属比备注更要紧。
+            columns.Insert(0, "tenantId|归属|select");
+        }
+
+        _columns = columns.ToArray();
+    }
+
+    /// <summary>子表（订阅人/角色）列：类型/名称/编号，全部服务端补齐。</summary>
+    /// <remarks>
+    /// 类型在库里是数字枚举（0 用户 / 1 角色），列规格带 dict: 后由字典渲染中文并出查询下拉，
+    /// 不再依赖服务端拼 subscriberTypeText。
+    /// </remarks>
+    private static readonly string[] DetailColumns =
+    {
+        "subscriberType|类型|select|||||dict:MSG_SUBSCRIBER_TYPE",
+        "subscriberName|订阅人",
+        "subscriberCode|编号"
+    };
+
+    /// <summary>
+    /// 主表「详情」里不显示的字段。公共内部列（id / mstId / tenantId / orgId / 审计列）由网格统一挡掉，
+    /// 这里只挡「业务上重复」与「迁移遗留」的两类：
+    /// · 6 个渠道布尔位 + channelMask：接收渠道已经汇总成一行中文（channelText），再摊 6 行 True/False 只是噪声；
+    /// · subscriberType / subscriberTypeText / subscriberName / subscriberCode / subscriberCount / subscriberId：
+    ///   主表行上的「单个订阅人」是早期一人一条订阅的遗留（SubscriberType/SubscriberId 恒为 0），
+    ///   现在的订阅人是子表 + subscriberSummary（订阅人/角色）列；
+    /// · templateId、actionCode / actionCodes：模板名与动作名（中文）已经显示，ID 与英文动作码对看详情的人没有意义。
+    /// 保留 templateCode、tenantName、actionName、remark（模板已不再有主题编码）。
+    /// </summary>
+    private static readonly string[] MasterDetailHiddenFields =
+    {
+        "channelInternal", "channelWeCom", "channelFeishu", "channelDingTalk", "channelSms", "channelEmail", "channelMask",
+        "subscriberType", "subscriberTypeText", "subscriberName", "subscriberCode", "subscriberCount", "subscriberId",
+        "templateId", "actionCode", "actionCodes"
+    };
+
+    /// <summary>
+    /// 子表（订阅人/角色）「详情」里不显示的字段：subscriberId 就是「编号」列那个数字 ID 的原始列，
+    /// subscriberTypeText 是类型的中文副本（类型列已经按字典显示）。
+    /// </summary>
+    private static readonly string[] DetailDetailHiddenFields = { "subscriberId", "subscriberTypeText" };
+
+    private readonly List<MessageChannelTypeDto> _channels = new();
+    private readonly List<SubscriberChoice> _subscriberOptions = new();
+    private readonly List<TemplateChoice> _templateChoices = new();
+
+    /// <summary>订阅人 / 消息模板输入框的候选文本（SuggestInput 用，选中后按文本反查 id）</summary>
+    private List<string> _subscriberDisplays = new();
+    private List<string> _templateDisplays = new();
+    private readonly HashSet<int> _formChannels = new();
+    private readonly Dictionary<string, RenderFragment<Dictionary<string, JsonElement>>> _cellTemplates = new();
+
+    private string _refreshKey = "0";
+
+    private bool _canAdd;
+    private bool _canEdit;
+
+    private bool _formOpen;
+    private bool _saving;
+    private decimal _formId;
+    private int _formSubscriberType;
+    private decimal _formSubscriberId;
+    private readonly List<SubscriberChoice> _formSubscribers = new();
+    private string? _formSubscriberDraft;
+    private decimal _formTemplateId;
+    private string? _formTemplateText;
+    private string? _formRemark;
+    private bool _formEnabled = true;
+    private string? _formError;
+
+    /// <summary>订阅人下拉项（编号 + 名称；用户取账号/昵称，平台角色取编码/名称）</summary>
+    private sealed class SubscriberChoice
+    {
+        public decimal Id { get; init; }
+        public string? Code { get; init; }
+        public string Name { get; init; } = string.Empty;
+        public string Display { get; init; } = string.Empty;
+    }
+
+    /// <summary>模板下拉项（编码 · 名称；带出它绑定的按钮动作，便于用户确认选对了）</summary>
+    private sealed class TemplateChoice
+    {
+        public decimal Id { get; init; }
+        public string Code { get; init; } = string.Empty;
+        public string Display { get; init; } = string.Empty;
+        public string? ActionCode { get; init; }
+        public string? ActionName { get; init; }
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        _canAdd = await Permissions.CanAsync("ui_message_subscription", "add");
+        _canEdit = await Permissions.CanAsync("ui_message_subscription", "upd");
+
+        _isPlatform = UiTenantOptions.IsPlatformPage(Navigation);
+        BuildColumns();
+        if (_isPlatform)
+        {
+            _tenantOptions = await UiTenantOptions.LoadAsync(Api);
+        }
+
+        BuildCellTemplates();
+        await LoadChannelsAsync();
+        await LoadTemplatesAsync();
+    }
+
+    /// <summary>渠道类型由后端枚举下发：以后加渠道只改枚举，网格的渠道开关列自动跟着长</summary>
+    private async Task LoadChannelsAsync()
+    {
+        var result = await Api.PostAsync<List<MessageChannelTypeDto>>("/api/UiMessageSubscription/ChannelTypes", new { });
+        if (!result.Succeeded || result.Data is null)
+        {
+            Toast.Danger("读取渠道失败：" + result.Message);
+            return;
+        }
+
+        _channels.Clear();
+        _channels.AddRange(result.Data.OrderBy(x => x.Channel));
+    }
+
+    /// <summary>派生列的单元格模板：主文案 + 灰色编码两行，与消息模板页一致。</summary>
+    private void BuildCellTemplates()
+    {
+        // 平台页的「归属」列：显示租户名；平台内置的订阅显示「平台」。
+        _cellTemplates["tenantId"] = row => @<text>
+            <span class="bc-msg-tenant">@_tenantOptions.Label(ReadText(row, "tenantName"), ReadText(row, "tenantId"))</span>
+        </text>;
+
+        _cellTemplates["templateName"] = row => @<text>
+            <div>@ReadText(row, "templateName")</div>
+            <div class="bc-muted bc-msg-sub-code">@ReadText(row, "templateCode")</div>
+        </text>;
+
+        _cellTemplates["subscriberSummary"] = row => @<text>
+            <div>@Display(ReadText(row, "subscriberSummary"), ReadText(row, "subscriberName"))</div>
+            <div class="bc-muted bc-msg-sub-code">@ReadText(row, "subscriberCount") 人</div>
+        </text>;
+    }
+
+    private async Task LoadTemplatesAsync()
+    {
+        var result = await Api.PostAsync<List<MessageTemplateOptionDto>>("/api/UiMessageSubscription/TemplateOptions", new { });
+        if (!result.Succeeded || result.Data is null)
+        {
+            return;
+        }
+
+        _templateChoices.Clear();
+        foreach (var template in result.Data)
+        {
+            _templateChoices.Add(new TemplateChoice
+            {
+                Id = template.Id,
+                Code = template.Code,
+                Display = $"{template.Code} · {template.Name}",
+                ActionCode = template.ActionCode,
+                ActionName = template.ActionName
+            });
+        }
+
+        _templateDisplays = _templateChoices.Select(x => x.Display).Distinct().ToList();
+    }
+
+    /// <summary>让网格重新拉一次列表（EntityCrud 监听 RefreshKey 变化）</summary>
+    private void Reload() => _refreshKey = Guid.NewGuid().ToString("N");
+
+    private async Task OpenCreateAsync()
+    {
+        if (!_canAdd)
+        {
+            Toast.Danger("没有新增消息订阅的权限。");
+            return;
+        }
+
+        _formId = 0;
+        _formSubscriberType = 0;
+        _formSubscriberId = 0;
+        _formSubscribers.Clear();
+        _formSubscriberDraft = null;
+        _formTemplateId = 0;
+        _formTemplateText = null;
+        _formRemark = null;
+        _formEnabled = true;
+        _formError = null;
+        _formChannels.Clear();
+        _formChannels.Add(0);
+        _formOpen = true;
+        await LoadSubscribersAsync();
+    }
+
+    private async Task OpenEditAsync(Dictionary<string, JsonElement> row)
+    {
+        _formId = decimal.TryParse(ReadText(row, "id"), out var id) ? id : 0;
+        _formSubscribers.Clear();
+        _formSubscriberDraft = null;
+        _formSubscriberType = 0;
+        _formSubscriberId = 0;
+
+        _formTemplateId = decimal.TryParse(ReadText(row, "templateId"), out var templateId) ? templateId : 0;
+        _formTemplateText = NullIfEmpty(_templateChoices.FirstOrDefault(x => x.Id == _formTemplateId)?.Display)
+                            ?? NullIfEmpty(ReadText(row, "templateCode"));
+        _formRemark = NullIfEmpty(ReadText(row, "remark"));
+        _formEnabled = ReadBool(row, "isEnabled");
+        _formError = null;
+
+        // 渠道存在主表的 channelMask 位掩码里，按枚举位还原勾选。
+        _formChannels.Clear();
+        var mask = int.TryParse(ReadText(row, "channelMask"), out var parsedMask) ? parsedMask : 0;
+        foreach (var channel in _channels.Where(x => (mask & x.Bit) != 0))
+        {
+            _formChannels.Add(channel.Channel);
+        }
+
+        _formOpen = true;
+        await LoadSubscribersAsync();
+        await RestoreTargetsAsync();
+    }
+
+    /// <summary>编辑时从订阅人子表回填 chips（主表行只有渠道/模板，订阅人已经不在这行了）。</summary>
+    private async Task RestoreTargetsAsync()
+    {
+        if (_formId <= 0)
+        {
+            return;
+        }
+
+        var result = await Api.PostAsync<List<SysMessageSubscriptionTargetOutDto>>(
+            "/api/UiMessageSubscriptionTarget/All", new { id = _formId });
+        if (!result.Succeeded || result.Data is null || result.Data.Count == 0)
+        {
+            return;
+        }
+
+        _formSubscriberType = result.Data[0].SubscriberType;
+        await LoadSubscribersAsync();
+        _formSubscribers.Clear();
+        foreach (var target in result.Data.Where(x => x.SubscriberType == _formSubscriberType))
+        {
+            var matched = _subscriberOptions.FirstOrDefault(x => x.Id == target.SubscriberId);
+            _formSubscribers.Add(matched ?? new SubscriberChoice
+            {
+                Id = target.SubscriberId,
+                Code = target.SubscriberCode,
+                Name = target.SubscriberName ?? string.Empty,
+                Display = FormatSubscriber(target.SubscriberCode, target.SubscriberName)
+            });
+        }
+    }
+
+    /// <summary>复制：以源行为模板打开「新增」，订阅人/模板/渠道/备注都预填，改完保存即新行</summary>
+    private async Task OpenCopyAsync(Dictionary<string, JsonElement> row)
+    {
+        await OpenEditAsync(row);
+        _formId = 0;
+    }
+
+    private void CloseForm()
+    {
+        _formOpen = false;
+    }
+
+    private async Task OnSubscriberTypeChangedAsync()
+    {
+        _formSubscriberId = 0;
+        _formSubscriberDraft = null;
+        _formSubscribers.Clear();
+        await LoadSubscribersAsync();
+    }
+
+    private async Task LoadSubscribersAsync()
+    {
+        var result = await Api.PostAsync<List<MessageSubscriberOptionDto>>("/api/UiMessageSubscription/SubscriberOptions", new
+        {
+            subscriberType = _formSubscriberType,
+            keyword = (string?)null
+        });
+        if (!result.Succeeded || result.Data is null)
+        {
+            return;
+        }
+
+        _subscriberOptions.Clear();
+        foreach (var option in result.Data)
+        {
+            var name = string.IsNullOrWhiteSpace(option.Name) ? (option.Code ?? "—") : option.Name!;
+            _subscriberOptions.Add(new SubscriberChoice
+            {
+                Id = option.Id,
+                Code = option.Code,
+                Name = name,
+                Display = FormatSubscriber(option.Code, name)
+            });
+        }
+
+        // 编辑/复制时按库里保存的订阅人 ID 恢复成「编号 · 名称」，否则输入框里的值对不上下拉项。
+        if (_formSubscriberId > 0 && _formSubscribers.Count == 0)
+        {
+            var matched = _subscriberOptions.FirstOrDefault(x => x.Id == _formSubscriberId);
+            if (matched is not null)
+            {
+                _formSubscribers.Add(matched);
+            }
+        }
+
+        _subscriberDisplays = _subscriberOptions.Select(x => x.Display).Distinct().ToList();
+    }
+
+    /// <summary>订阅人输入框只存草稿，点「添加」才放进已选列表。</summary>
+    private Task OnSubscriberDraftChangedAsync(string? text)
+    {
+        _formSubscriberDraft = text;
+        return Task.CompletedTask;
+    }
+
+    private Task AddSubscriberAsync()
+    {
+        var text = _formSubscriberDraft?.Trim();
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            _formError = "请输入或选择订阅人。";
+            return Task.CompletedTask;
+        }
+
+        var matched = _subscriberOptions.FirstOrDefault(x => string.Equals(x.Display, text, StringComparison.Ordinal))
+                      ?? _subscriberOptions.FirstOrDefault(x => string.Equals(x.Code, text, StringComparison.OrdinalIgnoreCase))
+                      ?? _subscriberOptions.FirstOrDefault(x => string.Equals(x.Name, text, StringComparison.Ordinal));
+        if (matched is null)
+        {
+            _formError = "请从下拉列表里选择订阅人（用户或角色）。";
+            return Task.CompletedTask;
+        }
+
+        if (_formSubscribers.Any(x => x.Id == matched.Id))
+        {
+            _formError = "这个订阅人已经加过了。";
+            return Task.CompletedTask;
+        }
+
+        _formSubscribers.Add(matched);
+        _formSubscriberDraft = null;
+        _formError = null;
+        return Task.CompletedTask;
+    }
+
+    private void RemoveSubscriber(SubscriberChoice subscriber) => _formSubscribers.Remove(subscriber);
+
+    /// <summary>「编号 · 名称」：用户是账号 + 昵称，平台角色是编码 + 名称；ID 只用于落库，不给用户看。</summary>
+    private static string FormatSubscriber(string? code, string? name)
+    {
+        var c = code?.Trim();
+        var n = name?.Trim();
+        if (string.IsNullOrWhiteSpace(c))
+        {
+            return string.IsNullOrWhiteSpace(n) ? "—" : n;
+        }
+
+        if (string.IsNullOrWhiteSpace(n) || string.Equals(c, n, StringComparison.Ordinal))
+        {
+            return c;
+        }
+
+        return $"{c} · {n}";
+    }
+
+    /// <summary>模板输入框变化：能对上候选就记住 id，清空则视为没选。</summary>
+    private async Task OnTemplateTextChangedAsync(string? text)
+    {
+        _formTemplateText = text;
+        var trimmed = text?.Trim();
+        if (string.IsNullOrWhiteSpace(trimmed))
+        {
+            _formTemplateId = 0;
+        }
+        else
+        {
+            var matched = _templateChoices.FirstOrDefault(x => string.Equals(x.Display, trimmed, StringComparison.Ordinal));
+            if (matched is not null)
+            {
+                _formTemplateId = matched.Id;
+            }
+        }
+
+        await Task.CompletedTask;
+    }
+
+    private void OnFormChannelChanged(MessageChannelTypeDto channel, bool enabled)
+    {
+        if (enabled)
+        {
+            _formChannels.Add(channel.Channel);
+        }
+        else
+        {
+            _formChannels.Remove(channel.Channel);
+        }
+    }
+
+    private int BuildMask() => _channels.Where(x => _formChannels.Contains(x.Channel)).Sum(x => x.Bit);
+
+    /// <summary>弹窗里提示「这个模板绑定的是哪个按钮动作」，避免用户选了个不触发通知的模板</summary>
+    private string TemplateActionHint()
+    {
+        var template = _templateChoices.FirstOrDefault(x => x.Display == _formTemplateText?.Trim())
+                       ?? (_formTemplateId > 0 ? _templateChoices.FirstOrDefault(x => x.Id == _formTemplateId) : null);
+        if (template is null)
+        {
+            return "选模板后这里会显示它绑定的按钮动作。";
+        }
+
+        if (string.IsNullOrWhiteSpace(template.ActionCode) && string.IsNullOrWhiteSpace(template.ActionName))
+        {
+            return "这个模板没有绑定按钮动作：只能按主题手动发送，按钮执行后不会自动触发。";
+        }
+
+        // 模板可以同时绑多个动作：ActionName 已是顿号拼接的显示名（取不到名字时才退回权限码）
+        return $"模板绑定动作：{template.ActionName ?? template.ActionCode}";
+    }
+
+    private async Task SaveAsync()
+    {
+        _formError = null;
+
+        if (_formSubscribers.Count == 0)
+        {
+            _formError = "请至少添加一个订阅人（用户或角色）。";
+            return;
+        }
+
+        var template = _templateChoices.FirstOrDefault(x => x.Display == _formTemplateText?.Trim());
+        if (template is null && _formTemplateId > 0)
+        {
+            template = _templateChoices.FirstOrDefault(x => x.Id == _formTemplateId);
+        }
+
+        if (template is null)
+        {
+            _formError = "请选择一个消息模板：模板里已经绑好按钮动作与文案。";
+            return;
+        }
+
+        // 渠道允许全不选：订阅保留、只是不发送；不再拦「至少选一个」。
+        _saving = true;
+        if (_formId > 0)
+        {
+            var result = await Api.PostAsync<int>("/api/UiMessageSubscription/Upds", new
+            {
+                id = _formId,
+                subscriberType = _formSubscriberType,
+                subscriberIds = _formSubscribers.Select(x => x.Id).ToList(),
+                templateId = template.Id,
+                channelMask = BuildMask(),
+                remark = _formRemark,
+                isEnabled = _formEnabled
+            });
+            _saving = false;
+            if (!result.Succeeded)
+            {
+                _formError = result.Message;
+                return;
+            }
+
+            Toast.Success(result.Data > 0 ? $"订阅已更新，新增 {result.Data} 位订阅人。" : "订阅已更新。");
+        }
+        else if (_formSubscribers.Count == 1)
+        {
+            var result = await Api.PostAsync<bool>("/api/UiMessageSubscription/Add", new
+            {
+                id = 0,
+                subscriberType = _formSubscriberType,
+                subscriberId = _formSubscribers[0].Id,
+                templateId = template.Id,
+                channelMask = BuildMask(),
+                remark = _formRemark,
+                isEnabled = _formEnabled
+            });
+            _saving = false;
+            if (!result.Succeeded)
+            {
+                _formError = result.Message;
+                return;
+            }
+
+            Toast.Success("订阅已新增。");
+        }
+        else
+        {
+            var result = await Api.PostAsync<int>("/api/UiMessageSubscription/Adds", new
+            {
+                subscriberType = _formSubscriberType,
+                subscriberIds = _formSubscribers.Select(x => x.Id).ToList(),
+                templateId = template.Id,
+                channelMask = BuildMask(),
+                remark = _formRemark,
+                isEnabled = _formEnabled
+            });
+            _saving = false;
+            if (!result.Succeeded)
+            {
+                _formError = result.Message;
+                return;
+            }
+
+            Toast.Success($"已为 {result.Data} 个订阅人新增订阅。");
+        }
+
+        _formOpen = false;
+        Reload();
+    }
+
+    private static string ReadText(Dictionary<string, JsonElement> row, string name)
+        => row.TryGetValue(name, out var element) ? UiFieldCatalog.RawOf(element) : string.Empty;
+
+    /// <summary>行上绑定的全部按钮动作（ActionCode + ActionCodes 多值），顿号拼接；解析口径与服务端一致的宽松拆分</summary>
+    private static string CodesOf(Dictionary<string, JsonElement> row)
+    {
+        var codes = new List<string>();
+
+        void AddCode(string? code)
+        {
+            var value = code?.Trim();
+            if (!string.IsNullOrWhiteSpace(value) && !codes.Contains(value, StringComparer.OrdinalIgnoreCase))
+            {
+                codes.Add(value);
+            }
+        }
+
+        void Add(string? raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                return;
+            }
+
+            var text = raw.Trim();
+            if (text.StartsWith("[", StringComparison.Ordinal))
+            {
+                try
+                {
+                    var arr = JsonSerializer.Deserialize<List<string?>>(text);
+                    if (arr is not null)
+                    {
+                        foreach (var item in arr)
+                        {
+                            AddCode(item);
+                        }
+
+                        return;
+                    }
+                }
+                catch (JsonException)
+                {
+                    // 不是合法 JSON 就按分隔符拆
+                }
+            }
+
+            foreach (var part in text.Split(new[] { ',', ';', '\n', '\r' },
+                         StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                AddCode(part);
+            }
+        }
+
+        Add(ReadText(row, "actionCode"));
+        Add(ReadText(row, "actionCodes"));
+        return string.Join("、", codes);
+    }
+
+    private static bool ReadBool(Dictionary<string, JsonElement> row, string name)
+    {
+        if (!row.TryGetValue(name, out var element))
+        {
+            return false;
+        }
+
+        return element.ValueKind switch
+        {
+            JsonValueKind.True => true,
+            JsonValueKind.False => false,
+            JsonValueKind.Number => element.TryGetDecimal(out var number) && number != 0,
+            JsonValueKind.String => bool.TryParse(element.GetString(), out var parsed) ? parsed : element.GetString() is "1",
+            _ => false
+        };
+    }
+
+    private static string? NullIfEmpty(string? text) => string.IsNullOrWhiteSpace(text) ? null : text;
+
+    private static string Display(string? primary, string? fallback)
+        => string.IsNullOrWhiteSpace(primary) ? (string.IsNullOrWhiteSpace(fallback) ? "—" : fallback) : primary;
+}

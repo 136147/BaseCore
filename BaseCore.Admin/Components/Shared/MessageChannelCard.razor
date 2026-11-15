@@ -1,0 +1,312 @@
+@using System.Text.Json
+@using BaseCore.DBCore.ViewModel
+@inject UiApiClient Api
+@inject UiPermissionService Permissions
+@inject UiToastService Toast
+
+@*
+    消息渠道配置卡片：同一张卡片挂两处 —— 平台配置（Scope=platform，写 PLATFORM 行，作为所有租户的默认）
+    与租户配置（Scope=tenant，写本租户行，逐字段覆盖平台值）。
+    接口：/api/UiMessageChannel/List|Save；发件箱里每个渠道一条队列，配置缺失/停用的渠道发送会被直接判失败并记日志。
+*@
+<div class="bc-card bc-msg-channel-card">
+    <div class="bc-page-head">
+        <div class="bc-page-titles">
+            <h2>@Title</h2>
+            <InfoHint Text="站内信不需要额外配置；企业微信/飞书/钉钉可填群机器人 Webhook（最简单），也可填应用凭据按用户 ID 直发；短信填网关地址与令牌；邮件填 SMTP。租户留空的项自动继承平台配置。" />
+        </div>
+        <div class="bc-page-actions">
+            <button type="button" class="btn btn-outline-secondary" @onclick="ToggleExpanded" aria-expanded="@(_expanded ? "true" : "false")" title="@(_expanded ? "收起渠道配置" : "展开渠道配置")">
+                @(_expanded ? "收起" : "展开")
+            </button>
+            <button type="button" class="btn btn-outline-secondary" disabled="@_loading" @onclick="ReloadAsync">重新读取</button>
+            @if (_canSave)
+            {
+                <button type="button" class="btn btn-primary" disabled="@_saving" @onclick="SaveAsync">
+                    @(_saving ? "保存中…" : "保存渠道配置")
+                </button>
+            }
+        </div>
+    </div>
+
+    @if (!string.IsNullOrWhiteSpace(_error))
+    {
+        <div class="bc-alert bc-alert-danger">@_error</div>
+    }
+
+    @if (!_expanded)
+    {
+        <div class="bc-muted">渠道配置默认折叠：点右上角「展开」查看并修改各渠道参数。</div>
+    }
+
+    @if (_expanded)
+    {
+        @foreach (var channel in _channels)
+        {
+        <div class="bc-msg-channel">
+            <div class="bc-msg-channel-head">
+                <label class="form-check">
+                    <input type="checkbox" class="form-check-input" @bind="channel.IsEnabled" disabled="@(!_canSave)" />
+                    <span class="form-check-label"><strong>@channel.Name</strong></span>
+                </label>
+                @if (channel.ChannelType == 0)
+                {
+                    <span class="bc-muted">站内信：写入消息表并通过内部 Socket 实时推送，无需配置。</span>
+                }
+                else if (channel.ChannelType == 4)
+                {
+                    <span class="bc-muted">短信：POST 网关地址，请求体 {"phone":"…","content":"…","token":"…"}。</span>
+                }
+                else if (channel.ChannelType == 5)
+                {
+                    <span class="bc-muted">邮件：收件地址取用户资料里的邮箱；死信告警发给「管理员邮箱」。</span>
+                }
+            </div>
+
+            @switch (channel.ChannelType)
+            {
+                case 1:
+                    <div class="bc-form-row"><label>Webhook 地址</label><input class="form-control" @bind="channel.Config.WebhookUrl" disabled="@(!_canSave)" placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=…" /></div>
+                    <div class="bc-form-row"><label>企业 ID</label><input class="form-control" @bind="channel.Config.CorpId" disabled="@(!_canSave)" placeholder="应用模式才需要" /></div>
+                    <div class="bc-form-row"><label>企业密钥</label><input class="form-control" type="password" @bind="channel.Config.CorpSecret" disabled="@(!_canSave)" /></div>
+                    <div class="bc-form-row"><label>应用 AgentId</label><input class="form-control" @bind="channel.Config.AgentId" disabled="@(!_canSave)" /></div>
+                    break;
+                case 2:
+                    <div class="bc-form-row"><label>Webhook 地址</label><input class="form-control" @bind="channel.Config.WebhookUrl" disabled="@(!_canSave)" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/…" /></div>
+                    <div class="bc-form-row"><label>签名密钥</label><input class="form-control" type="password" @bind="channel.Config.Secret" disabled="@(!_canSave)" placeholder="机器人开启签名校验时填" /></div>
+                    <div class="bc-form-row"><label>App ID</label><input class="form-control" @bind="channel.Config.AppId" disabled="@(!_canSave)" placeholder="应用模式才需要" /></div>
+                    <div class="bc-form-row"><label>App Secret</label><input class="form-control" type="password" @bind="channel.Config.AppSecret" disabled="@(!_canSave)" /></div>
+                    break;
+                case 3:
+                    <div class="bc-form-row"><label>Webhook 地址</label><input class="form-control" @bind="channel.Config.WebhookUrl" disabled="@(!_canSave)" placeholder="https://oapi.dingtalk.com/robot/send?access_token=…" /></div>
+                    <div class="bc-form-row"><label>加签密钥</label><input class="form-control" type="password" @bind="channel.Config.Secret" disabled="@(!_canSave)" placeholder="机器人开启加签时填" /></div>
+                    <div class="bc-form-row"><label>App Key</label><input class="form-control" @bind="channel.Config.AppId" disabled="@(!_canSave)" placeholder="应用模式才需要" /></div>
+                    <div class="bc-form-row"><label>App Secret</label><input class="form-control" type="password" @bind="channel.Config.AppSecret" disabled="@(!_canSave)" /></div>
+                    break;
+                case 4:
+                    <div class="bc-form-row"><label>网关地址</label><input class="form-control" @bind="channel.Config.ApiUrl" disabled="@(!_canSave)" placeholder="https://sms.example.com/api/send" /></div>
+                    <div class="bc-form-row"><label>网关令牌</label><input class="form-control" type="password" @bind="channel.Config.SmsToken" disabled="@(!_canSave)" /></div>
+                    break;
+                case 5:
+                    <div class="bc-form-row"><label>SMTP 主机</label><input class="form-control" @bind="channel.Config.SmtpHost" disabled="@(!_canSave)" placeholder="smtp.example.com" /></div>
+                    <div class="bc-form-row"><label>端口</label><input class="form-control" type="number" @bind="channel.Config.SmtpPort" disabled="@(!_canSave)" placeholder="587（STARTTLS）；填 465 会自动改走 587" /></div>
+                    <div class="bc-form-row"><label>账号</label><input class="form-control" @bind="channel.Config.SmtpUser" disabled="@(!_canSave)" /></div>
+                    <div class="bc-form-row"><label>密码/授权码</label><input class="form-control" type="password" @bind="channel.Config.SmtpPassword" disabled="@(!_canSave)" /></div>
+                    <div class="bc-form-row">
+                        <label>发件人</label>
+                        <div class="bc-field">
+                            <div class="bc-field-row">
+                                <input class="form-control @(FromErrorOf(channel) is null ? null : "is-invalid")" @bind="channel.Config.From" @bind:event="oninput" disabled="@(!_canSave)" placeholder="留空用账号" />
+                                @if (FromErrorOf(channel) is { Length: > 0 } fromError)
+                                {
+                                    <span class="bc-field-flag" title="@fromError" aria-label="@fromError">
+                                        <i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i>
+                                    </span>
+                                }
+                            </div>
+                            @if (FromErrorOf(channel) is { Length: > 0 } fromErrorText)
+                            {
+                                <span class="bc-field-error">@fromErrorText</span>
+                            }
+                        </div>
+                    </div>
+                    <div class="bc-form-row"><label>发件人名称</label><input class="form-control" @bind="channel.Config.FromName" disabled="@(!_canSave)" /></div>
+                    <div class="bc-form-row"><label>SSL</label><label class="form-check"><input type="checkbox" class="form-check-input" @bind="channel.Config.UseSsl" disabled="@(!_canSave)" /><span class="form-check-label">使用 SSL（587 走 STARTTLS；465 为隐式 TLS，发送时会自动改走 587）</span></label></div>
+                    <div class="bc-form-row">
+                        <label>管理员邮箱</label>
+                        <div class="bc-field">
+                            <div class="bc-field-row">
+                                <input class="form-control @(UiFormValidation.Validate("adminEmail", "管理员邮箱", channel.Config.AdminEmail) is null ? null : "is-invalid")" @bind="channel.Config.AdminEmail" @bind:event="oninput" disabled="@(!_canSave)" placeholder="死信告警收件人，留空按租户管理员账号的邮箱" />
+                                @if (UiFormValidation.Validate("adminEmail", "管理员邮箱", channel.Config.AdminEmail) is { Length: > 0 } adminEmailError)
+                                {
+                                    <span class="bc-field-flag" title="@adminEmailError" aria-label="@adminEmailError">
+                                        <i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i>
+                                    </span>
+                                }
+                            </div>
+                            @if (UiFormValidation.Validate("adminEmail", "管理员邮箱", channel.Config.AdminEmail) is { Length: > 0 } adminEmailErrorText)
+                            {
+                                <span class="bc-field-error">@adminEmailErrorText</span>
+                            }
+                        </div>
+                    </div>
+                    break;
+            }
+        </div>
+        }
+    }
+</div>
+
+@code {
+    /// <summary>卡片标题（租户页 / 平台页传不同文案）</summary>
+    [Parameter]
+    public string Title { get; set; } = "消息渠道";
+
+    /// <summary>作用域：platform = 平台默认行；tenant = 本租户覆盖行。</summary>
+    [Parameter]
+    public string Scope { get; set; } = "tenant";
+
+    private bool _loading;
+    private bool _saving;
+    private bool _canSave;
+    private bool _expanded;
+    private string? _error;
+    private List<ChannelEdit> _channels = [];
+
+    protected override async Task OnInitializedAsync()
+    {
+        await ReloadAsync();
+    }
+
+    /// <summary>展开 / 收起渠道明细（默认折叠，需求：平台与租户配置里的消息渠道默认收起）</summary>
+    private void ToggleExpanded()
+    {
+        _expanded = !_expanded;
+    }
+
+    private async Task ReloadAsync()
+    {
+        _loading = true;
+        _error = null;
+        try
+        {
+            _canSave = await Permissions.CanAsync("ui_message_channel", "upd");
+            var result = await Api.PostAsync<List<SysMessageChannelOutDto>>("/api/UiMessageChannel/List", new { scope = Scope });
+            if (result is null || !result.Succeeded || result.Data is null)
+            {
+                _error = result?.Message is { Length: > 0 } message ? message : "读取消息渠道配置失败。";
+                return;
+            }
+
+            _channels = result.Data.Select(item => new ChannelEdit
+            {
+                Id = item.Id,
+                Code = item.Code ?? string.Empty,
+                Name = item.Name ?? string.Empty,
+                ChannelType = item.ChannelType,
+                IsEnabled = item.IsEnabled,
+                Config = Deserialize(item.ConfigJson)
+            }).ToList();
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task SaveAsync()
+    {
+        _saving = true;
+        _error = null;
+        try
+        {
+            // 「管理员邮箱」是死信告警的收件人，允许留空（留空就发给管理员账号）；填了先校验格式。
+            foreach (var channel in _channels)
+            {
+                var emailError = UiFormValidation.Validate("adminEmail", "管理员邮箱", channel.Config.AdminEmail);
+                if (emailError is not null)
+                {
+                    _error = emailError;
+                    return;
+                }
+
+                // 「发件人」是一个真实邮箱地址（留空则用 SMTP 账号），同样只在填了的时候校验
+                if (!string.IsNullOrWhiteSpace(channel.Config.From) && !UiFormValidation.IsEmail(channel.Config.From))
+                {
+                    _error = "「发件人」邮箱格式不正确，请填写完整地址（例如 name@example.com）。";
+                    return;
+                }
+            }
+
+            foreach (var channel in _channels)
+            {
+                var result = await Api.PostAsync<bool>("/api/UiMessageChannel/Save", new
+                {
+                    id = channel.Id,
+                    code = channel.Code,
+                    name = channel.Name,
+                    channelType = channel.ChannelType,
+                    isEnabled = channel.IsEnabled,
+                    configJson = JsonSerializer.Serialize(channel.Config),
+                    scope = Scope
+                });
+
+                if (result is null || !result.Succeeded)
+                {
+                    _error = result?.Message is { Length: > 0 } message ? message : $"保存「{channel.Name}」失败。";
+                    return;
+                }
+            }
+
+            Toast.Success("消息渠道配置已保存");
+            await ReloadAsync();
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _saving = false;
+        }
+    }
+
+    /// <summary>「发件人」即时校验：留空用账号不报错，填了就必须是邮箱</summary>
+    private static string? FromErrorOf(ChannelEdit channel)
+        => string.IsNullOrWhiteSpace(channel.Config.From) || UiFormValidation.IsEmail(channel.Config.From)
+            ? null
+            : "「发件人」邮箱格式不正确，请填写完整地址（例如 name@example.com）。";
+
+    private static ChannelConfigModel Deserialize(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return new ChannelConfigModel();
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<ChannelConfigModel>(json, new JsonSerializerOptions { PropertyNameCaseInsensitive = true })
+                   ?? new ChannelConfigModel();
+        }
+        catch (JsonException)
+        {
+            return new ChannelConfigModel();
+        }
+    }
+
+    private sealed class ChannelEdit
+    {
+        public decimal Id { get; set; }
+        public string Code { get; set; } = string.Empty;
+        public string Name { get; set; } = string.Empty;
+        public int ChannelType { get; set; }
+        public bool IsEnabled { get; set; }
+        public ChannelConfigModel Config { get; set; } = new();
+    }
+
+    private sealed class ChannelConfigModel
+    {
+        public string? WebhookUrl { get; set; }
+        public string? Secret { get; set; }
+        public string? ApiUrl { get; set; }
+        public string? AppId { get; set; }
+        public string? AppSecret { get; set; }
+        public string? CorpId { get; set; }
+        public string? CorpSecret { get; set; }
+        public string? AgentId { get; set; }
+        public string? SmsToken { get; set; }
+        public string? SmtpHost { get; set; }
+        public int SmtpPort { get; set; } = 587;
+        public string? SmtpUser { get; set; }
+        public string? SmtpPassword { get; set; }
+        public string? From { get; set; }
+        public string? FromName { get; set; }
+        public bool UseSsl { get; set; } = true;
+        public string? AdminEmail { get; set; }
+    }
+}

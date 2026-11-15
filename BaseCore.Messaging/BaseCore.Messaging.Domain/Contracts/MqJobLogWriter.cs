@@ -19,14 +19,12 @@ namespace BaseCore.Messaging.Domain;
 /// </remarks>
 public sealed class MqJobLogWriter : IJobLogWriter
 {
-    private readonly IOutboxPublisher _outbox;
     private readonly DirectDbJobLogWriter _fallback;
     private readonly ILogger<MqJobLogWriter> _logger;
 
     /// <summary>构造。</summary>
-    public MqJobLogWriter(IOutboxPublisher outbox, DirectDbJobLogWriter fallback, ILogger<MqJobLogWriter> logger)
+    public MqJobLogWriter(DirectDbJobLogWriter fallback, ILogger<MqJobLogWriter> logger)
     {
-        _outbox = outbox;
         _fallback = fallback;
         _logger = logger;
     }
@@ -38,7 +36,7 @@ public sealed class MqJobLogWriter : IJobLogWriter
 
         try
         {
-            await _outbox.EnqueueAsync(
+            await ResolveOutbox().EnqueueAsync(
                 JobLogQueueNames.Log,
                 new JobLogMessage { Log = log, TraceId = Activity.Current?.Id },
                 cancellationToken: cancellationToken);
@@ -57,4 +55,18 @@ public sealed class MqJobLogWriter : IJobLogWriter
             }
         }
     }
+
+    /// <summary>
+    /// 取当前请求作用域的发件箱写入器（<see cref="IOutboxPublisher"/> 是 Scoped：它注入的
+    /// <c>ISqlSugarClient</c> 必须是本次请求的那一份，才能与业务写库共用事务）。
+    /// </summary>
+    /// <remarks>
+    /// 本类以单例登记（<c>IJobLogWriter</c>），构造函数里注入 Scoped 的 <see cref="IOutboxPublisher"/>
+    /// 会形成俘虏依赖：Development 下开 <c>ValidateScopes</c> 启动即抛，生产环境则全局共用一条
+    /// SqlSugarClient。所以每次写入按请求作用域现取；取不到就抛下去，由 catch 走直写兜底。
+    /// </remarks>
+    private static IOutboxPublisher ResolveOutbox()
+        => ServiceResolver.GetFromRequestScope<IOutboxPublisher>()
+           ?? throw new InvalidOperationException(
+               "任务日志队列写入需要 HTTP 请求作用域：发件箱要用本次请求的数据库客户端与业务写库共用事务。");
 }

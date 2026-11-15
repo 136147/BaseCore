@@ -1,0 +1,125 @@
+@page "/admin/message/inbox"
+@page "/admin/plat/message/inbox"
+@using System.Text.Json
+@using BaseCore.Admin.Components.Shared
+@inject UiApiClient Api
+@inject UiToastService Toast
+@inject NavigationManager Navigation
+
+<PageTitle>我的消息</PageTitle>
+
+<EntityCrud Title="我的消息"
+            Description="站内消息与其它渠道的发送记录统一在这里查看；点开消息按链接跳转，未读消息会自动标记已读。"
+            Controller="UiMessage"
+            Entity="SysMessage"
+            PermissionPrefix="ui_message"
+            SearchField="keyword"
+            SearchPlaceholder="标题 / 内容"
+            PageSize="20"
+            AllowCreate="false"
+            AllowEdit="false"
+            AllowRecycle="false"
+            Fields="@Columns"
+            RefreshKey="@_refreshKey">
+    <Toolbar>
+        <button type="button" class="btn btn-sm btn-outline-primary" @onclick="MarkAllReadAsync">全部已读</button>
+    </Toolbar>
+    <RowActions Context="row">
+        @if (!IsRead(row))
+        {
+            <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => MarkReadAsync(row)">标记已读</button>
+        }
+        @if (!string.IsNullOrWhiteSpace(LinkOf(row)))
+        {
+            <button type="button" class="btn btn-sm btn-outline-primary" @onclick="() => OpenAsync(row)">查看</button>
+        }
+    </RowActions>
+</EntityCrud>
+
+@code {
+    private string _refreshKey = Guid.NewGuid().ToString("N");
+
+    private static readonly string[] Columns =
+    [
+        "title|标题",
+        "content|内容",
+        // 发送人：发送时记下的账号快照；系统自动发的（0/null）服务端统一回落成「系统」，不会再出现空格子。
+        "senderName|发送人",
+        // 状态列是布尔枚举（SYS_MESSAGE.ISREAD），走数据字典 READ_STATUS：
+        // 列表直接显示「未读 / 已读」，表头查询行自动出同样的下拉，选中的布尔值原样提交。
+        "isRead|状态|select|||||dict:READ_STATUS",
+        "source|来源",
+        "sendTime|发送时间"
+    ];
+
+    private static bool IsRead(Dictionary<string, JsonElement> row)
+        => row.TryGetValue("isRead", out var value) && value.ValueKind is JsonValueKind.True or JsonValueKind.False && value.GetBoolean();
+
+    private static decimal RowId(Dictionary<string, JsonElement> row)
+    {
+        if (!row.TryGetValue("id", out var value))
+        {
+            return 0;
+        }
+
+        if (value.ValueKind == JsonValueKind.Number && value.TryGetDecimal(out var id))
+        {
+            return id;
+        }
+
+        return decimal.TryParse(value.ToString(), out var parsed) ? parsed : 0;
+    }
+
+    private static string? LinkOf(Dictionary<string, JsonElement> row)
+    {
+        var path = row.TryGetValue("linkPath", out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return null;
+        }
+
+        var query = row.TryGetValue("linkQuery", out var q) && q.ValueKind == JsonValueKind.String ? q.GetString() : null;
+        return string.IsNullOrWhiteSpace(query) ? path : (path.Contains('?') ? path + "&" + query : path + "?" + query);
+    }
+
+    private async Task MarkReadAsync(Dictionary<string, JsonElement> row)
+    {
+        var result = await Api.PostAsync<bool>("/api/UiMessage/MarkRead", new { ids = new[] { RowId(row) } });
+        if (result.Succeeded)
+        {
+            _refreshKey = Guid.NewGuid().ToString("N");
+        }
+        else
+        {
+            Toast.Danger(result.Message);
+        }
+    }
+
+    private async Task MarkAllReadAsync()
+    {
+        var result = await Api.PostAsync<bool>("/api/UiMessage/MarkAllRead", new { });
+        if (result.Succeeded)
+        {
+            Toast.Success("已全部标记为已读");
+            _refreshKey = Guid.NewGuid().ToString("N");
+        }
+        else
+        {
+            Toast.Danger(result.Message);
+        }
+    }
+
+    private async Task OpenAsync(Dictionary<string, JsonElement> row)
+    {
+        if (!IsRead(row))
+        {
+            await Api.PostAsync<bool>("/api/UiMessage/MarkRead", new { ids = new[] { RowId(row) } });
+        }
+
+        var link = LinkOf(row);
+        if (!string.IsNullOrWhiteSpace(link))
+        {
+            Navigation.NavigateTo(link);
+        }
+    }
+}

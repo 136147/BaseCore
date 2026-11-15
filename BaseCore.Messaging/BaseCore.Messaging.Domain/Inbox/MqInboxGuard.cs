@@ -76,6 +76,69 @@ public sealed class MqInboxGuard
     public Task CompleteAsync(string consumer, string messageId, string? tenantId, CancellationToken cancellationToken = default)
         => UpdateAsync(consumer, messageId, tenantId, 1, null, cancellationToken);
 
+    /// <summary>
+    /// 检查「这条消息以前是否已经处理成功」。
+    /// </summary>
+    /// <remarks>
+    /// 与 <see cref="TryBeginAsync"/> 的区别：它不在处理前抢占登记、只在处理成功后落标记（<see cref="MarkCompletedAsync"/>），
+    /// 所以处理失败时消息重投不会被误判成「重复消息」而被静默丢弃。
+    /// 适合「重放一次比漏放一次代价更大」的消费（如死信告警邮件）。
+    /// </remarks>
+    public async Task<bool> IsCompletedAsync(string consumer, string messageId, string? tenantId, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(consumer) || string.IsNullOrWhiteSpace(messageId))
+        {
+            return false;
+        }
+
+        var tenant = tenantId ?? string.Empty;
+
+        return await DbScope.IgnoreAllFilters(_db.Queryable<SysMqInbox>())
+            .Where(x => x.TenantId == tenant && x.Consumer == consumer && x.MessageId == messageId && x.Status == 1)
+            .AnyAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// 登记「这条消息已处理完成」。已存在同名行（并发或重投）时把它置为成功，不报错。
+    /// </summary>
+    public async Task MarkCompletedAsync(string consumer, string messageId, string? tenantId, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(consumer) || string.IsNullOrWhiteSpace(messageId))
+        {
+            return;
+        }
+
+        var tenant = tenantId ?? string.Empty;
+
+        var row = new SysMqInbox
+        {
+            // 主键没有自增，必须自己取雪花 ID。
+            Id = YitIdHelper.NextId(),
+            TenantId = tenant,
+            MessageId = messageId,
+            Consumer = consumer,
+            Status = 1,
+            RetryCount = 0,
+            ReceivedTime = DateTime.Now,
+            CompletedTime = DateTime.Now,
+            CreatedTime = DateTime.Now
+        };
+
+        try
+        {
+            await _db.Insertable(row).ExecuteCommandAsync(cancellationToken);
+        }
+        catch (Exception ex) when (IsDuplicateKey(ex))
+        {
+            await CompleteAsync(consumer, messageId, tenant, cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            // 屏障写失败不影响业务结果（邮件已经发出去了），但要让运维看到。
+            _logger.LogError(ex, "[MQ] 登记幂等完成标记失败：consumer={Consumer} messageId={MessageId}", consumer, messageId);
+        }
+    }
+
     /// <summary>标记处理失败；<paramref name="final"/> 为 true 表示重试耗尽（状态 2），否则保留为处理中等待重投。</summary>
     public Task FailAsync(string consumer, string messageId, string? tenantId, string? error, bool final = false, CancellationToken cancellationToken = default)
         => UpdateAsync(consumer, messageId, tenantId, final ? 2 : 0, error, cancellationToken);

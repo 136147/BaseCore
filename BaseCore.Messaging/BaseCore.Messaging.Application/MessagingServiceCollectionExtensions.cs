@@ -32,9 +32,17 @@ public static class MessagingServiceCollectionExtensions
         builder.Configuration.GetSection(MessagingOptions.SectionName).Bind(options);
         configure?.Invoke(options);
 
+        // 消息中心的 CRUD/查询服务不依赖 RabbitMQ，无论 Enabled 与否都要注册：
+        // 关掉 MQ 时后台页面仍要能维护模板/订阅/渠道配置、看历史发送日志，发送入口换成「明确报错」的占位实现。
+        builder.Services.AddBaseCoreMessageCenter(options.Enabled);
+
         if (!options.Enabled)
         {
-            Console.WriteLine("[BaseCore] 消息模块未启用（Messaging:Enabled=false），跳过 RabbitMQ 注册。");
+            // 关掉 MQ 也要能解析 IOutboxPublisher：消息中心的日志服务、发送服务都强依赖它，
+            // 不注册会在 Build() 的容器校验阶段直接抛「Unable to resolve service」把宿主打死。
+            // 占位实现只在真的往队列投递时抛友好错误，读取/维护类接口照常可用。
+            builder.Services.AddScoped<IOutboxPublisher, DisabledOutboxPublisher>();
+            Console.WriteLine("[BaseCore] 消息模块未启用（Messaging:Enabled=false），跳过 RabbitMQ 注册（发件箱为占位实现，投递会明确报错）。");
             return builder;
         }
 
@@ -63,6 +71,16 @@ public static class MessagingServiceCollectionExtensions
         builder.Services.AddScoped<MqInboxGuard>();
         builder.Services.AddScoped<IMqOutboxService, MqOutboxService>();
         builder.Services.AddHostedService<OutboxDispatcher>();
+
+        // 死信队列（每渠道一条）：投递器只负责「发进队列」，是单例服务 + 预热连接的后台服务。
+        // 队列的声明与消费都交给 Maomi.MQ：每个死信队列有一个 [Consumer] 子类（MessageDeadLetterConsumerBase），
+        // 启动即声明（durable、非自动删除）并常驻消费，取到就交给 IMessageDeadLetterHandler
+        // （默认给平台/租户管理员发告警邮件），渠道要特殊处理时只加一个处理器实现。
+        // 2026-11-15 之前这里是 BasicGet 轮询（MessageDeadLetterProcessor）：官方不推荐 pull、多副本各自空转、
+        // ACK 前崩溃还会重投，已删。
+        builder.Services.AddSingleton<MessageDeadLetterPublisher>();
+        builder.Services.AddSingleton<IMessageDeadLetterPublisher>(sp => sp.GetRequiredService<MessageDeadLetterPublisher>());
+        builder.Services.AddHostedService(sp => sp.GetRequiredService<MessageDeadLetterPublisher>());
 
         // 系统日志改走队列：把 Core 里默认的「直写库」换成「发件箱 + basecore.log 队列」。
         // 投递失败时 MqLogWriter 内部会回落 DirectDbLogWriter，所以这里要把直写实现也登记为可解析服务。

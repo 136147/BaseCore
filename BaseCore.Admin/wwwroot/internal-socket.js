@@ -3,6 +3,23 @@
 (function () {
     const state = { connection: null, connecting: null, handlers: [] };
 
+    // 会话失效后的落点：必须是 /admin/logout 而不是 /admin/login。
+    // 401 / 强踢都说明服务端会话已经不可用了，但浏览器 Cookie 可能还在；直接去登录页会被
+    // 「已登录还打开登录页」的规则送回后台，后台再 401，一秒一轮地重复弹窗。
+    // /admin/logout 会先清掉残留会话与 Cookie，停在登录页（表单页）。
+    // expired=1 让服务端连「设备 Cookie」一起删掉：只清登录 Cookie 的话，设备续登会立刻签出新会话，
+    // 用户明明点了「登录状态已失效」的落点，却又被送进后台。
+    const LOGOUT_URL = '/admin/logout?expired=1';
+
+    // 落点要按区域补 ?plat=1：会话失效时服务端读不到 claims 里的身份，登出接口只能靠这个提示
+    // 决定停在平台登录页还是租户登录页；不然平台管理区过期后会落到租户登录页（用户报的问题）。
+    function logoutUrl(base) {
+        var url = base || LOGOUT_URL;
+        if (url.indexOf('plat=') !== -1) { return url; }
+        if (window.location.pathname.toLowerCase().indexOf('/admin/plat') !== 0) { return url; }
+        return url + (url.indexOf('?') === -1 ? '?' : '&') + 'plat=1';
+    }
+
     function overlay(title, text, redirect, seconds) {
         if (document.querySelector('[data-bc-socket-mask]')) { return; }
         // 接口 401 引发的 Blazor「登录状态已失效」弹窗可能已经先弹出来了（强踢自己时两条路径同时到）：
@@ -22,7 +39,7 @@
         // 占位：让 Blazor 的 OnSessionExpired 知道提示已经出现，别再叠一个弹窗
         if (window.bcSessionEnd) { window.bcSessionEnd.mark(); }
 
-        const go = () => { window.location.href = redirect || '/admin/login'; };
+        const go = () => { window.location.href = logoutUrl(redirect); };
         box.querySelector('[data-bc-socket-go]').addEventListener('click', go);
         let left = seconds;
         const timer = setInterval(function () {
@@ -45,7 +62,7 @@
 
             connection.on('forceLogout', function (payload) {
                 const reason = (payload && payload.reason) || '您的账号已在其它设备登录，请重新登录。';
-                overlay('登录状态已失效', reason, (payload && payload.redirect) || '/admin/login', 5);
+                overlay('登录状态已失效', reason, (payload && payload.redirect) || LOGOUT_URL, 5);
             });
             connection.on('ReceiveMessage', function (payload) {
                 state.handlers.forEach(function (h) { try { h(payload); } catch (e) { console.warn(e); } });
@@ -95,5 +112,13 @@
 
     function onMessage(handler) { state.handlers.push(handler); }
 
-    window.bcSocket = { connect: connect, disconnect: disconnect, invoke: invoke, onMessage: onMessage, overlay: overlay };
+    // Blazor 组件订阅：handler 是 DotNetObjectReference，服务端推来的消息转调它的 OnSocketMessage。
+    function onDotNetMessage(ref) {
+        if (!ref) { return; }
+        onMessage(function (payload) {
+            try { ref.invokeMethodAsync('OnSocketMessage', payload).catch(function () { }); } catch (e) { /* 组件已销毁 */ }
+        });
+    }
+
+    window.bcSocket = { connect: connect, disconnect: disconnect, invoke: invoke, onMessage: onMessage, onDotNetMessage: onDotNetMessage, overlay: overlay };
 })();
