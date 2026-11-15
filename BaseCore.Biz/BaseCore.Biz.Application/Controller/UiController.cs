@@ -10,7 +10,7 @@ using BaseCore.DBCore.Model;
 using BaseCore.DBCore.Method;
 using BaseCore.DBCore.ViewModel;
 
-namespace BaseCore.Base.Application.Controller
+namespace BaseCore.Biz.Application.Controller
 {
     /// <summary>
     /// 后台界面运行信息
@@ -193,6 +193,11 @@ namespace BaseCore.Base.Application.Controller
             if (!string.IsNullOrWhiteSpace(row.PrimaryColor))
             {
                 result[UiBrandingCodes.PrimaryColor] = row.PrimaryColor!;
+            }
+
+            if (!string.IsNullOrWhiteSpace(row.HomePath))
+            {
+                result[UiBrandingCodes.HomePath] = row.HomePath!;
             }
 
             return result;

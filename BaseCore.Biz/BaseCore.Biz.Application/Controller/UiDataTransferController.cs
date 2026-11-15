@@ -1,4 +1,4 @@
-using BaseCore.DBCore.Domain;
+﻿using BaseCore.DBCore.Domain;
 using BaseCore.DBCore.Domain.Method;
 using BaseCore.DBCore.Model;
 using Furion;
@@ -17,7 +17,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using Yitter.IdGenerator;
 
-namespace BaseCore.Base.Application
+namespace BaseCore.Biz.Application.Controller
 {
     /// <summary>
     /// Excel 导入导出（基于 MiniExcel），支持主子表
@@ -285,6 +285,14 @@ namespace BaseCore.Base.Application
                 masterIds.Add(row["id"]);
             }
 
+            // 一行数据都没有时 MiniExcel 写出的是 <sheetData></sheetData> 的空表：
+            // 打开文件既没有表头也没有任何列，用户以为「导出坏了」。这里补一行只有表头的空行，
+            // 导出文件至少带着列名（与「下载导入模板」同一做法）。
+            if (masterRows.Count == 0)
+            {
+                masterRows.Add(HeaderRow(fields, null));
+            }
+
             var sheets = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase)
             {
                 [config.SheetName] = masterRows
@@ -316,7 +324,18 @@ namespace BaseCore.Base.Application
                     detailRows.Add(RowFromData(detailColumns, row, detailFields, detailConfig.ParentKeyTitle, parentValue));
                 }
 
+                // 主表有数据但明细一条都没命中时，子表 sheet 也要留表头（否则文件里只剩主表一张表）
+                if (detailRows.Count == 0)
+                {
+                    detailRows.Add(HeaderRow(detailFields, detailConfig.ParentKeyTitle));
+                }
+
                 sheets[detailConfig.SheetName] = detailRows;
+            }
+            else if (detailConfig is not null)
+            {
+                // 主表一行都没有：子表仍要给出「只有表头」的 sheet，配置了主子表就导两张表
+                sheets[detailConfig.SheetName] = new List<Dictionary<string, object>> { HeaderRow(detailFields, detailConfig.ParentKeyTitle) };
             }
 
             using var stream = new MemoryStream();
@@ -324,7 +343,7 @@ namespace BaseCore.Base.Application
 
             // 导出的数据里枚举列写的是中文名，同样带上下拉框：用户改完直接导回，不会拼错名称
             var dropdowns = new List<DropdownSheet> { BuildDropdownSheet(config.SheetName, fields, null, Math.Max(masterRows.Count, 0) + 200) };
-            if (detailConfig is not null && masterIds.Count > 0)
+            if (detailConfig is not null)
             {
                 dropdowns.Add(BuildDropdownSheet(detailConfig.SheetName, detailFields, detailConfig.ParentKeyTitle));
             }

@@ -1,0 +1,38 @@
+{
+  /*
+    MinIO 服务端自启动配置（站点启动时由 MinioServerLauncher 读取）。
+
+    查找顺序：站点内容根目录（dotnet run 时是项目目录，发布后是程序目录）→ 程序所在目录。
+    文件不存在或 Enabled=false 时直接跳过，站点照常启动，不受影响。
+
+    它只负责“把 minio.exe 拉起来”，存储用不用 MinIO 仍由 appsettings.json 的
+    FileStorage:Provider 决定（Local / Minio）。两者要一起用就把 Provider 改成 Minio，
+    并保证下面的 RootUser/RootPassword 与 FileStorage:Minio:AccessKey/SecretKey 一致。
+  */
+  "Enabled": true,
+
+  // minio.exe 的完整路径；相对路径按站点根目录解析。
+  // 本机自测环境就是 F:\136147\Minio\minio.exe（随仓库外的构建产物）
+  "ExePath": "F:\\path\\to\\minio.exe",
+
+  // 数据目录；不存在时自动创建（本文件是从 minio.json.sample 复制的，路径与凭证按本机改）
+  "DataPath": "D:\\minio-data",
+
+  // 服务地址与 Web 控制台地址；ConsoleAddress 留空表示不传 --console-address
+  // （本机 F:\136147\Minio\minio.exe 是旧版 MinIO，不认 --console-address，传了会直接退出）
+  "Address": ":9000",
+  "ConsoleAddress": "",
+
+  // 访问凭证（会写成子进程的 MINIO_ROOT_USER / MINIO_ROOT_PASSWORD；密码至少 8 位）
+  "RootUser": "your-minio-user",
+  "RootPassword": "至少8位，换成你自己的口令",
+
+  // 等端口可连接的最长秒数；超时只记警告，不阻塞站点启动
+  "ReadyTimeoutSeconds": 30,
+
+  // 站点停止时是否一并结束由本进程拉起的 MinIO
+  "StopWithSite": true,
+
+  // 目标端口已经能连上（说明已有一个 MinIO 在跑）时跳过启动，避免端口冲突
+  "SkipWhenPortInUse": true
+}

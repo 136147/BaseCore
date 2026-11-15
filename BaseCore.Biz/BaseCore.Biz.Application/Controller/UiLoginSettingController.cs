@@ -1,8 +1,8 @@
-using BaseCore.DBCore.Model;
+﻿using BaseCore.DBCore.Model;
 using SqlSugar;
 using Yitter.IdGenerator;
 
-namespace BaseCore.Base.Application.Controller
+namespace BaseCore.Biz.Application.Controller
 {
     /// <summary>
     /// 登录验证码开关（平台一行 + 每个租户一行，存在 SYS_CONFIG 里）

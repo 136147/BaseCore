@@ -1,4 +1,4 @@
-using BaseCore.DBCore.Domain;
+﻿using BaseCore.DBCore.Domain;
 using BaseCore.DBCore.Domain.Method;
 using BaseCore.DBCore.Model;
 using Furion;
@@ -17,7 +17,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using Yitter.IdGenerator;
 
-namespace BaseCore.Base.Application
+namespace BaseCore.Biz.Application.Controller
 {
     /// <summary>
     /// UiDataTransferController 的分部实现：配置加载与行映射。

@@ -20,11 +20,25 @@
        真正的调度在独立宿主 BaseCore.JobHost 里跑，本工程不启动调度器。 -->
   <ItemGroup>
     <PackageReference Include="Quartz" />
+    <!-- 二维码/条形码：只取码元矩阵，SVG 渲染在本工程里自己写（不引 SkiaSharp / System.Drawing） -->
+    <PackageReference Include="ZXing.Net" />
   </ItemGroup>
 
   <ItemGroup>
+    <!--
+      2026-11 解耦后的依赖方向（只允许这一条，禁止反向）：
+        Biz.Domain → Core：用登录缓存 LoginCacheService、BaseCoreRuntime 等横切能力；
+        Core       → DBCore.Domain：只认接口 ILoginPermissionCache / IOnlineSessionGateway /
+                     IApiTokenAuthenticator，实现都留在 Biz.Domain。
+      原先的 Core → Biz.Domain 反向引用已删除；Core 若又需要某个 Biz 类型，正确做法是把契约补进
+      DBCore.Domain（像上面那三个接口一样），而不是把 Biz 引回去。
+    -->
+    <ProjectReference Include="..\..\BaseCore.Core\BaseCore.Core.csproj" />
     <ProjectReference Include="..\..\BaseCore.DBCore\BaseCore.DBCore.Domain\BaseCore.DBCore.Domain.csproj" />
     <ProjectReference Include="..\..\BaseCore.DBCore\BaseCore.DBCore.ViewModel\BaseCore.DBCore.ViewModel.csproj" />
+    <!-- 打印模板的 .rtpf 统一走文件服务（IFileService.UploadAsync → SYS_FILE）；
+         File.Domain 只依赖 DBCore + File.ViewModel，不会成环。 -->
+    <ProjectReference Include="..\..\BaseCore.File\BaseCore.File.Domain\BaseCore.File.Domain.csproj" />
   </ItemGroup>
 
 </Project>

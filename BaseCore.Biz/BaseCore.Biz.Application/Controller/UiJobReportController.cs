@@ -1,11 +1,11 @@
-using BaseCore.Core.Logging.SystemLog;
+﻿using BaseCore.Core.Logging.SystemLog;
 using BaseCore.DBCore.Model;
 using BaseCore.DBCore.ViewModel;
 using Furion.FriendlyException;
 using SqlSugar;
 using Yitter.IdGenerator;
 
-namespace BaseCore.Base.Application.Controller
+namespace BaseCore.Biz.Application.Controller
 {
     /// <summary>
     /// 定时任务调度对接（供 BaseCore.JobHost 使用）

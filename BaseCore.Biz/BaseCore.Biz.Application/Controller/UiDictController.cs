@@ -1,4 +1,4 @@
-using SqlSugar;
+﻿using SqlSugar;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -6,7 +6,7 @@ using System.Threading.Tasks;
 using BaseCore.DBCore.Model;
 using BaseCore.DBCore.ViewModel;
 
-namespace BaseCore.Base.Application.Controller
+namespace BaseCore.Biz.Application.Controller
 {
     /// <summary>
     /// 后台界面下拉用的数据字典候选项（登录即可读）

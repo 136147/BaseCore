@@ -1,9 +1,9 @@
-using BaseCore.DBCore.Model;
+﻿using BaseCore.DBCore.Model;
 using Furion.FriendlyException;
 using SqlSugar;
 using Yitter.IdGenerator;
 
-namespace BaseCore.Base.Application.Controller
+namespace BaseCore.Biz.Application.Controller
 {
     /// <summary>
     /// 安全类运行期配置：默认密码、JWT 超时（存在 SYS_CONFIG，平台一行 + 每租户各一行）

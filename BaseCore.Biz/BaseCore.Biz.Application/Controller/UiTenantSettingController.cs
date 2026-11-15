@@ -1,9 +1,9 @@
-using BaseCore.DBCore.Model;
+﻿using BaseCore.DBCore.Model;
 using Furion.FriendlyException;
 using SqlSugar;
 using Yitter.IdGenerator;
 
-namespace BaseCore.Base.Application.Controller
+namespace BaseCore.Biz.Application.Controller
 {
     /// <summary>
     /// 租户级开关（当前只有“单点登录 / 内部 Socket”一项）

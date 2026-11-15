@@ -1,11 +1,11 @@
-using Furion.FriendlyException;
+﻿using Furion.FriendlyException;
 using SqlSugar;
 using System;
 using System.Threading.Tasks;
 using BaseCore.DBCore.Model;
 using BaseCore.DBCore.ViewModel;
 
-namespace BaseCore.Base.Application.Controller
+namespace BaseCore.Biz.Application.Controller
 {
     /// <summary>
     /// 后台界面表格偏好（列顺序 / 列显隐 / 列宽 / 默认排序）
@@ -166,6 +166,77 @@ namespace BaseCore.Base.Application.Controller
             existing.UpdatedTime = now;
 
             return await Db.Updateable(existing).ExecuteCommandAsync() > 0;
+        }
+
+        /// <summary>
+        /// 一键下发（管理员）：把当前列设置写成本租户该页面的默认，并覆盖本租户所有已有用户在该页面的个人偏好
+        /// </summary>
+        /// <param name="request"></param>
+        /// <returns>被覆盖的个人偏好行数</returns>
+        [HttpPost]
+        public async Task<int> PushAll(UiGridPrefSave request)
+        {
+            await EnsureGridAdminAsync();
+
+            if (string.IsNullOrWhiteSpace(request?.PageKey))
+            {
+                return 0;
+            }
+
+            var pageKey = request!.PageKey.Trim();
+            var userId = HttpContextHelper.UserId;
+            var now = DateTime.Now;
+            var tenantId = CurrentTenantId;
+
+            // 先落「默认」：之后新建/恢复默认的用户也按这套打开
+            var existing = await FindDefaultAsync(pageKey);
+            if (existing is null)
+            {
+                var entity = new SysGridDefault
+                {
+                    Id = Yitter.IdGenerator.YitIdHelper.NextId(),
+                    PageKey = pageKey,
+                    ColumnsJson = request.ColumnsJson,
+                    SortField = request.SortField,
+                    SortDesc = request.SortDesc,
+                    ShowFilterRow = request.ShowFilterRow,
+
+                    TenantId = tenantId,
+                    CreatedId = userId,
+                    CreatedTime = now,
+                    IsEnabled = true
+                };
+
+                await Db.Insertable(entity).ExecuteCommandAsync();
+            }
+            else
+            {
+                existing.ColumnsJson = request.ColumnsJson;
+                existing.SortField = request.SortField;
+                existing.SortDesc = request.SortDesc;
+                existing.ShowFilterRow = request.ShowFilterRow;
+                existing.UpdatedId = userId;
+                existing.UpdatedTime = now;
+
+                await Db.Updateable(existing).ExecuteCommandAsync();
+            }
+
+            // 再覆盖本租户所有用户：这是「一键下发」与「设为默认」的区别——主动覆盖，不是只给没设过的人用。
+            // 列宽/页码这类用户自己的字段也一起被覆盖，符合用户要求（主动给所有用户覆盖它的）。
+            var rows = await Db.Updateable<SysUserGridPref>()
+                .SetColumns(x => new SysUserGridPref
+                {
+                    ColumnsJson = request.ColumnsJson,
+                    SortField = request.SortField,
+                    SortDesc = request.SortDesc,
+                    ShowFilterRow = request.ShowFilterRow,
+                    UpdatedId = userId,
+                    UpdatedTime = now
+                })
+                .Where(x => x.TenantId == tenantId && x.PageKey == pageKey && !x.IsDeleted)
+                .ExecuteCommandAsync();
+
+            return rows;
         }
 
         /// <summary>

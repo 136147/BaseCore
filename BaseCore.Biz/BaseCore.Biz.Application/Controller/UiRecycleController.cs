@@ -3,11 +3,13 @@ using BaseCore.DBCore.Model;
 using BaseCore.DBCore.Model.Base;
 using BaseCore.DBCore.ViewModel;
 using Furion.FriendlyException;
+using LogHelper;
+using MiniExcelLibs;
 using SqlSugar;
 using System.Globalization;
 using Yitter.IdGenerator;
 
-namespace BaseCore.Base.Application.Controller
+namespace BaseCore.Biz.Application.Controller
 {
     /// <summary>
     /// 网格「垃圾站」：查看并恢复被软删除（<c>ISDELETED = true</c>）的数据。
@@ -17,10 +19,11 @@ namespace BaseCore.Base.Application.Controller
     /// 接口也直接返回 Enabled=false，避免有人直接打接口绕过开关。</para>
     /// <para>作用域与在线用户一致：租户身份固定本租户；平台身份是 PLATFORM（平台「基础数据」页带 X-Act-Tenant 时是模板租户）。
     /// 恢复只认登录身份算出来的租户，不接受界面传租户代码——否则改个参数就能把别家删掉的数据捞回来。</para>
-    /// <para>权限码是 <c>ui_recycle:status / ui_recycle:list / ui_recycle:restore / ui_recycle:purge / ui_recycle:setenabled</c>，
-    /// 已在 <c>JwtHandler.CustomActionPermissions</c> 里显式登记（这几个动作名都不在「控制器:动词」约定表里，
-    /// 不登记就等于不校验）。这些码没有菜单承载，所以实际只有超管能用（超管直通），
-    /// 界面侧 <c>EntityCrud</c> 的 <c>_canRecycle</c> 用同一口径，非超管根本看不到入口。</para>
+    /// <para>权限码是 <c>ui_recycle:status / ui_recycle:list / ui_recycle:restore / ui_recycle:purge / ui_recycle:setenabled / ui_recycle:export</c>，
+    /// 已在 <c>JwtHandler.CustomActionPermissions</c> 里显式登记（这些动作名都不在「控制器:动词」约定表里，不登记就等于不校验）。
+    /// 2026-11 起它们都有菜单承载（「系统配置」/「平台配置」页签下的隐藏按钮 <c>ui_recycle_*</c>）：页面上没有按钮控件，
+    /// 但菜单管理与角色授权里可以勾。除超管直通外，<c>EntityCrud</c> 的 <c>_canRecycle</c> 按 <c>ui_recycle:list</c> 判定入口，
+    /// 而 <c>Status</c> 额外接受 <c>ui_recycle:setenabled</c>（配置页的开关要先问状态），任一命中即可，不需要把两个页面的授权绑成一个。</para>
     /// </remarks>
     [ApiDescriptionSettings("系统服务", Tag = "垃圾站", Description = "软删除数据的查看与恢复")]
     public class UiRecycleController(ISqlSugarClient Db) : IDynamicApiController
@@ -30,10 +33,10 @@ namespace BaseCore.Base.Application.Controller
         private const int MaxScanRows = 2000;
 
         /// <summary>默认每页条数（与网格的默认分页大小一致）</summary>
-        private const int DefaultPageSize = 10;
+        private const int DefaultPageSize = 15;
 
         /// <summary>每页条数上限（防止前端传个大数把弹窗撑爆）</summary>
-        private const int MaxPageSize = 50;
+        private const int MaxPageSize = 200;
 
         /// <summary>
         /// 当前作用域下垃圾站是否开启（网格首帧用它决定要不要显示「垃圾站」按钮）
@@ -74,8 +77,19 @@ namespace BaseCore.Base.Application.Controller
             result.Entity = resolved.EntityName;
             result.Table = resolved.Table;
 
-            // 展示用的列：不同实体能拿到的列不一样（编码 / 名称 / 账号 / 标题），有哪个拼哪个
-            var labelColumns = new[] { "code", "name", "usercode", "username", "title" }
+            // 模块名称 = 用户从哪个菜单点进来的。菜单名只有界面知道（同一个实体可能有多个入口、
+            // 菜单名还可以改），所以界面通过 Module 传上来；没传就回落实体显示名，导出时也不至于空一列。
+            var moduleName = string.IsNullOrWhiteSpace(request.Module) ? resolved.EntityName : request.Module.Trim();
+            result.ModuleName = moduleName;
+
+            // 删除人：软删时 DelByIdsAsync 会把操作人写进 UPDATEDID（单条删除在本次改造后同样写），
+            // 所以这里读 updatedid 列再换成昵称；历史数据是 0，界面显示「—」。
+            var deletedIdColumn = resolved.Columns.TryGetValue("updatedid", out var updatedIdName) ? updatedIdName : null;
+
+            // 展示用的列：不同实体能拿到的列不一样（编码 / 名称 / 账号 / 标题 / 动作码），有哪个拼哪个。
+            // **不要再把 subscriberid / mstid 这类外键数字塞进来**——拼出来就是一串看不懂的雪花 ID
+            // （用户报过「垃圾站内容都是数字，看不明白」）。纯外键子表的文案走下面的 BuildFriendlyLabels 换名。
+            var labelColumns = new[] { "code", "name", "usercode", "username", "title", "actioncode" }
                 .Where(x => resolved.Columns.ContainsKey(x))
                 .Select(x => resolved.Columns[x])
                 .ToList();
@@ -133,6 +147,10 @@ namespace BaseCore.Base.Application.Controller
                 Db.QueryFilter.Restore();
             }
 
+            // 自身没有任何文字列的子表（订阅人/角色）：把「订阅ID + 主体ID」换成「订阅名 · 用户/角色名」。
+            // 换不出来时下面仍然回落成通用拼法，不会让列表变成空白。
+            var friendlyLabels = BuildFriendlyLabels(resolved, table);
+
             var keyword = request.Keyword?.Trim();
 
             object? Cell(System.Data.DataRow row, string? column)
@@ -154,9 +172,15 @@ namespace BaseCore.Base.Application.Controller
             var all = new List<UiRecycleRowDto>();
             foreach (System.Data.DataRow row in table.Rows)
             {
-                var summary = string.Join(" · ", labelColumns
-                    .Select(c => Cell(row, c)?.ToString())
-                    .Where(x => !string.IsNullOrWhiteSpace(x)));
+                var rowId = ToDecimal(Cell(row, resolved.IdColumn));
+
+                // 关键字要同时能搜到「换过名的文案」和通用拼法：订阅人/角色 这种行换名后
+                // 原文案里只有数字，只按 summary 过滤会出现「看得见却搜不到」。
+                var summary = friendlyLabels.TryGetValue(rowId, out var friendly) && !string.IsNullOrWhiteSpace(friendly)
+                    ? friendly
+                    : string.Join(" · ", labelColumns
+                        .Select(c => Cell(row, c)?.ToString())
+                        .Where(x => !string.IsNullOrWhiteSpace(x)));
 
                 if (!string.IsNullOrWhiteSpace(keyword)
                     && summary.IndexOf(keyword, StringComparison.OrdinalIgnoreCase) < 0)
@@ -166,12 +190,49 @@ namespace BaseCore.Base.Application.Controller
 
                 all.Add(new UiRecycleRowDto
                 {
-                    Id = ToDecimal(Cell(row, resolved.IdColumn)),
+                    Id = rowId,
                     TenantId = Cell(row, resolved.TenantColumn)?.ToString(),
                     CreatedTime = ToDateTime(Cell(row, resolved.CreatedColumn)),
                     UpdatedTime = ToDateTime(Cell(row, resolved.UpdatedColumn)),
-                    Summary = string.IsNullOrWhiteSpace(summary) ? "(无标题列)" : summary
+                    Summary = string.IsNullOrWhiteSpace(summary) ? "(无标题列)" : summary,
+                    ModuleName = moduleName,
+                    DeletedId = ToDecimal(Cell(row, deletedIdColumn))
                 });
+            }
+
+            // 批量把删除人 Id 换成昵称（与列表页的审计人回填同一套取值顺序：昵称 → 账号 → 工号）。
+            // 查询用 ForPlatform()：平台管理员删的行，租户侧也要看到名字。
+            var deletedIds = all.Select(x => x.DeletedId).Where(x => x > 0).Distinct().ToList();
+            if (deletedIds.Count > 0)
+            {
+                try
+                {
+                    var users = Db.Queryable<SysUser>().ForPlatform()
+                        .Where(x => deletedIds.Contains(x.Id))
+                        .Select(x => new SysUser { Id = x.Id, NickName = x.NickName, UserCode = x.UserCode, UserName = x.UserName })
+                        .ToList();
+
+                    var names = new Dictionary<decimal, string>();
+                    foreach (var user in users)
+                    {
+                        names[user.Id] = !string.IsNullOrWhiteSpace(user.NickName)
+                            ? user.NickName!
+                            : (!string.IsNullOrWhiteSpace(user.UserName) ? user.UserName! : user.UserCode ?? string.Empty);
+                    }
+
+                    foreach (var row in all)
+                    {
+                        if (row.DeletedId > 0 && names.TryGetValue(row.DeletedId, out var name))
+                        {
+                            row.DeletedBy = name;
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    // 降级：删除人留空，列表照常返回
+                    LogSaveHelper.LogSaveError(ex, "[降级] 垃圾站回填删除人昵称失败，本次列表的删除人列为空（不影响数据）");
+                }
             }
 
             var pageSize = request.PageSize <= 0 ? DefaultPageSize : Math.Min(request.PageSize, MaxPageSize);
@@ -187,6 +248,410 @@ namespace BaseCore.Base.Application.Controller
             result.Items = all.Skip((pageIndex - 1) * pageSize).Take(pageSize).ToList();
             return result;
         }
+
+        /// <summary>
+        /// 给「只有外键数字、没有任何文字列」的表拼一条人能看懂的展示文案
+        /// </summary>
+        /// <remarks>
+        /// <para>垃圾站的通用拼法只会取「编码/名称/账号/标题/主题/动作码」这些文字列，遇到纯外键表就只剩一串雪花 ID：
+        /// 用户看到「订阅人/角色 869618553028677 866370798604357」时既分不清是哪条订阅、也分不清订阅给了谁；
+        /// 「模板动作 869611896451141」同样只有父级 ID。这里按表名分派到各自的换名逻辑。</para>
+        /// <para>反查一律用 <see cref="DbScope.AllScopes{T}"/>（跨租户 + 含已软删）：父行本身也可能已经被软删，
+        /// 用默认过滤器查就查不到名字，等于白换。</para>
+        /// <para>**新增同类「纯外键表」时在这里加一个分支**，不要往 <c>labelColumns</c> 里塞 ID 列凑数。</para>
+        /// </remarks>
+        /// <returns>行主键 → 展示文案。不认识的实体返回空字典，调用方回落成通用拼法。</returns>
+        private Dictionary<decimal, string> BuildFriendlyLabels(RecycleTarget target, System.Data.DataTable table)
+        {
+            if (table.Rows.Count == 0)
+            {
+                return [];
+            }
+
+            if (string.Equals(target.EntityName, nameof(SysMessageSubscriptionTarget), StringComparison.OrdinalIgnoreCase))
+            {
+                return BuildSubscriptionTargetLabels(target, table);
+            }
+
+            if (string.Equals(target.EntityName, nameof(SysMessageTemplateAction), StringComparison.OrdinalIgnoreCase))
+            {
+                return BuildTemplateActionLabels(target, table);
+            }
+
+            if (string.Equals(target.EntityName, nameof(SysMessageSubscription), StringComparison.OrdinalIgnoreCase))
+            {
+                return BuildSubscriptionLabels(target, table);
+            }
+
+            return [];
+        }
+
+        /// <summary>读表里某一列的值（列名按不区分大小写匹配；DBNull 当 null）</summary>
+        private static object? CellValue(System.Data.DataTable table, System.Data.DataRow row, string? column)
+        {
+            if (string.IsNullOrWhiteSpace(column))
+            {
+                return null;
+            }
+
+            var col = table.Columns[column]
+                      ?? table.Columns.Cast<System.Data.DataColumn>()
+                          .FirstOrDefault(x => string.Equals(x.ColumnName, column, StringComparison.OrdinalIgnoreCase));
+
+            return col is null || row[col] is System.DBNull ? null : row[col];
+        }
+
+        /// <summary>订阅人/角色（<see cref="SysMessageSubscriptionTarget"/>）：「订阅名 · 用户/角色名」</summary>
+        private Dictionary<decimal, string> BuildSubscriptionTargetLabels(RecycleTarget target, System.Data.DataTable table)
+        {
+            var labels = new Dictionary<decimal, string>();
+
+            if (!target.Columns.TryGetValue("mstid", out var mstColumn)
+                || !target.Columns.TryGetValue("subscribertype", out var typeColumn)
+                || !target.Columns.TryGetValue("subscriberid", out var subjectColumn))
+            {
+                return labels;
+            }
+
+            object? Cell(System.Data.DataRow row, string? column) => CellValue(table, row, column);
+
+            // 先把要换名的 ID 一次收齐，避免逐行查库（垃圾站一次最多扫 2000 行）
+            var rows = new List<(decimal RowId, decimal MstId, int SubjectType, decimal SubjectId)>();
+            var userIds = new HashSet<decimal>();
+            var roleIds = new HashSet<decimal>();
+
+            foreach (System.Data.DataRow row in table.Rows)
+            {
+                var rowId = ToDecimal(Cell(row, target.IdColumn));
+                if (rowId <= 0)
+                {
+                    continue;
+                }
+
+                // 主体类型：0 用户 / 1 角色（见实体注释；非 0 一律按角色处理，历史脏数据也不会拼错成"用户"）
+                var subjectType = (int)ToDecimal(Cell(row, typeColumn));
+                var subjectId = ToDecimal(Cell(row, subjectColumn));
+                rows.Add((rowId, ToDecimal(Cell(row, mstColumn)), subjectType, subjectId));
+
+                if (subjectId > 0)
+                {
+                    if (subjectType == 0)
+                    {
+                        userIds.Add(subjectId);
+                    }
+                    else
+                    {
+                        roleIds.Add(subjectId);
+                    }
+                }
+            }
+
+            if (rows.Count == 0)
+            {
+                return labels;
+            }
+
+            var subscriptionLabels = ResolveSubscriptionLabels(rows.Select(x => x.MstId).Where(x => x > 0).Distinct().ToList());
+            var userLabels = ResolveUserLabels(userIds);
+            var roleLabels = ResolveRoleLabels(roleIds);
+
+            foreach (var (rowId, mstId, subjectType, subjectId) in rows)
+            {
+                var subscription = subscriptionLabels.TryGetValue(mstId, out var subscriptionName)
+                    ? subscriptionName
+                    : $"订阅#{mstId}";
+
+                var subject = subjectType == 0
+                    ? "用户：" + (userLabels.TryGetValue(subjectId, out var userName) ? userName : $"#{subjectId}")
+                    : "角色：" + (roleLabels.TryGetValue(subjectId, out var roleName) ? roleName : $"#{subjectId}");
+
+                labels[rowId] = $"订阅：{subscription} · {subject}";
+            }
+
+            return labels;
+        }
+
+        /// <summary>模板动作（<see cref="SysMessageTemplateAction"/>）：「模板名 · 动作码」</summary>
+        private Dictionary<decimal, string> BuildTemplateActionLabels(RecycleTarget target, System.Data.DataTable table)
+        {
+            var labels = new Dictionary<decimal, string>();
+
+            if (!target.Columns.TryGetValue("mstid", out var mstColumn))
+            {
+                return labels;
+            }
+
+            var actionColumn = target.Columns.TryGetValue("actioncode", out var actionName) ? actionName : null;
+            var rows = table.Rows.Cast<System.Data.DataRow>()
+                .Select(row => (
+                    RowId: ToDecimal(CellValue(table, row, target.IdColumn)),
+                    TemplateId: ToDecimal(CellValue(table, row, mstColumn)),
+                    ActionCode: CellValue(table, row, actionColumn)?.ToString()))
+                .Where(x => x.RowId > 0)
+                .ToList();
+
+            var templateLabels = ResolveTemplateLabels(rows.Select(x => x.TemplateId).Where(x => x > 0).Distinct().ToList());
+
+            foreach (var (rowId, templateId, actionCode) in rows)
+            {
+                var templateName = templateLabels.TryGetValue(templateId, out var name) ? name : $"#{templateId}";
+                labels[rowId] = string.IsNullOrWhiteSpace(actionCode)
+                    ? $"模板：{templateName}"
+                    : $"模板：{templateName} · 动作：{actionCode}";
+            }
+
+            return labels;
+        }
+
+        /// <summary>订阅（<see cref="SysMessageSubscription"/>）：「订阅名（模板名） · 动作码」</summary>
+        private Dictionary<decimal, string> BuildSubscriptionLabels(RecycleTarget target, System.Data.DataTable table)
+        {
+            var labels = new Dictionary<decimal, string>();
+
+            var templateColumn = target.Columns.TryGetValue("templateid", out var templateName) ? templateName : null;
+            var actionColumn = target.Columns.TryGetValue("actioncode", out var actionName) ? actionName : null;
+
+            var rows = table.Rows.Cast<System.Data.DataRow>()
+                .Select(row => (
+                    RowId: ToDecimal(CellValue(table, row, target.IdColumn)),
+                    TemplateId: ToDecimal(CellValue(table, row, templateColumn)),
+                    ActionCode: CellValue(table, row, actionColumn)?.ToString()))
+                .Where(x => x.RowId > 0)
+                .ToList();
+
+            var templateLabels = ResolveTemplateLabels(rows.Select(x => x.TemplateId).Where(x => x > 0).Distinct().ToList());
+
+            foreach (var (rowId, templateId, actionCode) in rows)
+            {
+                var name = templateLabels.TryGetValue(templateId, out var template)
+                    ? template
+                    : $"#{templateId}";
+
+                labels[rowId] = string.IsNullOrWhiteSpace(actionCode)
+                    ? $"订阅：{name}"
+                    : $"订阅：{name} · 动作：{actionCode}";
+            }
+
+            return labels;
+        }
+
+        /// <summary>模板ID → 展示名（Name 优先，其次 Code）</summary>
+        private Dictionary<decimal, string> ResolveTemplateLabels(List<decimal> templateIds)
+        {
+            var result = new Dictionary<decimal, string>();
+            if (templateIds.Count == 0)
+            {
+                return result;
+            }
+
+            try
+            {
+                var templates = Db.Queryable<SysMessageTemplate>()
+                    .AllScopes()
+                    .Where(x => templateIds.Contains(x.Id))
+                    .Select(x => new SysMessageTemplate { Id = x.Id, Name = x.Name, Code = x.Code })
+                    .ToList();
+
+                foreach (var template in templates)
+                {
+                    if (template.Id <= 0)
+                    {
+                        continue;
+                    }
+
+                    var name = !string.IsNullOrWhiteSpace(template.Name) ? template.Name : template.Code;
+                    if (!string.IsNullOrWhiteSpace(name))
+                    {
+                        result[template.Id] = name!;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                LogSaveHelper.LogSaveError(ex, "[降级] 垃圾站反查消息模板名称失败，本次展示回落成 ID");
+            }
+
+            return result;
+        }
+
+        /// <summary>订阅ID → 展示名（模板名称，模板已删时回落到 #ID）</summary>
+        private Dictionary<decimal, string> ResolveSubscriptionLabels(List<decimal> subscriptionIds)
+        {
+            var result = new Dictionary<decimal, string>();
+            if (subscriptionIds.Count == 0)
+            {
+                return result;
+            }
+
+            try
+            {
+                var subscriptions = Db.Queryable<SysMessageSubscription>()
+                    .AllScopes()
+                    .Where(x => subscriptionIds.Contains(x.Id))
+                    .Select(x => new SysMessageSubscription
+                    {
+                        Id = x.Id,
+                        TemplateId = x.TemplateId
+                    })
+                    .ToList();
+
+                var templateNames = ResolveTemplateLabels(
+                    subscriptions.Select(x => x.TemplateId).Where(x => x > 0).Distinct().ToList());
+
+                foreach (var subscription in subscriptions)
+                {
+                    var name = templateNames.TryGetValue(subscription.TemplateId, out var templateName)
+                        ? templateName
+                        : (subscription.TemplateId > 0 ? $"#{subscription.TemplateId}" : null);
+
+                    if (!string.IsNullOrWhiteSpace(name))
+                    {
+                        result[subscription.Id] = name!;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                // 降级：名字查不出来就回落到「订阅#ID」，列表本身不能因为换名失败而整体报错
+                LogSaveHelper.LogSaveError(ex, "[降级] 垃圾站反查订阅名称失败，本次展示回落成订阅ID");
+            }
+
+            return result;
+        }
+
+        /// <summary>用户ID → 昵称 / 账号 / 工号（与列表页审计人、删除人同一套取值顺序）</summary>
+        private Dictionary<decimal, string> ResolveUserLabels(HashSet<decimal> userIds)
+        {
+            var result = new Dictionary<decimal, string>();
+            if (userIds.Count == 0)
+            {
+                return result;
+            }
+
+            try
+            {
+                var users = Db.Queryable<SysUser>()
+                    .AllScopes()
+                    .Where(x => userIds.Contains(x.Id))
+                    .Select(x => new SysUser { Id = x.Id, NickName = x.NickName, UserName = x.UserName, UserCode = x.UserCode })
+                    .ToList();
+
+                foreach (var user in users)
+                {
+                    if (user.Id <= 0)
+                    {
+                        continue;
+                    }
+
+                    var name = !string.IsNullOrWhiteSpace(user.NickName)
+                        ? user.NickName!
+                        : (!string.IsNullOrWhiteSpace(user.UserName) ? user.UserName! : user.UserCode);
+
+                    if (!string.IsNullOrWhiteSpace(name))
+                    {
+                        result[user.Id] = name!;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                LogSaveHelper.LogSaveError(ex, "[降级] 垃圾站反查用户昵称失败，本次展示回落成用户ID");
+            }
+
+            return result;
+        }
+
+        /// <summary>角色ID → 角色名称</summary>
+        private Dictionary<decimal, string> ResolveRoleLabels(HashSet<decimal> roleIds)
+        {
+            var result = new Dictionary<decimal, string>();
+            if (roleIds.Count == 0)
+            {
+                return result;
+            }
+
+            try
+            {
+                var roles = Db.Queryable<SysRole>()
+                    .AllScopes()
+                    .Where(x => roleIds.Contains(x.Id))
+                    .Select(x => new SysRole { Id = x.Id, Name = x.Name })
+                    .ToList();
+
+                foreach (var role in roles)
+                {
+                    if (role.Id > 0 && !string.IsNullOrWhiteSpace(role.Name))
+                    {
+                        result[role.Id] = role.Name!;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                LogSaveHelper.LogSaveError(ex, "[降级] 垃圾站反查角色名称失败，本次展示回落成角色ID");
+            }
+
+            return result;
+        }
+
+        /// <summary>
+        /// 导出当前筛选条件下的已删除数据（Excel）
+        /// </summary>
+        /// <remarks>
+        /// <para>列固定为「模块名称 / 主键 / 内容 / 删除人 / 删除时间」，与弹窗里看到的列一一对应：
+        /// 用户导出就是为了拿去找人核对或交给开发恢复，字段对不上等于白导。</para>
+        /// <para>复用 <see cref="List"/> 的分页逻辑逐页取（每页 50 条、总量仍受 <see cref="MaxScanRows"/> 约束），
+        /// 这样关键字过滤、租户范围、删除人回填只有一份实现，改一处两端同时生效。</para>
+        /// <para>权限码 <c>ui_recycle:export</c> 在 <c>JwtHandler.CustomActionPermissions</c> 里显式登记。</para>
+        /// </remarks>
+        [HttpPost]
+        public async Task<IActionResult> Export(UiRecycleQueryDto? request = null)
+        {
+            request ??= new UiRecycleQueryDto();
+
+            var rows = new List<UiRecycleRowDto>();
+            var pageIndex = 1;
+            UiRecycleListOutDto? page;
+            do
+            {
+                page = List(new UiRecycleQueryDto
+                {
+                    Entity = request.Entity,
+                    Module = request.Module,
+                    Keyword = request.Keyword,
+                    PageIndex = pageIndex,
+                    PageSize = MaxPageSize
+                });
+
+                if (!page.Enabled)
+                {
+                    throw Oops.Oh("垃圾站未开启，请先到「系统配置」打开开关。");
+                }
+
+                rows.AddRange(page.Items);
+                pageIndex++;
+            }
+            while (pageIndex <= page.TotalPages);
+
+            var moduleName = string.IsNullOrWhiteSpace(page.ModuleName) ? request.Entity : page.ModuleName;
+            var data = rows.Select(x => new Dictionary<string, object>
+            {
+                ["模块名称"] = x.ModuleName ?? moduleName ?? string.Empty,
+                ["主键"] = x.Id.ToString(CultureInfo.InvariantCulture),
+                ["内容"] = x.Summary ?? string.Empty,
+                ["删除人"] = string.IsNullOrWhiteSpace(x.DeletedBy) ? "—" : x.DeletedBy!,
+                ["删除时间"] = (x.UpdatedTime ?? x.CreatedTime)?.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) ?? string.Empty
+            }).ToList();
+
+            using var stream = new MemoryStream();
+            await MiniExcel.SaveAsAsync(stream, data, excelType: ExcelType.XLSX, printHeader: true);
+
+            var fileName = $"{moduleName}-垃圾站-{DateTime.Now:yyyyMMddHHmmss}.xlsx";
+            return new FileContentResult(stream.ToArray(), ExcelContentType) { FileDownloadName = fileName };
+        }
+
+        /// <summary>Excel 的 Content-Type（浏览器据此直接用 Excel 打开下载文件）</summary>
+        private const string ExcelContentType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
         /// <summary>
         /// 恢复选中的行：把 <c>ISDELETED</c> 改回 false

@@ -1,4 +1,4 @@
-using BaseCore.DBCore.Domain;
+﻿using BaseCore.DBCore.Domain;
 
 using BaseCore.Redis;
 using Furion;
@@ -21,7 +21,7 @@ namespace BaseCore
     {
         private const string LoginCacheKeyPrefix = "LoginCache:";
         private int CacheExpirationMinutes = 120; // 登录缓存过期时间，单位为分钟
-        private readonly SysOnlineService SysOnlineService;
+        private readonly IOnlineSessionGateway OnlineSession;
         private readonly UserContextService UserContextService;
 
         /// <summary>
@@ -32,11 +32,11 @@ namespace BaseCore
         /// 由 <see cref="ResolveSegment"/> 从令牌的 <see cref="TokenEnum.LoginSessionId"/> claim 里取。
         /// </remarks>
         public string? KeySegment { get; set; }
-        public LoginCacheService(SysOnlineService sysOnlineService,
+        public LoginCacheService(IOnlineSessionGateway onlineSession,
             UserContextService UserContextService) : base(AppSettingsConfigHelper.LoginDb)
         {
             this.UserContextService = UserContextService;
-            SysOnlineService = sysOnlineService;
+            OnlineSession = onlineSession;
             var cacheTime = JWTConfigHelper.RedisExpiredTime;
             if (cacheTime > 0)
             {
@@ -92,7 +92,7 @@ namespace BaseCore
                     return;
                 }
 
-                await SysOnlineService.UpdLastActiveAsync(onlineId);
+                await OnlineSession.UpdLastActiveAsync(onlineId);
             }
             catch (Exception ex)
             {
@@ -243,7 +243,7 @@ namespace BaseCore
 
             if (onlineId > 0)
             {
-                await SysOnlineService.Offline(onlineId);
+                await OnlineSession.OfflineAsync(onlineId);
                 return true;
             }
 
@@ -252,7 +252,7 @@ namespace BaseCore
             var sessionId = ResolveSegment();
             if (!string.IsNullOrWhiteSpace(sessionId))
             {
-                await SysOnlineService.OfflineBySessionAsync(UserContextService.TenantId, UserContextService.UserId, UserContextService.DeviceType, sessionId);
+                await OnlineSession.OfflineBySessionAsync(UserContextService.TenantId, UserContextService.UserId, UserContextService.DeviceType, sessionId);
             }
 
             return true;
@@ -265,7 +265,7 @@ namespace BaseCore
         /// <returns>缓存数据</returns>
         public async Task<bool> CheckIsUserOnline(decimal id)
         {
-            return await SysOnlineService.CheckIdExistAsync(id);
+            return await OnlineSession.CheckIdExistAsync(id);
         }
 
         /// <summary>
@@ -275,7 +275,7 @@ namespace BaseCore
         /// <returns>缓存数据</returns>
         public async Task<SysOnlineOutDto> GetOnlineById(decimal id)
         {
-            return await SysOnlineService.GetByIdAsync(id);
+            return await OnlineSession.GetByIdAsync(id);
         }
 
         #endregion
@@ -307,7 +307,7 @@ namespace BaseCore
                 if (refreshLimit > 0 && rfTokenNums > refreshLimit)
                 {
                     // 清空缓存和在线登录表
-                    SysOnlineService.Offline(onlineId);
+                    _ = OnlineSession.OfflineAsync(onlineId);
                     RedisDb.KeyDelete(key);
                     LogSaveHelper.LogSysData($"强制下线", $"用户({UserContextService.UserId})，设备({UserContextService.DeviceType})Token缓存刷新次数({refreshLimit})到期，强制下线");
                     return false;
@@ -319,7 +319,7 @@ namespace BaseCore
                 Dictionary<string, string> args = new Dictionary<string, string>();
                 args.Add(TokenEnum.Token, token);
                 args.Add(TokenEnum.RefreshToken, refreshAccessToken);
-                args.Add(TokenEnum.RefreshTokenTime, SysOnlineService.Db.GetDate().ToDString());
+                args.Add(TokenEnum.RefreshTokenTime, OnlineSession.GetDatabaseTime().ToDString());
 
                 HashSetBatch(key, args);
 
@@ -327,7 +327,7 @@ namespace BaseCore
 
                 // 更新在线用户表Token
                 // var onlineId = HashGet(key, TokenEnum.OnlineId);
-                SysOnlineService.UpdToken(onlineId.ToDecimal(), token, refreshAccessToken);
+                _ = OnlineSession.UpdTokenAsync(onlineId.ToDecimal(), token, refreshAccessToken);
             }
 
             return true;
@@ -358,7 +358,7 @@ namespace BaseCore
                 // 更新在线用户表Token
                 var onlineId = HashGet(key, TokenEnum.OnlineId);
                 await SetKeyExpiryAsync(key, CacheExpirationMinutes * 60);
-                await SysOnlineService.UpdTokenAsync(onlineId.ToDecimal(), token, refreshAccessToken);
+                await OnlineSession.UpdTokenAsync(onlineId.ToDecimal(), token, refreshAccessToken);
             }
 
             return true;
@@ -396,7 +396,7 @@ namespace BaseCore
             {
                 [TokenEnum.Token] = token,
                 [TokenEnum.RefreshToken] = refreshToken ?? string.Empty,
-                [TokenEnum.RefreshTokenTime] = SysOnlineService.Db.GetDate().ToDString()
+                [TokenEnum.RefreshTokenTime] = OnlineSession.GetDatabaseTime().ToDString()
             };
 
             await HashSetBatchAsync(key, args);
@@ -407,14 +407,14 @@ namespace BaseCore
                 var onlineId = RedisDb.HashGetField<decimal>(key, TokenEnum.OnlineId);
                 if (onlineId > 0)
                 {
-                    await SysOnlineService.UpdTokenAsync(onlineId, token, refreshToken ?? string.Empty);
+                    await OnlineSession.UpdTokenAsync(onlineId, token, refreshToken ?? string.Empty);
                 }
                 else
                 {
                     // 老会话的登录缓存里没带在线行主键：按「租户 + 用户 + 设备 + 会话段」兜底。
                     // 少了这步，刷新令牌之后 SYS_ONLINE 里还是旧令牌，
                     // 「在线用户」按新令牌查不到这次会话，看着像刷新没生效。
-                    await SysOnlineService.UpdTokenBySessionAsync(tenantId, userId, deviceType, segment, token, refreshToken ?? string.Empty);
+                    await OnlineSession.UpdTokenBySessionAsync(tenantId, userId, deviceType, segment, token, refreshToken ?? string.Empty);
                 }
             }
             catch (Exception ex)
@@ -723,13 +723,65 @@ namespace BaseCore
 
                 if (cache?.OnlineId > 0)
                 {
-                    await SysOnlineService.Offline(cache.OnlineId);
+                    await OnlineSession.OfflineAsync(cache.OnlineId);
                 }
 
                 revoked++;
             }
 
             return revoked;
+        }
+
+        /// <summary>
+        /// 把某账号所有在线会话里的权限码刷成最新（角色授权变更后立即生效）
+        /// </summary>
+        /// <remarks>
+        /// <para>
+        /// 接口级授权只比对登录缓存里的权限码快照（<c>JwtHandler</c> 不查库），所以角色授权一改，
+        /// 已登录用户的会话必须就地刷新，否则要等重新登录才生效——用户看到的报错是
+        /// 「未授权访问接口 sys_print_template:upd，请联系管理员授权」，而库里其实已经授权了。
+        /// 权限回收同理：不刷新等于旧会话还能继续用被收回的权限。
+        /// </para>
+        /// <para>
+        /// 只改 <c>PermissionCodes</c> 一个字段：整条缓存重写会顺带重置滑动过期时间，
+        /// 也会把并发写入的令牌/在线行覆盖回旧值（见 <c>HashUpdateJsonFieldAsync</c> 的说明）。
+        /// </para>
+        /// </remarks>
+        /// <param name="tenantId">租户编码（平台管理为 PLATFORM）</param>
+        /// <param name="userId">用户主键</param>
+        /// <param name="permissionCodes">最新权限码（可空，空表示该账号已无任何授权）</param>
+        /// <returns>被刷新的会话数量</returns>
+        public async Task<int> RefreshUserPermissionCodesAsync(string tenantId, decimal userId, IEnumerable<string>? permissionCodes)
+        {
+            if (string.IsNullOrWhiteSpace(tenantId) || userId <= 0)
+            {
+                return 0;
+            }
+
+            var codes = (permissionCodes ?? Enumerable.Empty<string>())
+                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .Select(x => x!.Trim())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            var updated = 0;
+
+            foreach (var deviceType in Enum.GetValues<DeviceTypeEnum>())
+            {
+                foreach (var key in await GetUserSessionKeysAsync(tenantId, userId, deviceType))
+                {
+                    // 历史键（没有会话段）可能根本不存在，KeyExists 先挡掉，避免白白造出一条空 Hash
+                    if (!await RedisDb.KeyExistsAsync(key))
+                    {
+                        continue;
+                    }
+
+                    await RedisDb.HashUpdateJsonFieldAsync(key, nameof(LoginCacheDto.PermissionCodes), codes);
+                    updated++;
+                }
+            }
+
+            return updated;
         }
 
     }

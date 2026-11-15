@@ -1,10 +1,10 @@
-using BaseCore.DBCore.Model;
+﻿using BaseCore.DBCore.Model;
 using BaseCore.DBCore.ViewModel;
 using Furion.FriendlyException;
 using Microsoft.Extensions.DependencyInjection;
 using SqlSugar;
 
-namespace BaseCore.Base.Application.Controller
+namespace BaseCore.Biz.Application.Controller
 {
     /// <summary>
     /// 在线用户：平台看平台自己的在线用户（SYS_ONLINE.TENANTID = PLATFORM），租户看本租户的在线用户。
@@ -21,7 +21,7 @@ namespace BaseCore.Base.Application.Controller
     public class UiOnlineUserController(ISqlSugarClient Db, LoginCacheService LoginCacheService, IServiceProvider Provider) : IDynamicApiController
     {
         /// <summary>
-        /// 当前作用域的在线用户（分页：默认每页 10 条，最多 200 条）
+        /// 当前作用域的在线用户（分页：默认每页 15 条，最多 200 条）
         /// </summary>
         [HttpPost]
         public async Task<UiOnlineUserPageOutDto> List(UiOnlineUserQueryDto? request = null)
@@ -33,7 +33,7 @@ namespace BaseCore.Base.Application.Controller
             var scope = CurrentScope();
 
             var pageIndex = request.PageIndex <= 0 ? 1 : request.PageIndex;
-            var pageSize = request.PageSize <= 0 ? 10 : Math.Min(request.PageSize, 200);
+            var pageSize = request.PageSize <= 0 ? 15 : Math.Min(request.PageSize, 200);
 
             // 自愈：老版本把「设备索引 2 小时就过期 / 索引还没写好」误判成「已登出」，
             // 把正常在线的行置成了 Offline，而这一行再也不会自己回到 Online，

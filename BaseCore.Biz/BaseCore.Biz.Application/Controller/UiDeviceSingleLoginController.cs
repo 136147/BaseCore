@@ -1,9 +1,9 @@
-using BaseCore.Base.Domain;
+﻿using BaseCore.Base.Domain;
 using BaseCore.DBCore.Model;
 using SqlSugar;
 using Yitter.IdGenerator;
 
-namespace BaseCore.Base.Application.Controller
+namespace BaseCore.Biz.Application.Controller
 {
     /// <summary>
     /// 设备单点登录开关（只有平台一行：SYS_CONFIG 的 sys.deviceLogin / PLATFORM）。
