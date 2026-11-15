@@ -1,9 +1,15 @@
 @page "/admin/plat/ops/job-log"
+@inject UiApiClient Api
 
 <PageTitle>任务执行日志（全租户）</PageTitle>
 
+@*
+    「归属」列：执行明细是跨租户的（同一张表里混着各租户的任务日志），
+    只显示 TenantId 编码分不清是谁的，所以多一列「归属」+ 同名查询下拉：
+    实体列仍是 tenantId（网格查询行只认真实列），显示名走 CellTemplates，候选走 FilterOptionSources。
+*@
 <EntityCrud Title="任务执行日志（全租户）"
-            Description="跨租户查看定时任务的执行明细，用于判断某个任务是不是整体在失败。明细由调度服务写入，平台侧只读。"
+            Description="跨租户查看定时任务的执行明细，用于判断某个任务是不是整体在失败。第一列「归属」标明这条明细属于哪个租户（或平台）；明细由调度服务写入，平台侧只读。"
             Controller="PlatJobLog"
             Entity="SysJobLog"
             PermissionPrefix="plat_job_log"
@@ -14,14 +20,40 @@
             AllowEdit="false"
             AllowDelete="false"
             AllowRecycle="false"
-            Fields="@Columns" />
+            Fields="@_columns"
+            FilterOptionSources="@_tenantOptions.Filters"
+            CellTemplates="@_cellTemplates" />
 
 @code {
-    private static readonly string[] Columns =
+    /// <summary>实际列规格：平台页在最前面插「归属」，其余与实体的执行明细列一致。</summary>
+    private string[] _columns = [];
+
+    /// <summary>「归属」列的下拉候选（平台项 + 所有租户），拉不到就退化成文本筛选。</summary>
+    private TenantOptions _tenantOptions = TenantOptions.Empty;
+
+    private readonly Dictionary<string, RenderFragment<Dictionary<string, JsonElement>>> _cellTemplates = new();
+
+    private static readonly string[] BaseColumns =
     {
-        "tenantId|租户", "jobCode|任务编码", "jobName|任务名称", "triggerType|触发方式",
+        "jobCode|任务编码", "jobName|任务名称", "triggerType|触发方式|select|||||dict:JOB_TRIGGER_TYPE",
         "startTime|开始时间", "endTime|结束时间", "durationMs|耗时(毫秒)",
         "statusCode|HTTP 状态", "isSuccess|成功|bool",
         "fullUrl|完整请求地址", "requestParams|传入参数", "message|结果说明"
     };
+
+    protected override async Task OnInitializedAsync()
+    {
+        BuildColumns();
+        _cellTemplates[UiTenantOptions.Column] = row => @<text>
+            <span class="bc-tenant-badge">@_tenantOptions.Label(ReadText(row, "tenantName"), ReadText(row, UiTenantOptions.Column))</span>
+        </text>;
+
+        _tenantOptions = await UiTenantOptions.LoadAsync(Api, "/api/PlatJobLog/Tenants");
+    }
+
+    private void BuildColumns()
+        => _columns = new[] { "tenantId|归属|select" }.Concat(BaseColumns).ToArray();
+
+    private static string? ReadText(Dictionary<string, JsonElement> row, string name)
+        => row.TryGetValue(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 }

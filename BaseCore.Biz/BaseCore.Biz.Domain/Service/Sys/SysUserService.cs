@@ -501,8 +501,11 @@ namespace BaseCore.Biz.Domain
         /// 把用户主键翻译成“昵称(账号)”，供网格「详情」弹窗显示创建人/修改人
         /// </summary>
         /// <remarks>
-        /// 走的是和列表相同的租户范围过滤：租户管理员看不到别的租户（含平台账号）的名字，
-        /// 翻译不到的主键前端会原样显示主键值，不会泄露越界账号。
+        /// 只按主键精确取、只回昵称与账号（不做列表/前缀查询，没法用来枚举账号）；
+        /// 但**不再套租户范围**：详情里那一行很可能是平台管理员、超级管理员（<c>TenantId</c> 为空）
+        /// 甚至别的租户的人创建的，套了 <c>ApplyTenantScope</c> 就永远翻译不出来，
+        /// 详情弹窗里「创建人/修改人」两行直接消失。口径与列表侧
+        /// <see cref="BaseServiceT{TDb,TSave,TOut,TSearch}.FillAuditNamesAsync"/> 保持一致。
         /// </remarks>
         public async Task<Dictionary<decimal, string>> GetDisplayNamesAsync(IdsRequest request)
         {
@@ -518,11 +521,8 @@ namespace BaseCore.Biz.Domain
                 return result;
             }
 
-            var isPlatformUser = App.User?.HasClaim(TokenEnum.IsPlatformUser, "true") ?? false;
-            var users = await ApplyTenantScope(DbNow.Queryable<SysUser>().NotDel(), true)
+            var users = await DbNow.Queryable<SysUser>().ForPlatform().NotDel()
                 .Where(x => ids.Contains(x.Id))
-                .WhereIF(!isPlatformUser, x => x.UserType != SysUserTypeEnum.PlatformAdmin
-                    && x.UserType != SysUserTypeEnum.SuperAdmin)
                 .Select(x => new SysUser { Id = x.Id, UserCode = x.UserCode, NickName = x.NickName, UserName = x.UserName })
                 .ToListAsync();
 

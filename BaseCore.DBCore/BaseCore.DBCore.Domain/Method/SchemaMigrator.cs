@@ -145,7 +145,7 @@ namespace BaseCore.DBCore.Method
         public static string GetDialectFolder(DbType dbType) => dbType switch
         {
             DbType.PostgreSQL => "postgresql",
-            DbType.MySql => "mysql",
+            DbType.MySql or DbType.MySqlConnector => "mysql",
             DbType.SqlServer => "sqlserver",
             DbType.Oracle => "oracle",
             DbType.Sqlite => "sqlite",

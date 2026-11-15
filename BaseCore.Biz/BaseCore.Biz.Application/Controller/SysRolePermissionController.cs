@@ -5,14 +5,10 @@ namespace BaseCore.Biz.Application.Controller
 	/// 角色权限服务
 	/// </summary>
 	[ApiDescriptionSettings("系统服务")]
-	public class SysRolePermissionController : IBaseMstTController<SysRolePermissionListSaveDto<SysRolePermissionSaveDto>, SysRolePermissionSaveDto, SysRolePermissionOutDto, SysRolePermissionSearchDto>
+	public class SysRolePermissionController(
+		ISysRolePermissionService SysRolePermissionService,
+		ILoginPermissionCache LoginPermissionCache) : IBaseMstTController<SysRolePermissionListSaveDto<SysRolePermissionSaveDto>, SysRolePermissionSaveDto, SysRolePermissionOutDto, SysRolePermissionSearchDto>
 	{
-		private readonly ISysRolePermissionService SysRolePermissionService;
-
-		public SysRolePermissionController(ISysRolePermissionService SysRolePermissionService)
-		{
-			this.SysRolePermissionService = SysRolePermissionService;
-		}
 
         /// <summary>
         /// 新增
@@ -54,7 +50,15 @@ namespace BaseCore.Biz.Application.Controller
 		[HttpPost]
 		public async Task<bool> SaveMst(SysRolePermissionListSaveDto<SysRolePermissionSaveDto> data)
 		{
-			return await SysRolePermissionService.SaveMst(data);
+			var ok = await SysRolePermissionService.SaveMst(data);
+
+			if (ok && data.MstId > 0)
+			{
+				// 授权行改了就要刷「这个角色下用户」的登录缓存，否则他们得重新登录才能拿到新权限
+				await LoginPermissionCache.RefreshByRoleAsync(data.MstId);
+			}
+
+			return ok;
 		}
 
 		/// <summary>
@@ -81,7 +85,16 @@ namespace BaseCore.Biz.Application.Controller
 		[HttpPost]
 		public async Task<bool> SaveAuthorizeMenus(RoleAuthorizeSaveDto data)
 		{
-			return await SysRolePermissionService.SaveRoleAuthorizeAsync(data);
+			var ok = await SysRolePermissionService.SaveRoleAuthorizeAsync(data);
+
+			if (ok && data is not null && data.RoleId > 0)
+			{
+				// 授权是「登录时快照」的：保存后立即刷新该角色下所有用户已登录会话里的权限码，
+				// 否则被授权的用户会继续收到「未授权访问接口 xxx」的 403，直到重新登录。
+				await LoginPermissionCache.RefreshByRoleAsync(data.RoleId);
+			}
+
+			return ok;
 		}
 
 		/// <summary>

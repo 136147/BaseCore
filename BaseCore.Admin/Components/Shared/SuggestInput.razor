@@ -1,0 +1,147 @@
+@*
+    可搜索输入框：框内带清除按钮，候选列表自绘（固定限高 + 内部滚动）。
+
+    为什么不用原生 <datalist>：
+    - 它的下拉面板高度由浏览器自己算，候选一多就铺满整个视口，选起来很别扭；
+    - 面板里的行高、滚动条、最大高度都没法用 CSS 控制；
+    - 框内也加不了清除按钮（清除按钮要绝对定位到输入框里，得自己包一层）。
+    消息模板的「按钮动作」、消息订阅的「订阅人 / 消息模板」都是上百条候选，所以统一用这个控件。
+
+    用法：
+        <SuggestInput Options="@_names" @bind-Value="_text" Placeholder="输入名称搜索，或从下拉里选" />
+
+    约束：
+    - Value / ValueChanged 走双向绑定（受控输入）；页面在选中后立刻能拿到新文本做解析；
+    - 候选在客户端按「包含」过滤（Options 由页面一次性取回，不要每敲一个字发一次请求）；
+    - 选中用 mousedown（不是 click）：input 先触发 blur，用 click 的话面板已经关了，选不中。
+*@
+<div class="bc-suggest">
+    <ClearableField HasValue="@(!string.IsNullOrWhiteSpace(Value))" OnClear="ClearAsync" WrapClass="@WrapClass">
+        <input class="form-control" type="text"
+               value="@Value"
+               placeholder="@Placeholder"
+               autocomplete="off"
+               @oninput="OnInputAsync"
+               @onfocus="OpenPanel"
+               @onblur="ClosePanel"
+               @onkeydown="OnKeyDownAsync" />
+    </ClearableField>
+
+    @if (_open)
+    {
+        <div class="bc-suggest-panel" role="listbox">
+            @if (Matches.Count == 0)
+            {
+                <div class="bc-suggest-empty">没有匹配项，可以直接填写</div>
+            }
+            else
+            {
+                @foreach (var option in Matches)
+                {
+                    var current = option;
+                    <button type="button" class="bc-suggest-item" role="option"
+                            title="@current"
+                            @onmousedown:preventDefault
+                            @onmousedown="() => PickAsync(current)">@current</button>
+                }
+            }
+        </div>
+    }
+</div>
+
+@code {
+    /// <summary>当前文本（受控：父组件的状态是唯一数据源）</summary>
+    [Parameter]
+    public string? Value { get; set; }
+
+    /// <summary>文本变化回传</summary>
+    [Parameter]
+    public EventCallback<string?> ValueChanged { get; set; }
+
+    /// <summary>候选全集；页面一次性取回，控件内部按「包含」过滤</summary>
+    [Parameter]
+    public IReadOnlyList<string>? Options { get; set; }
+
+    /// <summary>输入框占位文案</summary>
+    [Parameter]
+    public string? Placeholder { get; set; }
+
+    /// <summary>透传到 ClearableField 外壳上的类名</summary>
+    [Parameter]
+    public string? WrapClass { get; set; }
+
+    /// <summary>
+    /// 面板里最多渲染多少条：候选几百条时不必全画出来。
+    /// <c>&lt;= 0</c> 表示不限制（按钮动作这类需要完整候选的场景用），订阅人这种大列表保持默认 80。
+    /// </summary>
+    [Parameter]
+    public int MaxSuggestions { get; set; } = 80;
+
+    private bool _open;
+
+    /// <summary>过滤后的候选：空文本给前 N 条，否则按包含匹配</summary>
+    private List<string> Matches
+    {
+        get
+        {
+            var options = Options;
+            if (options is null || options.Count == 0)
+            {
+                return new List<string>();
+            }
+
+            // 空文本给全部（或前 N 条），否则按包含匹配
+            var keyword = Value?.Trim();
+            var matched = string.IsNullOrWhiteSpace(keyword)
+                ? options
+                : options.Where(x => x.Contains(keyword, StringComparison.OrdinalIgnoreCase));
+
+            return MaxSuggestions > 0
+                ? matched.Take(MaxSuggestions).ToList()
+                : matched.ToList();
+        }
+    }
+
+    private void OpenPanel() => _open = true;
+
+    private void ClosePanel() => _open = false;
+
+    private async Task OnInputAsync(ChangeEventArgs args)
+    {
+        _open = true;
+        await ValueChanged.InvokeAsync(args.Value?.ToString());
+    }
+
+    private async Task PickAsync(string option)
+    {
+        _open = false;
+        await ValueChanged.InvokeAsync(option);
+    }
+
+    private async Task ClearAsync()
+    {
+        _open = false;
+        await ValueChanged.InvokeAsync(null);
+    }
+
+    private async Task OnKeyDownAsync(KeyboardEventArgs args)
+    {
+        if (args.Key == "Escape")
+        {
+            _open = false;
+            return;
+        }
+
+        if (args.Key != "Enter" || !_open)
+        {
+            return;
+        }
+
+        // 回车 = 选中第一条匹配项（光标已经在候选里时不用再去点）
+        var first = Matches.FirstOrDefault();
+        if (first is not null)
+        {
+            await PickAsync(first);
+        }
+    }
+}

@@ -1,0 +1,183 @@
+@page "/admin/plat/file"
+@inject UiApiClient Api
+@inject UiPermissionService Permissions
+@inject NavigationManager Navigation
+@inject UiToastService Toast
+
+@*
+    平台「文件管理」：与租户侧 /admin/file 是同一套后端（File 控制器 + SYS_FILE 元数据），
+    差别只有两点：
+    1. 权限码用控制器口径 file:*（平台菜单也按这套码授权，与租户侧同一套）；
+    2. 平台身份不过租户过滤器，所以能看到所有租户的文件，列里多一个「归属」。
+
+    不要为它单开 PlatFile 控制器：一旦按租户拆分，文件预览的 /admin/api/file/content 代理、
+    上传与删除都要各写一份，口径必然漂移。
+*@
+@if (_canUpload)
+{
+    <div class="bc-card">
+        <div class="bc-page-titles">
+            <h3>上传文件</h3>
+            <InfoHint Text="走 multipart/form-data 提交到 /api/File/Upload；平台身份上传的文件归属平台（TenantId 为空）。" />
+        </div>
+        <div class="bc-form-row">
+            <label>业务类型</label>
+            <input class="form-control" @bind="_bizType" placeholder="例如 avatar / contract" />
+        </div>
+        <div class="bc-form-row">
+            <label>存储方式</label>
+            <select class="form-control" @bind="_provider">
+                <option value="">跟随服务端配置</option>
+                <option value="Local">本地磁盘</option>
+                <option value="Minio">MinIO 对象存储</option>
+                <option value="AliyunOss">阿里云 OSS</option>
+                <option value="HuaweiObs">华为云 OBS</option>
+            </select>
+        </div>
+        <div class="bc-form-row">
+            <label>是否公开</label>
+            <select class="form-control" @bind="_isPublic">
+                <option value="false">私有（需登录访问）</option>
+                <option value="true">公开（可匿名访问）</option>
+            </select>
+        </div>
+        <InputFile OnChange="UploadAsync" class="form-control" />
+    </div>
+}
+
+<EntityCrud Title="文件管理"
+            Description="全平台 SYS_FILE 元数据（含各租户上传的文件）；私有文件匿名访问会返回 401。"
+            Controller="File"
+            Entity="SysFile"
+            PermissionPrefix="file"
+            SearchField="originalName"
+            SearchPlaceholder="按文件名模糊查询"
+            DeleteAction="Del"
+            RefreshKey="@_reloadToken.ToString()"
+            Fields="@Columns"
+            RowActions="@(_canPreview ? PreviewAction : null)"
+            AllowCreate="false"
+            AllowEdit="false" />
+
+@code {
+    private static readonly string[] Columns =
+    {
+        "originalName|文件名", "ext|扩展名", "size|大小(字节)", "bizType|业务类型",
+        "storageProvider|存储方式", "isPublic|是否公开|bool", "tenantId|归属",
+        "createdTime|上传时间|datetime", "url|访问地址"
+    };
+
+    private string? _bizType = "ui";
+    private string? _provider = string.Empty;
+    private string _isPublic = "true";
+    private int _reloadToken;
+
+    /// <summary>上传卡片是否有权限（平台菜单权限码 file:upload）</summary>
+    private bool _canUpload;
+
+    /// <summary>行内「预览」是否有权限（兼容 file:preview 与 file:list）</summary>
+    private bool _canPreview;
+
+    /// <inheritdoc />
+    protected override async Task OnInitializedAsync()
+    {
+        _canUpload = await Permissions.CanAsync("file", "upload") || await Permissions.CanAsync("file", "add");
+        _canPreview = await Permissions.CanAsync("file", "preview") || await Permissions.CanAsync("file", "list");
+    }
+
+    /// <summary>行内「预览」按钮：跳到平台侧预览页（区域守卫要求平台页在 /admin/**/plat 前缀下）</summary>
+    private RenderFragment<Dictionary<string, JsonElement>> PreviewAction => row =>
+        @<button type="button" class="btn btn-sm btn-outline-secondary"
+                data-action="preview"
+                @onclick="() => OpenPreview(row)">预览</button>;
+
+    private void OpenPreview(Dictionary<string, JsonElement> row)
+    {
+        if (!row.TryGetValue("id", out var value))
+        {
+            return;
+        }
+
+        var id = UiFieldCatalog.RawOf(value);
+        if (string.IsNullOrWhiteSpace(id))
+        {
+            return;
+        }
+
+        Navigation.NavigateTo("/admin/plat/file/preview/" + id);
+    }
+
+    private async Task UploadAsync(InputFileChangeEventArgs args)
+    {
+        var file = args.File;
+        if (file is null)
+        {
+            return;
+        }
+
+        Toast.Show("正在上传…", UiToastLevel.Info, 2);
+
+        var fields = new Dictionary<string, string>
+        {
+            ["bizType"] = _bizType ?? string.Empty,
+            ["isPublic"] = string.Equals(_isPublic, "true", StringComparison.OrdinalIgnoreCase) ? "true" : "false"
+        };
+
+        if (!string.IsNullOrWhiteSpace(_provider))
+        {
+            fields["provider"] = _provider;
+        }
+
+        await using var stream = file.OpenReadStream(maxAllowedSize: 64L * 1024 * 1024);
+        var result = await Api.PostFormAsync<JsonElement>("/api/File/Upload", fields, stream, file.Name, file.ContentType);
+        if (result.Succeeded)
+        {
+            Toast.Success($"上传成功：{ReadFileName(result.Data, file.Name)}（{FormatSize(ReadFileSize(result.Data, file.Size))}），已加入下方文件管理列表。");
+            _reloadToken++;
+        }
+    }
+
+    /// <summary>返回体里的原始文件名（取不到就用浏览器给的文件名）</summary>
+    private static string ReadFileName(JsonElement data, string fallback)
+    {
+        if (data.ValueKind == JsonValueKind.Object
+            && data.TryGetProperty("originalName", out var name)
+            && name.ValueKind == JsonValueKind.String
+            && !string.IsNullOrWhiteSpace(name.GetString()))
+        {
+            return name.GetString()!;
+        }
+
+        return fallback;
+    }
+
+    /// <summary>返回体里的文件大小（字节；取不到就用浏览器给的大小）</summary>
+    private static long ReadFileSize(JsonElement data, long fallback)
+    {
+        if (data.ValueKind == JsonValueKind.Object
+            && data.TryGetProperty("size", out var size)
+            && size.ValueKind == JsonValueKind.Number
+            && size.TryGetInt64(out var bytes))
+        {
+            return bytes;
+        }
+
+        return fallback;
+    }
+
+    /// <summary>字节数换成好读的单位</summary>
+    private static string FormatSize(long bytes)
+    {
+        if (bytes < 1024)
+        {
+            return bytes + " B";
+        }
+
+        if (bytes < 1024 * 1024)
+        {
+            return (bytes / 1024.0).ToString("0.#") + " KB";
+        }
+
+        return (bytes / 1024.0 / 1024.0).ToString("0.##") + " MB";
+    }
+}

@@ -32,8 +32,15 @@ else
             return;
         }
 
+        // 没登录（或会话刚过期）：送去登录页，登录后回原地址。
+        // 落点按「想进哪个区域」选：平台区（/admin/plat/**）要用隐藏的平台登录入口，
+        // 否则平台管理员会被送到租户登录页（用户报的「平台管理里登录过期后跳到租户登录界面」）。
+        // 这时是读不出身份的——主体已经没了，只能看地址。
         var relative = Navigation.ToBaseRelativePath(Navigation.Uri);
         var returnUrl = Uri.EscapeDataString("/" + relative);
-        Navigation.NavigateTo("/admin/login?returnUrl=" + returnUrl, forceLoad: true);
+        var loginPath = relative.StartsWith("admin/plat", StringComparison.OrdinalIgnoreCase)
+            ? "/admin/plat-login"
+            : "/admin/login";
+        Navigation.NavigateTo(loginPath + "?returnUrl=" + returnUrl, forceLoad: true);
     }
 }

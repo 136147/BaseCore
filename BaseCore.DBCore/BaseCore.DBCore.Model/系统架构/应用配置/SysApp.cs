@@ -35,6 +35,18 @@ namespace BaseCore.DBCore.Model
         public string? Url { get; set; }
 
         /// <summary>
+        /// 应用主页路径：外部应用「登录后直接进主页」时 302 到的页面（相对应用地址，必须以 / 开头；留空 = 站点根 /）。
+        /// </summary>
+        /// <remarks>
+        /// 外部服务（打印服务 5399 / 任务调度 5299）的登录页只把<b>应用编码</b>带到后台登录页
+        /// （<c>/admin/login?app=printhost</c>）。登录成功后后台按本应用的 <see cref="Url"/> 签票据，
+        /// 再 302 到「应用地址 + 本列」，所以换主页只需要改这一格，不用改任何前端脚本或配置文件。
+        /// 例：打印服务 <c>/print</c>、任务调度 <c>/jobs</c>。
+        /// </remarks>
+        [SugarColumn(ColumnDescription = "主页路径", IsNullable = true, Length = 300)]
+        public string? HomePath { get; set; }
+
+        /// <summary>
         /// 是否默认应用（所属应用为空时用它，且不允许删除）
         /// </summary>
         [SugarColumn(ColumnDescription = "是否默认应用", IsNullable = false)]

@@ -74,6 +74,23 @@ public class ArchitectureTests
         Assert.True(offenders.Count == 0, $"配置读取请用 ConfigAccessor / IConfiguration（装配阶段静态 App 未初始化会 NRE）：{string.Join(", ", offenders)}");
     }
 
+    [Fact]
+    public void Core_does_not_reference_business_modules()
+    {
+        // Core 是横切层：它只能依赖 DBCore.Domain 里的接口，实现（LoginPermissionCache /
+        // OnlineSessionGateway / ApiTokenAuthenticator）都留在 Biz.Domain，方向必须是 Biz → Core。
+        // 一旦有人为了图省事把 Biz 引回 Core，这里立刻红。
+        var csproj = TestRepo.Read("BaseCore.Core", "BaseCore.Core.csproj");
+        Assert.DoesNotContain("BaseCore.Biz", csproj, StringComparison.Ordinal);
+
+        // 源码侧同一约束：横切层的两个热点文件不许再出现业务模块的类型名。
+        var jwt = StripComments(TestRepo.Read("BaseCore.Core", "Middle", "JwtHandler.cs"));
+        var loginCache = StripComments(TestRepo.Read("BaseCore.Core", "Service", "Cache", "LoginCacheService.cs"));
+        Assert.DoesNotContain("SysApiTokenService", jwt, StringComparison.Ordinal);
+        Assert.DoesNotContain("ISysApiTokenService", jwt, StringComparison.Ordinal);
+        Assert.DoesNotContain("SysOnlineService", loginCache, StringComparison.Ordinal);
+    }
+
     /// <summary>去掉 <c>//</c>、<c>///</c> 行注释与块注释，只留可执行代码</summary>
     private static string StripComments(string source)
     {

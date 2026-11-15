@@ -1,0 +1,502 @@
+@namespace BaseCore.Admin.Components.Shared
+
+@*
+    垃圾站弹窗（可复用版）：给没有网格的页面用 —— 目前是 TreeDetailPanel（菜单 / 机构 / 数据字典，
+    以及「平台基础数据」下的同名页面）。
+
+    为什么不在 EntityCrud 里也用它：EntityCrud 的垃圾站弹窗和网格的行选中/刷新是同一份状态
+    （恢复成功要把它自己的列表重新查一遍），搬到独立组件里反而要多传一堆回调；
+    两边调的是同一组接口（/api/UiRecycle/*），列与文案保持一致即可。
+
+    开关（SYS_CONFIG: sys.recycle）由调用方先问一次 /api/UiRecycle/Status，关闭时不渲染本组件。
+*@
+@if (Visible)
+{
+    <div class="bc-modal-mask" @onclick="CloseAsync">
+        <div class="bc-modal bc-recycle-modal" data-recycle-modal @onclick:stopPropagation="true">
+            <div class="bc-modal-head">
+                <div class="bc-gen-head">
+                    <h3>垃圾站</h3>
+                    <span class="bc-gen-code">@ModuleName · @Entity 的已删除数据 · 分页浏览</span>
+                </div>
+                <button type="button" class="btn btn-link" @onclick="CloseAsync">关闭</button>
+            </div>
+            <div class="bc-modal-body">
+                @if (!string.IsNullOrWhiteSpace(_error))
+                {
+                    <div class="bc-alert bc-alert-danger" data-recycle-error>@_error</div>
+                }
+
+                <div class="bc-recycle-bar">
+                    <input class="form-control bc-recycle-search" data-recycle-search
+                           placeholder="按编码 / 名称过滤，回车查询"
+                           @bind="_keyword" @bind:event="oninput" @onkeyup="OnKeywordKeyUpAsync" />
+                    <button type="button" class="btn btn-outline-secondary bc-recycle-refresh" data-recycle-refresh
+                            disabled="@(_loading || _busy)" @onclick="LoadAsync">@(_loading ? "刷新中…" : "刷新")</button>
+                    <label class="bc-recycle-all">
+                        <input type="checkbox" checked="@_allChecked" @onchange="OnAllChanged" />
+                        全选
+                    </label>
+                    <span class="bc-muted bc-recycle-selected">已选 @_selected.Count 条</span>
+                    <button type="button" class="btn btn-outline-secondary bc-recycle-export" data-recycle-export
+                            disabled="@(_loading || _busy)" @onclick="ExportAsync">导出</button>
+                </div>
+
+                <div class="bc-table-wrap bc-recycle-list">
+                    @if (_rows.Count == 0)
+                    {
+                        <div class="bc-recycle-empty">
+                            @(_loading ? "正在读取已删除数据…" : "这里没有已删除的数据。")
+                        </div>
+                    }
+                    else
+                    {
+                        <table class="bc-table" @ref="_tableRef">
+                            <thead>
+                                <tr>
+                                    <th class="bc-recycle-check"></th>
+                                    <th>模块名称</th>
+                                    <th>主键</th>
+                                    <th>内容</th>
+                                    <th>删除人</th>
+                                    <th>删除时间</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var row in _rows)
+                                {
+                                    <tr @key="row.Id" class="@(_selected.Contains(row.Id) ? "bc-row-selected" : null)"
+                                        @onclick="() => Toggle(row.Id)">
+                                        <td class="bc-recycle-check">
+                                            <input type="checkbox" checked="@_selected.Contains(row.Id)"
+                                                   @onchange="() => Toggle(row.Id)" @onclick:stopPropagation="true" />
+                                        </td>
+                                        <td>@(string.IsNullOrWhiteSpace(row.ModuleName) ? ModuleName : row.ModuleName)</td>
+                                        <td>@row.Id</td>
+                                        <td>@row.Summary</td>
+                                        <td>@(string.IsNullOrWhiteSpace(row.DeletedBy) ? "—" : row.DeletedBy)</td>
+                                        <td>@((row.UpdatedTime ?? row.CreatedTime)?.ToString("yyyy-MM-dd HH:mm:ss") ?? "—")</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    }
+                </div>
+
+                <div class="bc-pager bc-recycle-pager">
+                    <div class="bc-recycle-pager-main">
+                        <button type="button" class="btn btn-sm btn-outline-secondary" data-recycle-prev
+                                disabled="@(_loading || _pageIndex <= 1)" @onclick="PrevPageAsync">上一页</button>
+                        <span class="bc-muted bc-recycle-page-info" data-recycle-page-info
+                              title="第 @_pageIndex / @Math.Max(1, _totalPages) 页（共 @_total 条）">
+                            第 @_pageIndex / @Math.Max(1, _totalPages) 页（共 @_total 条）
+                        </span>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" data-recycle-next
+                                disabled="@(_loading || _pageIndex >= Math.Max(1, _totalPages))" @onclick="NextPageAsync">下一页</button>
+                        @if (_truncated)
+                        {
+                            <span class="bc-muted bc-recycle-page-note" data-recycle-truncated>仅统计最近 2000 条</span>
+                        }
+                    </div>
+                    <div class="bc-recycle-pager-side">
+                        <label class="bc-page-size">
+                            <span class="bc-muted">每页</span>
+                            <select class="form-select form-select-sm" data-recycle-page-size
+                                    value="@_pageSize" disabled="@_loading" @onchange="OnPageSizeChangedAsync">
+                                @foreach (var size in PageSizeOptions)
+                                {
+                                    <option value="@size">@size</option>
+                                }
+                            </select>
+                        </label>
+                    </div>
+                </div>
+            </div>
+            <div class="bc-modal-foot">
+                <span class="bc-muted bc-recycle-foot-hint">
+                    @(_selected.Count > 0 ? "恢复后回到原列表；永久删除不可撤销" : "勾选左侧的行后可恢复或永久删除")
+                </span>
+                <button type="button" class="btn btn-outline-secondary" @onclick="CloseAsync">取消</button>
+                <button type="button" class="btn btn-outline-danger" data-recycle-purge
+                        disabled="@(_busy || _loading || _selected.Count == 0)"
+                        @onclick="PurgeAsync">@(_busyAction == "purge" ? "删除中…" : "永久删除")</button>
+                <button type="button" class="btn btn-primary" data-recycle-restore
+                        disabled="@(_busy || _selected.Count == 0)"
+                        @onclick="RestoreAsync">@(_busyAction == "restore" ? "恢复中…" : "恢复选中")</button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    [Inject] private UiApiClient Api { get; set; } = default!;
+
+    [Inject] private NavigationManager Navigation { get; set; } = default!;
+
+    [Inject] private UiToastService Toast { get; set; } = default!;
+
+    [Inject] private UiConfirmService Confirm { get; set; } = default!;
+
+    [Inject] private IJSRuntime JS { get; set; } = default!;
+
+    /// <summary>实体名（后端据此解析表与列）</summary>
+    [Parameter, EditorRequired] public string Entity { get; set; } = string.Empty;
+
+    /// <summary>模块名称（菜单名），显示在首列与标题里</summary>
+    [Parameter] public string? Module { get; set; }
+
+    /// <summary>是否显示（由调用方的「垃圾站」按钮控制）</summary>
+    [Parameter] public bool Visible { get; set; }
+
+    /// <summary>关闭弹窗（调用方把 Visible 置回 false）</summary>
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    /// <summary>恢复成功后的回调：调用方刷新自己的树/网格</summary>
+    [Parameter] public EventCallback OnRestored { get; set; }
+
+    private static readonly int[] PageSizeOptions = [10, 15, 30, 100, 200];
+
+    private string ModuleName => string.IsNullOrWhiteSpace(Module) ? Entity : Module!;
+
+    private List<UiRecycleRowDto> _rows = [];
+    private readonly HashSet<decimal> _selected = [];
+    private string _keyword = string.Empty;
+    private string? _error;
+    private bool _loading;
+    private bool _busy;
+    private string _busyAction = string.Empty;
+    private int _pageIndex = 1;
+    private int _pageSize = 15;
+    private int _total;
+    private int _totalPages = 1;
+    private bool _truncated;
+
+    private bool _allChecked => _rows.Count > 0 && _selected.Count >= _rows.Count;
+
+    private bool _loadedOnce;
+
+    /// <summary>弹窗里那张表的元素引用（列宽可拖，见 grid.js 的 bcGrid.initResizable）</summary>
+    private ElementReference _tableRef;
+
+    /// <summary>
+    /// 垃圾站弹窗的表格允许手动拖列宽：这张表不参与「列设置」偏好，
+    /// 宽度直接由前端脚本存 localStorage（按实体区分），下次打开还是这份宽度。
+    /// 每次渲染都调一次是安全的（脚本幂等，只在第一次换算列宽）。
+    /// </summary>
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!Visible || _rows.Count == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            await JS.InvokeVoidAsync("bcGrid.initResizable", _tableRef, $"bc:col-widths:recycle-bin:{Entity}");
+        }
+        catch (JSException)
+        {
+            // 静态预渲染阶段没有 JS 运行时
+        }
+        catch (InvalidOperationException)
+        {
+            // 弹窗已关闭（表格元素被移除）
+        }
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (Visible && !_loadedOnce)
+        {
+            _loadedOnce = true;
+            _keyword = string.Empty;
+            _selected.Clear();
+            _pageIndex = 1;
+            await LoadAsync();
+        }
+        else if (!Visible)
+        {
+            // 关掉之后允许下次重新从头加载（换页面、换实体都不复用旧数据）
+            _loadedOnce = false;
+            _rows = [];
+            _selected.Clear();
+        }
+    }
+
+    private async Task CloseAsync()
+    {
+        if (OnClose.HasDelegate)
+        {
+            await OnClose.InvokeAsync();
+        }
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        _error = null;
+
+        try
+        {
+            var result = await Api.PostAsync<UiRecycleListOutDto>("/api/UiRecycle/List", new Dictionary<string, object?>
+            {
+                ["entity"] = Entity,
+                ["module"] = ModuleName,
+                ["keyword"] = _keyword,
+                ["pageIndex"] = _pageIndex,
+                ["pageSize"] = _pageSize
+            });
+
+            if (result.Succeeded && result.Data is not null)
+            {
+                if (!result.Data.Enabled)
+                {
+                    _error = "垃圾站未开启，请先到「系统配置」打开开关。";
+                    ResetPage(clearRows: true);
+                }
+                else
+                {
+                    _rows = result.Data.Items ?? [];
+                    _total = result.Data.Total;
+                    _totalPages = Math.Max(1, result.Data.TotalPages);
+                    _pageIndex = Math.Max(1, result.Data.PageIndex);
+                    _pageSize = result.Data.PageSize <= 0 ? _pageSize : result.Data.PageSize;
+                    _truncated = result.Data.Truncated;
+                }
+            }
+            else
+            {
+                ResetPage(clearRows: true);
+                _error = "读取失败：" + result.Message;
+            }
+        }
+        catch (Exception ex)
+        {
+            ResetPage(clearRows: true);
+            _error = "读取失败：" + ex.Message;
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private void ResetPage(bool clearRows)
+    {
+        _pageIndex = 1;
+        _total = 0;
+        _totalPages = 1;
+        _truncated = false;
+
+        if (clearRows)
+        {
+            _rows = [];
+            _selected.Clear();
+        }
+    }
+
+    private async Task PrevPageAsync()
+    {
+        if (_pageIndex <= 1)
+        {
+            return;
+        }
+
+        _pageIndex--;
+        await LoadAsync();
+    }
+
+    private async Task NextPageAsync()
+    {
+        if (_pageIndex >= Math.Max(1, _totalPages))
+        {
+            return;
+        }
+
+        _pageIndex++;
+        await LoadAsync();
+    }
+
+    private async Task OnPageSizeChangedAsync(ChangeEventArgs args)
+    {
+        var text = args.Value?.ToString();
+        if (!int.TryParse(text, out var size) || size <= 0 || size == _pageSize)
+        {
+            return;
+        }
+
+        _pageSize = size;
+        _pageIndex = 1;
+        _selected.Clear();
+        await LoadAsync();
+    }
+
+    private async Task OnKeywordKeyUpAsync(KeyboardEventArgs args)
+    {
+        if (!string.Equals(args.Key, "Enter", StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        _pageIndex = 1;
+        _selected.Clear();
+        await LoadAsync();
+    }
+
+    private void Toggle(decimal id)
+    {
+        if (!_selected.Remove(id))
+        {
+            _selected.Add(id);
+        }
+    }
+
+    private void OnAllChanged(ChangeEventArgs args)
+    {
+        var check = args.Value is bool value && value;
+        _selected.Clear();
+
+        if (check)
+        {
+            foreach (var row in _rows)
+            {
+                _selected.Add(row.Id);
+            }
+        }
+    }
+
+    private Task ExportAsync()
+    {
+        var url = $"/admin/api/recycle/export?entity={Uri.EscapeDataString(Entity)}"
+                  + $"&module={Uri.EscapeDataString(ModuleName)}";
+
+        if (!string.IsNullOrWhiteSpace(_keyword))
+        {
+            url += "&keyword=" + Uri.EscapeDataString(_keyword.Trim());
+        }
+
+        Navigation.NavigateTo(url, forceLoad: true);
+        return Task.CompletedTask;
+    }
+
+    private async Task RestoreAsync()
+    {
+        if (_selected.Count == 0 || _busy)
+        {
+            return;
+        }
+
+        _busy = true;
+        _busyAction = "restore";
+        _error = null;
+
+        try
+        {
+            var result = await Api.PostAsync<UiRecycleRestoreOutDto>("/api/UiRecycle/Restore", new Dictionary<string, object?>
+            {
+                ["entity"] = Entity,
+                ["ids"] = _selected.ToList()
+            });
+
+            if (!result.Succeeded || result.Data is null)
+            {
+                _error = "恢复失败：" + result.Message;
+                return;
+            }
+
+            if (result.Data.Restored > 0)
+            {
+                Toast.Success($"已恢复 {result.Data.Restored} 条数据");
+            }
+
+            if (result.Data.Failed > 0)
+            {
+                Toast.Danger($"有 {result.Data.Failed} 条没恢复成功");
+                _error = string.Join("；", result.Data.Messages.Take(5));
+                _selected.Clear();
+                await LoadAsync();
+                return;
+            }
+
+            _selected.Clear();
+            if (OnRestored.HasDelegate)
+            {
+                await OnRestored.InvokeAsync();
+            }
+
+            await CloseAsync();
+        }
+        catch (Exception ex)
+        {
+            _error = "恢复失败：" + ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+            _busyAction = string.Empty;
+        }
+    }
+
+    private async Task PurgeAsync()
+    {
+        if (_selected.Count == 0 || _busy)
+        {
+            return;
+        }
+
+        var confirmed = await Confirm.AskAsync(new UiConfirmRequest
+        {
+            Title = "永久删除确认",
+            Message = $"将永久删除选中的 {_selected.Count} 条数据，删除后无法恢复、垃圾站里也不会再出现。确定继续吗？",
+            ConfirmText = "永久删除",
+            Danger = true
+        });
+
+        if (!confirmed)
+        {
+            return;
+        }
+
+        _busy = true;
+        _busyAction = "purge";
+        _error = null;
+
+        try
+        {
+            var result = await Api.PostAsync<UiRecyclePurgeOutDto>("/api/UiRecycle/Purge", new Dictionary<string, object?>
+            {
+                ["entity"] = Entity,
+                ["ids"] = _selected.ToList()
+            });
+
+            if (!result.Succeeded || result.Data is null)
+            {
+                _error = "永久删除失败：" + result.Message;
+                return;
+            }
+
+            if (result.Data.Purged > 0)
+            {
+                Toast.Success($"已永久删除 {result.Data.Purged} 条数据");
+            }
+
+            if (result.Data.Failed > 0)
+            {
+                Toast.Danger($"有 {result.Data.Failed} 条没删掉");
+                _error = string.Join("；", result.Data.Messages.Take(5));
+            }
+
+            _selected.Clear();
+            await LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            _error = "永久删除失败：" + ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+            _busyAction = string.Empty;
+        }
+    }
+}

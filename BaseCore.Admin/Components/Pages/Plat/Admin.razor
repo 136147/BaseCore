@@ -6,7 +6,7 @@
             Description="平台管理员是跨租户身份；「角色」按钮查看已分配的角色名称，编辑时平台角色会自动勾选；密码不在编辑弹窗里改，改密码走操作列的「修改密码」。"
             Controller="PlatUser"
             Entity="SysUser"
-            PermissionPrefix="plat_admin"
+            PermissionPrefix="plat_user"
             SearchField="userCode"
             SearchPlaceholder="按账号模糊查询"
             DeleteAction="Del"
@@ -14,9 +14,10 @@
             Fields="@Columns"
             FormFields="@EditFields"
             LabelSpecs="@Labels"
-            MultiValueProvider="LoadSelectedRolesAsync">
+            MultiValueProvider="LoadSelectedRolesAsync"
+            AutoCreate="@(CreateQuery is "1" or "true")">
     <RowActions Context="row">
-        @* 查角色列表属于「分配角色」能力（plat_admin:assign_role），没有这个码就不显示按钮，
+        @* 查角色列表属于「分配角色」能力（plat_user:upd），没有这个码就不显示按钮，
            接口侧 /api/PlatUser/GetRoles 也由 JwtHandler 的自定义映射兜住。 *@
         @if (_canAssignRole)
         {
@@ -62,6 +63,12 @@
 }
 
 @code {
+    /// <summary>
+    /// 地址栏 <c>?create=1</c>：落地即弹「新增管理员」（接口令牌页的「新增用户」按钮跳过来用）。
+    /// </summary>
+    [SupplyParameterFromQuery(Name = "create")]
+    public string? CreateQuery { get; set; }
+
     private static readonly string[] Columns =
     {
         "userCode|账号", "userName|姓名", "nickName|昵称", "email|邮箱", "phone|手机号",
@@ -94,12 +101,12 @@
     private bool _rolesOpen;
     private bool _rolesLoading;
 
-    /// <summary>按钮级权限：分配/查看角色（plat_admin:assign_role）</summary>
+    /// <summary>按钮级权限：分配/查看角色（plat_user:upd）</summary>
     private bool _canAssignRole;
 
     protected override async Task OnInitializedAsync()
     {
-        _canAssignRole = await Permissions.CanAsync("plat_admin", "assign_role");
+        _canAssignRole = await Permissions.CanAsync("plat_user", "upd");
     }
 
     private string _rolesTitle = string.Empty;

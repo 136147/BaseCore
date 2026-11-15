@@ -167,7 +167,33 @@ namespace BaseCore.DBCore.Domain
             data.Code = data.Code?.Trim().ToLowerInvariant();
             data.Name = data.Name?.Trim();
             data.Url = data.Url?.Trim();
+            data.HomePath = data.HomePath?.Trim();
             data.Description = data.Description?.Trim();
+
+            if (!string.IsNullOrEmpty(data.HomePath))
+            {
+                // 主页路径会拼在「应用地址」后面当 302/跳转目标（登录页只带应用编码，落点由这里决定），
+                // 所以只接受站内相对路径：拒绝 http:// 绝对地址、//evil.com、/\evil.com 与反斜杠。
+                if (!data.HomePath.StartsWith('/')
+                    || data.HomePath.StartsWith("//", StringComparison.Ordinal)
+                    || data.HomePath.StartsWith("/\\", StringComparison.Ordinal))
+                {
+                    return "主页路径必须是站内相对路径（以 / 开头，如 /print、/jobs）！";
+                }
+
+                if (data.HomePath.Contains("://", StringComparison.Ordinal)
+                    || data.HomePath.Contains('\\')
+                    || data.HomePath.Contains('\r')
+                    || data.HomePath.Contains('\n'))
+                {
+                    return "主页路径不能是完整网址，也不能包含反斜杠或换行！";
+                }
+
+                if (data.HomePath.Length > 300)
+                {
+                    return "主页路径最长 300 个字符！";
+                }
+            }
 
             if (string.IsNullOrWhiteSpace(data.Code))
             {

@@ -29,15 +29,24 @@ public sealed class JobRunner
 
     /// <summary>执行并落库（不抛异常）。</summary>
     /// <remarks>
-    /// 先写「执行中」、执行完（无论成败）复位「正常」：界面靠这个状态区分正常/执行中。
-    /// 同一任务允许并发执行（不同触发器不排队），所以这里的状态是「有执行在进行」的近似值，
-    /// 多个并发实例里先结束的那个会先复位——它是展示用的，不是分布式锁。
+    /// <para>
+    /// 先抢占「执行中」、执行完（无论成败）复位「正常」：界面靠这个状态区分正常/执行中。
+    /// </para>
+    /// <para>
+    /// 抢占是带条件的 UPDATE（<c>RUNNINGSTATUS = 0</c> 才写 1），所以同一任务<b>不会并发执行</b>：
+    /// 定时触发与「立即执行」撞在一起时，后到的那次直接跳过并记日志。用户在后台点「立即执行」时
+    /// BaseCore 侧会先报「任务正在执行中」，这里是跨实例、跨触发方式的兜底。
+    /// </para>
     /// </remarks>
     public async Task RunAsync(SysJob job, string triggerType, DateTime? nextRunTime, CancellationToken cancellationToken = default)
     {
         var start = DateTime.Now;
 
-        await _store.MarkRunningAsync(job.Id, start, CancellationToken.None);
+        if (!await _store.TryMarkRunningAsync(job.Id, start, CancellationToken.None))
+        {
+            _logger.LogWarning("任务 {Code} 上一次执行尚未结束，本次触发已跳过（触发方式：{Trigger}）。", job.Code, triggerType);
+            return;
+        }
 
         JobInvocationResult result;
         try

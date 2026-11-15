@@ -1,5 +1,6 @@
 
 using BaseCore.DBCore.Domain;
+using BaseCore.DBCore.ViewModel;
 using Furion;
 using Furion.FriendlyException;
 using LogHelper;
@@ -157,6 +158,10 @@ namespace BaseCore
                 throw Oops.Oh($"新增后检查失败！,{errorMessage}");
             }
 
+            // 通用消息通知钩子：只把「动作 + 事件参数」写进发件箱，真正的解析订阅/渠道在队列里做，
+            // 不阻塞接口返回；没有配置任何模板订阅时消息中心直接忽略，不产生额外开销。
+            await NotifyMessageActionAsync("add", add.Id, add);
+
             return add.Id;
         }
 
@@ -207,6 +212,110 @@ namespace BaseCore
         #region 修改
 
         /// <summary>
+        /// 界面把「本次表单真正提交了值的列」用这个查询参数带上来（见 <see cref="WriteSubmittedColumnsAsync"/>）
+        /// </summary>
+        private const string SubmittedFieldsQueryKey = "__fields";
+
+        /// <summary>
+        /// 主更新之后，把「网格表单显式提交的列」按提交值原样再写一次（空串、0、false 都会落库）
+        /// </summary>
+        /// <remarks>
+        /// 更新是补丁语义（见 <c>Upd</c> 里的 <c>IgnoreColumns(ignoreAllNullColumns: true, ignoreAllDefaultValue: true)</c>），
+        /// 而 SqlSugar 判断「默认值」时把 <c>null</c> 与空串都算成字符串的默认值（<c>ObjToString()</c> 对 null 返回 ""），
+        /// <c>0</c>/<c>false</c> 又等于值类型的默认值——所以界面里「把手机号删空」「数据范围选回随角色(0)」
+        /// 保存后库里仍是旧值，表现就是「编辑不生效」。
+        /// <para>
+        /// 后端无法从 SaveDto 区分「没传」与「显式传了默认值」（SaveDto 继承实体，字符串带 = string.Empty 初始化器），
+        /// 但界面知道自己提交了哪些字段：清单里的列按提交值写一次，不带清单的调用方（其它 API、局部 DTO 更新）
+        /// 保持原来的补丁语义，不会被误清。系统列（软删/创建/更新时间、租户、组织、密码）一律不允许由这条路径改写。
+        /// </para>
+        /// </remarks>
+        private async Task WriteSubmittedColumnsAsync(TDb row)
+        {
+            var columns = SubmittedColumns();
+            if (columns.Length == 0)
+            {
+                return;
+            }
+
+            await DbNow.Updateable(row).UpdateColumns(columns).ExecuteCommandAsync();
+        }
+
+        /// <summary>同步版，见 <see cref="WriteSubmittedColumnsAsync"/></summary>
+        private void WriteSubmittedColumns(TDb row)
+        {
+            var columns = SubmittedColumns();
+            if (columns.Length == 0)
+            {
+                return;
+            }
+
+            DbNow.Updateable(row).UpdateColumns(columns).ExecuteCommand();
+        }
+
+        /// <summary>
+        /// 取本次请求里界面显式提交的列名：必须在实体上存在，且不是系统列/不允许由请求体改写的列
+        /// </summary>
+        private string[] SubmittedColumns()
+        {
+            var raw = App.HttpContext?.Request?.Query[SubmittedFieldsQueryKey].ToString();
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                return Array.Empty<string>();
+            }
+
+            // 与主更新语句 IgnoreColumns 的口径保持一致：这些列即便出现在清单里也不写
+            var blocked = new List<string>
+            {
+                nameof(BaseEntity.Id), nameof(BaseEntity.TenantId), nameof(BaseEntity.IsDeleted),
+                nameof(BaseEntity.CreatedId), nameof(BaseEntity.CreatedTime),
+                nameof(BaseEntity.UpdatedId), nameof(BaseEntity.UpdatedTime),
+                "Salt", "Password",
+            };
+            if (AllowTenantColumnUpdate)
+            {
+                blocked.Remove(nameof(BaseEntity.TenantId));
+            }
+
+            if (PreserveOrgColumn)
+            {
+                blocked.Remove(nameof(BaseEntity.OrgId));
+            }
+            else
+            {
+                blocked.Add(nameof(BaseEntity.OrgId));
+            }
+
+            // 客户端传的是驼峰（dataScope），实体属性是 PascalCase（DataScope）：
+            // 用实体上的**真实属性名**回写列名，免得 SqlSugar 按名字取列时匹配不上、静默丢掉这一列
+            var available = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var property in typeof(TDb).GetProperties())
+            {
+                if (property.CanWrite)
+                {
+                    available[property.Name] = property.Name;
+                }
+            }
+
+            var picked = new List<string>();
+            foreach (var name in raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (!available.TryGetValue(name, out var column)
+                    || blocked.Exists(item => string.Equals(item, column, StringComparison.OrdinalIgnoreCase)))
+                {
+                    continue;
+                }
+
+                if (!picked.Exists(item => string.Equals(item, column, StringComparison.OrdinalIgnoreCase)))
+                {
+                    picked.Add(column);
+                }
+            }
+
+            return picked.ToArray();
+        }
+
+        /// <summary>
         /// 更新
         /// </summary>
         /// <param name="data"></param>
@@ -248,6 +357,9 @@ namespace BaseCore
             }
 
             var result = updateable.ExecuteCommand() > 0;
+
+            // 补丁更新把空串、0、false 都当默认值跳过了；界面表单显式提交的列在这里按提交值再写一次
+            WriteSubmittedColumns(upd);
 
             return result;
         }
@@ -293,11 +405,16 @@ namespace BaseCore
 
             var result = await updateable.ExecuteCommandAsync() > 0;
 
+            // 见 Upd(TSave)：补丁更新跳过空串/0/false，界面表单显式提交的列要单独再写一次
+            await WriteSubmittedColumnsAsync(upd);
+
             (isValid, errorMessage) = await UpdCheckAfterAsync(data);
             if (!isValid)
             {
                 throw Oops.Oh($"更新后检查失败！,{errorMessage}");
             }
+
+            await NotifyMessageActionAsync("upd", data.Id, data);
 
             return result;
         }
@@ -415,13 +532,40 @@ namespace BaseCore
                 throw Oops.Oh($"删除前检查失败！,{errorMessage}");
             }
 
-            await DbNow.Updateable<TDb>().SetColumns(x => x.IsDeleted == true).Where(x => x.Id == id).ExecuteCommandAsync();
+            // 与批量删除保持同一套审计语义：软删同时写操作人（垃圾站的「删除人」列就读 UPDATEDID）。
+            // 只写 IsDeleted 时，单条删除的行在垃圾站里删除人永远是空的。
+            var updatedId = UserContextService.UserId;
+
+            // 删除通知要带上实体本身：软删只是把 IsDeleted 置 true，行还在库里，
+            // 所以在 UPDATE 之前取一次快照，模板里的 {code}/{name}/{userCode} 才有值可渲染。
+            TDb? snapshot = null;
+            try
+            {
+                snapshot = await DbNow.Queryable<TDb>().Where(x => x.Id == id).FirstAsync();
+            }
+            catch (Exception ex)
+            {
+                // 取不到不影响删除本身，通知里退化成只有 id/action 等基础参数
+                LogSaveHelper.LogSaveError("[消息中心] 删除前取实体快照失败，本次通知只带主键", ex.Message);
+            }
+
+            await DbNow.Updateable<TDb>().SetColumns(x =>
+                    new TDb()
+                    {
+                        IsDeleted = true,
+                        UpdatedId = updatedId,
+                    })
+                .Where(x => x.Id == id).ExecuteCommandAsync();
 
             (isValid, errorMessage) = await DelCheckAfterAsync(new List<decimal> { id });
             if (!isValid)
             {
                 throw Oops.Oh($"删除后检查失败！,{errorMessage}");
             }
+
+            // 单条删除以前完全不发通知（只有批量删除发），配了 sys_user:del 这类模板也收不到；
+            // 这里补上，与批量删除同一语义。
+            await NotifyMessageActionAsync("del", id, snapshot);
 
             return true;
         }
@@ -470,9 +614,26 @@ namespace BaseCore
 
             var updatedId = UserContextService.UserId;
 
+            // 与单条删除同理：软删不物理删行，先把实体快照取出来，删除通知才能带上 {code}/{name} 这类占位。
+            var snapshotMap = new Dictionary<decimal, TDb>();
+
             var dels = GetBatch(ids);
             foreach (var item in dels)
             {
+                // 按 GetBatch 的分批查（默认 200 个 id 一批），别把上万个主键塞进一个 IN。
+                try
+                {
+                    var snapshots = await DbNow.Queryable<TDb>().Where(x => item.Contains(x.Id)).ToListAsync();
+                    foreach (var row in snapshots)
+                    {
+                        snapshotMap[row.Id] = row;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    LogSaveHelper.LogSaveError("[消息中心] 批量删除前取实体快照失败，本次通知只带主键", ex.Message);
+                }
+
                 await DbNow.Updateable<TDb>().SetColumns(x =>
                         new TDb()
                         {
@@ -489,7 +650,216 @@ namespace BaseCore
                 throw Oops.Oh($"删除后检查失败！,{errorMessage}");
             }
 
+            foreach (var id in ids)
+            {
+                await NotifyMessageActionAsync("del", id, snapshotMap.GetValueOrDefault(id));
+            }
+
             return true;
+        }
+
+        /// <summary>
+        /// 通用「按钮动作 → 消息通知」钩子：动作码 = snake(服务名去掉 Service) + ":" + 动作（add/upd/del/setstatus…），
+        /// 与角色的按钮权限码一一对应（如 <c>sys_tenant:add</c>、<c>sys_menu:setstatus</c>）。
+        /// 动作码由 <see cref="NotificationActionCode"/> 产出，共用服务按入口覆写它。
+        /// 这里只入发件箱，不查订阅、不发渠道。
+        /// 任何失败都只落本地日志，绝不影响业务接口。
+        /// </summary>
+        /// <remarks>
+        /// <c>protected</c>：自定义状态流转（如菜单启停、租户审核）走不到 Add/Upd/Del 钩子，
+        /// 由子类在自己的动作成功后显式调用，不要再各写一份入队逻辑。
+        /// </remarks>
+        /// <param name="action">动作（add/upd/del/setstatus 等，拼在服务名前缀后面）</param>
+        /// <param name="entityId">实体主键</param>
+        /// <param name="data">实体数据；为 null 时按 <paramref name="entityId"/> 回查一次（含软删行），模板占位符才有值可渲染</param>
+        protected async Task NotifyMessageActionAsync(string action, decimal entityId, BaseEntity? data)
+        {
+            await NotifyMessageActionCodeAsync(NotificationActionCode(action), action, entityId, data);
+        }
+
+        /// <summary>
+        /// 由动作拼出本次通知的<b>按钮动作码</b>（权限码）。
+        /// </summary>
+        /// <remarks>
+        /// 默认按服务名推导：<c>SysUserService.Add</c> → <c>sys_user:add</c>，与同名控制器一致。
+        /// 一个服务被「平台端 / 租户端」两个控制器共用时必须覆写——两边的菜单按钮权限码不同
+        /// （平台端 <c>plat_tenant:add</c>、租户端 <c>sys_tenant:add</c>），而模板与订阅都按按钮码绑定动作，
+        /// 只发其中一种码，另一个入口配置的模板就永远匹配不上、收不到消息（见 <c>SysTenantService</c>）。
+        /// </remarks>
+        /// <param name="action">动作（add/upd/del 等）</param>
+        protected virtual string NotificationActionCode(string action)
+            => $"{ToSnakeCase(GetType().Name.Replace("Service", string.Empty, StringComparison.Ordinal))}:{action}";
+
+        /// <summary>
+        /// 通知归属租户：默认 <c>null</c> = 用实体上的 <c>TenantId</c>，再退到当前登录租户。
+        /// </summary>
+        /// <remarks>
+        /// 少数实体的 <c>TenantId</c> 不是「归属」而是业务主键：<c>SYS_TENANT</c> 新增时
+        /// <c>TenantId = Code</c>（新租户自己的编码），直接拿它发通知只会投到新租户名下，
+        /// 而租户审核/启停的订阅都挂在平台身份（<c>PLATFORM</c>）上，结果就是
+        /// 「[MessageCenter] 没有匹配的收件人，已忽略」。这类服务覆写本方法，把通知改投到正确的租户。
+        /// </remarks>
+        protected virtual string? NotificationTenantId(BaseEntity? data) => null;
+
+        /// <summary>
+        /// 按<b>显式</b>按钮权限码发通知。动作码与「服务名推导出来」的不一致时用这个重载：
+        /// 例如租户启停真正的按钮是平台菜单的 <c>plat_tenant:enable</c>，而服务名推导会得到 <c>sys_tenant:enable</c>，
+        /// 模板里选的是前者，就必须按前者入队，否则永远匹配不上。
+        /// </summary>
+        /// <param name="actionCode">按钮权限码（完整动作码，如 plat_tenant:enable）</param>
+        /// <param name="action">动作（仅作为模板参数 action 下发）</param>
+        /// <param name="entityId">实体主键</param>
+        /// <param name="data">实体数据；为 null 时按主键回查（含软删行），退化成只有基础参数</param>
+        protected async Task NotifyMessageActionCodeAsync(string actionCode, string action, decimal entityId, BaseEntity? data)
+        {
+            try
+            {
+                var publisher = ServiceResolver.Get<IMessageCenterPublisher>();
+                if (publisher is null)
+                {
+                    return;
+                }
+
+                var tenantId = NotificationTenantId(data);
+                if (string.IsNullOrWhiteSpace(tenantId))
+                {
+                    tenantId = data?.TenantId;
+                }
+
+                if (string.IsNullOrWhiteSpace(tenantId))
+                {
+                    tenantId = HttpContextHelper.TenantId;
+                }
+
+                if (string.IsNullOrWhiteSpace(tenantId))
+                {
+                    return;
+                }
+
+                // 调用方没给实体时按主键回查一次：软删行还在库里（只是 IsDeleted=true），
+                // 用 IncludingDeleted 才查得到。查不到就退化成只有基础参数，绝不影响业务流程。
+                if (data is null && entityId > 0)
+                {
+                    try
+                    {
+                        data = await DbNow.Queryable<TDb>().IncludingDeleted()
+                            .Where(x => x.Id == entityId).FirstAsync();
+                    }
+                    catch (Exception ex)
+                    {
+                        LogSaveHelper.LogSaveError("[消息中心] 按主键回查实体失败，本次通知只带基础参数", ex.Message);
+                    }
+                }
+
+                var parameters = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["id"] = entityId.ToString(),
+                    ["action"] = action,
+                    ["tenantId"] = tenantId,
+                    ["service"] = GetType().Name,
+                };
+
+                if (data is not null)
+                {
+                    parameters["code"] = (data as BaseCode)?.Code;
+                    parameters["name"] = (data as BaseCode)?.Name;
+                    FillEntityParameters(data, parameters);
+                }
+
+                await publisher.PublishActionAsync(actionCode, parameters, tenantId);
+            }
+            catch (Exception ex)
+            {
+                LogSaveHelper.LogSaveError($"[消息中心] {GetType().Name} 的 {action} 动作通知入队失败", ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// 把实体上的常用标量字段拍平成模板参数（键为 camelCase 属性名），模板里写 {name}/{code}/{status} 都能取到。
+        /// </summary>
+        private static void FillEntityParameters(BaseEntity data, Dictionary<string, string?> parameters)
+        {
+            foreach (var property in data.GetType().GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance))
+            {
+                if (!property.CanRead || property.GetIndexParameters().Length > 0)
+                {
+                    continue;
+                }
+
+                var type = property.PropertyType;
+                var supported = type == typeof(string)
+                                || type == typeof(decimal)
+                                || type == typeof(int)
+                                || type == typeof(long)
+                                || type == typeof(bool)
+                                || type == typeof(DateTime)
+                                || type.IsEnum
+                                || Nullable.GetUnderlyingType(type) is { } underlying
+                                && (underlying == typeof(decimal) || underlying == typeof(int) || underlying == typeof(long) || underlying == typeof(bool) || underlying == typeof(DateTime));
+                if (!supported)
+                {
+                    continue;
+                }
+
+                var name = property.Name;
+                if (string.IsNullOrEmpty(name))
+                {
+                    continue;
+                }
+
+                var key = char.ToLowerInvariant(name[0]) + name[1..];
+                if (parameters.ContainsKey(key) || IsSensitiveParameter(key))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    parameters[key] = property.GetValue(data)?.ToString();
+                }
+                catch
+                {
+                    // 单个属性取值失败不影响整条通知
+                }
+            }
+        }
+
+        /// <summary>
+        /// 敏感字段不进模板参数：参数字典会随消息进发件箱并落库，模板里写 {password}/{authToken}
+        /// 就能把口令哈希、接口令牌发到站内信或邮件里。
+        /// </summary>
+        private static bool IsSensitiveParameter(string key)
+            => key.Contains("password", StringComparison.OrdinalIgnoreCase)
+               || key.Contains("secret", StringComparison.OrdinalIgnoreCase)
+               || key.Contains("salt", StringComparison.OrdinalIgnoreCase)
+               || key.Contains("token", StringComparison.OrdinalIgnoreCase)
+               || key.Contains("privatekey", StringComparison.OrdinalIgnoreCase)
+               || key.Contains("connectionstring", StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// 服务名转蛇形：<c>SysTenant</c> → <c>sys_tenant</c>，与权限码的控制器命名保持同一套规则。
+        /// </summary>
+        private static string ToSnakeCase(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                return string.Empty;
+            }
+
+            var builder = new System.Text.StringBuilder(name.Length + 8);
+            for (var i = 0; i < name.Length; i++)
+            {
+                var current = name[i];
+                if (char.IsUpper(current) && i > 0
+                    && (char.IsLower(name[i - 1]) || (i + 1 < name.Length && char.IsLower(name[i + 1]))))
+                {
+                    builder.Append('_');
+                }
+
+                builder.Append(char.ToLowerInvariant(current));
+            }
+
+            return builder.ToString();
         }
 
         /// <summary>

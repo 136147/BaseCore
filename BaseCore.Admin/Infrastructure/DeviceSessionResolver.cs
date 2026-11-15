@@ -84,7 +84,9 @@ namespace BaseCore.Admin.Infrastructure
             }
 
             var prefix = "/" + Options.RoutePrefix.Trim('/');
-            var homePath = prefix + (session.IsPlatformUser ? "/plat/home" : "/home");
+            var homePath = !string.IsNullOrWhiteSpace(session.HomePath) && session.HomePath.StartsWith('/')
+                ? session.HomePath!
+                : prefix + (session.IsPlatformUser ? "/plat/home" : "/home");
             return new DeviceSessionInfo(
                 sessionId,
                 session.UserId,

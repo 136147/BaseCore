@@ -65,6 +65,11 @@
     <PackageVersion Include="NUnit.Analyzers" Version="4.10.0" />
     <PackageVersion Include="NUnit3TestAdapter" Version="4.6.0" />
     <PackageVersion Include="StackExchange.Redis" Version="2.12.14" />
+    <!--
+      打印服务的二维码 / 条形码：ZXing.Net 只用来算「码元矩阵」（MultiFormatWriter），
+      渲染由我们自己的 SVG 生成器完成——不引 SkiaSharp/System.Drawing，打印时不失真。
+    -->
+    <PackageVersion Include="ZXing.Net" Version="0.16.11" />
     <PackageVersion Include="Yitter.IdGenerator" Version="1.0.14" />
     <PackageVersion Include="MiniProfiler.AspNetCore.Mvc" Version="4.3.8" />
     <PackageVersion Include="Minio" Version="6.0.5" />
@@ -83,7 +88,13 @@
     <PackageVersion Include="Quartz.Extensions.DependencyInjection" Version="3.14.0" />
     <PackageVersion Include="Quartz.Extensions.Hosting" Version="3.14.0" />
     <PackageVersion Include="Ben.Demystifier" Version="0.4.1" />
-    <PackageVersion Include="Microsoft.AspNetCore.Razor.Language" Version="6.0.36" />
+    <!--
+      2026-11 版本面清理：原先这里有一条 `Microsoft.AspNetCore.Razor.Language 6.0.36`，
+      是 .NET 6 时代给 Razor 运行期编译留的版本钉；全仓（csproj / nuspec / 源码）已无任何引用，
+      留着一个 6.0-era 包只会误导「Razor 依赖 6.0」。RCL 走的是框架自带的静态资源管线，
+      不需要它。若将来真要用 Razor 运行期编译，请直接引 `Microsoft.AspNetCore.Razor.Language`
+      的 10.x 版本，不要再回到 6.0。
+    -->
     <PackageVersion Include="System.Text.RegularExpressions" Version="4.3.1" />
     <PackageVersion Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.0" />
     <PackageVersion Include="Mapster" Version="10.0.3" />
@@ -93,9 +104,19 @@
     <PackageVersion Include="Microsoft.AspNetCore.Mvc.NewtonsoftJson" Version="10.0.0" />
     <PackageVersion Include="Microsoft.CodeAnalysis.CSharp" Version="4.14.0" />
     <PackageVersion Include="Microsoft.EntityFrameworkCore" Version="10.0.7" />
-    <!-- SqlSugar 相关：源码已迁出为独立仓库 F:\136147\Furion.SqlSugar，版本固定 10.1.1.1 -->
+    <!--
+      SqlSugar 相关：源码已迁出为独立仓库 F:\136147\Furion.SqlSugar，版本固定 10.1.1.1。
+      **只引 `SqlSugar`（迁出分支的包 ID），没有任何工程引上游的 `SqlSugarCore`**：
+      下面 Npgsql / SqlSugarCore.Dm / SqlSugarCore.Kdbndp 是分支包 `SqlSugar 10.1.1.1`
+      自己声明的依赖（见它的 nuspec：Microsoft.Data.SqlClient / Microsoft.Data.Sqlite /
+      MySqlConnector / Newtonsoft.Json / Npgsql / Oracle.ManagedDataAccess.Core /
+      Oscar.Data.SqlClient / SqlSugarCore.Dm / SqlSugarCore.Kdbndp），这里写版本只是为了
+      把传递解析钉死、与分支包保持一致；BaseCore.nuspec 对外也只声明 `SqlSugar 10.1.1.1`。
+      - 上游 `SqlSugarCore`（5.1.4.214）那条版本钉已删除（无人引用，纯噪声）。
+      - `Npgsql` 停在 5.0.18 是**分支决定**：分支的 PostgreSQL provider 用的就是 Npgsql 5 API，
+        换 8.x 要先在 F:\136147\Furion.SqlSugar 里改 provider 源码并重新 pack，不是改版本号就能升。
+    -->
     <PackageVersion Include="SqlSugar" Version="10.1.1.1" />
-    <PackageVersion Include="SqlSugarCore" Version="5.1.4.214" />
     <PackageVersion Include="Microsoft.Data.Sqlite" Version="9.0.0" />
     <PackageVersion Include="MySqlConnector" Version="2.2.5" />
     <PackageVersion Include="Newtonsoft.Json" Version="13.0.2" />

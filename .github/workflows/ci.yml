@@ -42,6 +42,21 @@ jobs:
       - name: 契约测试（xUnit v3 + Microsoft.Testing.Platform，21 项）
         run: dotnet test BaseCore.Tests/BaseCore.Tests.csproj --no-build -v q
 
+      # 集成测试：CI 里没有 PostgreSQL/Redis，夹具起不来宿主时整组 Assert.Skip；
+      # 而「全部跳过」时 dotnet test 的退出码是 1（测试运行摘要会写「运行了零个测试」），
+      # 所以先用 /dev/tcp 探一下依赖，缺依赖就直接跳过这一步（本地依赖齐全时直接跑同一条命令）。
+      - name: 集成测试（依赖齐全才跑，CI 无本地 PostgreSQL/Redis 时跳过）
+        run: |
+          if ! timeout 3 bash -c 'cat < /dev/null > /dev/tcp/127.0.0.1/5432' 2>/dev/null; then
+            echo "::notice::未检测到本地 PostgreSQL:5432，跳过集成测试（本地跑 dotnet test BaseCore.IntegrationTests 即可）"
+            exit 0
+          fi
+          if ! timeout 3 bash -c 'cat < /dev/null > /dev/tcp/127.0.0.1/6379' 2>/dev/null; then
+            echo "::notice::未检测到本地 Redis:6379，跳过集成测试"
+            exit 0
+          fi
+          dotnet test BaseCore.IntegrationTests/BaseCore.IntegrationTests.csproj --no-build -v q
+
       - name: 自检用例（退出码非 0 即失败）
         run: dotnet run --project BaseCore.SelfTest/BaseCore.SelfTest.csproj --no-build -v q
 

@@ -315,7 +315,30 @@ namespace BaseCore
     /// </summary>
     public class QueryParams
     {
+        /// <summary>
+        /// 条件集合（等值 / 模糊 / 范围 / 集合）。只放条件，不要再用来传排序。
+        /// </summary>
         public List<FiledParam> FiledParams { get; set; } = [];
+
+        /// <summary>
+        /// 排序字段（独立通道，可带表别名，见 <see cref="SortTableAs"/>）。
+        /// </summary>
+        /// <remarks>
+        /// 以前排序是"塞一条值为空的 FiledParam 进 FiledParams"，与同名条件撞在一起时请求体里会出现
+        /// 两条同名列（一条空值当排序、一条带值当条件），既看不出哪条管排序，联表按名字映射时也无法区分。
+        /// 现在排序走这三个字段；服务端仍兼容旧的空值识别（<c>ToOrderByModels</c>），老前端不会坏。
+        /// </remarks>
+        public string SortField { get; set; } = string.Empty;
+
+        /// <summary>
+        /// 排序字段所在的表别名（联表页才用，单表留空 → 生成裸列名，行为与以前一致）。
+        /// </summary>
+        public string SortTableAs { get; set; } = string.Empty;
+
+        /// <summary>
+        /// 排序是否倒序（默认倒序：雪花主键倒序 ≈ 最新在前）。
+        /// </summary>
+        public bool SortDesc { get; set; } = true;
     }
 
     /// <summary>
@@ -332,6 +355,15 @@ namespace BaseCore
         /// 表别名
         /// </summary>
         public string TableAs { get; set; } = string.Empty;
+
+        /// <summary>
+        /// 这一条是「快捷模糊框」发来的跨列 OR 条件（不是单列过滤）。
+        /// </summary>
+        /// <remarks>
+        /// 列名被翻译成真实列名之后（userName → u.UserName），服务端只靠列名已经认不出它是模糊框；
+        /// 联表接口靠这个标记把它单独摘出来，展开成「多列任意命中」。单表接口忽略该标记。
+        /// </remarks>
+        public bool IsKeyword { get; set; }
 
         /// <summary>
         /// 字段查询值

@@ -176,6 +176,18 @@ public sealed class JobSchedulerManager
             return (false, "任务不存在或已被删除！");
         }
 
+        // 并发闸门（第一层）：正在执行中的任务直接拒绝，把原因原样带给界面
+        if (job.RuntimeStatus == 1)
+        {
+            return (false, "任务正在执行中，请等本次执行结束后再触发！");
+        }
+
+        // 已经有一条「立即执行」在排队（RUNNOWTIME 非空）时不再叠加，否则同一秒会被认领两次
+        if (job.RunNowTime is not null)
+        {
+            return (false, "该任务已有一条「立即执行」请求在排队，请稍后再试。");
+        }
+
         var scheduler = await _schedulerFactory.GetScheduler(cancellationToken);
         var key = BuildJobKey(jobId);
 

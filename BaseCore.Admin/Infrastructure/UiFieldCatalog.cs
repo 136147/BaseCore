@@ -42,6 +42,18 @@ namespace BaseCore.Admin.Infrastructure
         public string? DictType { get; init; }
 
         /// <summary>
+        /// 显示条件（规格第 9 段写 <c>show:type=2</c>）：只有另一个字段的当前取值命中时，这个字段才出现在表单里。
+        /// </summary>
+        /// <remarks>
+        /// 典型用法：菜单的「记录操作日志」只对按钮（<c>type=2</c>）且非查询按钮（<c>permissionCode!=*:list</c>）有意义，
+        /// 菜单/页签与查询按钮上都不该出现这一格。多个条件用 <c>&amp;</c> 连接，全都要满足。
+        /// </remarks>
+        public string? ShowWhenField { get; init; }
+
+        /// <summary>显示条件允许的取值（逗号分隔已拆开；空表示无限制）</summary>
+        public IReadOnlyList<string> ShowWhenValues { get; init; } = Array.Empty<string>();
+
+        /// <summary>
         /// 输入长度上限（来自实体列长度，0 表示未声明）；前端据此生成 maxlength，避免数据库 22001 原文透出。
         /// </summary>
         public int MaxLength { get; init; }
@@ -138,7 +150,63 @@ namespace BaseCore.Admin.Infrastructure
             ["expiresTime"] = "过期时间",
             ["loginTime"] = "登录时间",
             ["loginIp"] = "登录 IP",
-            ["deviceType"] = "设备类型"
+            ["deviceType"] = "设备类型",
+            // 日志类实体里「表格放不下、只在详情弹窗出现」的字段，给个中文名，别让详情里冒出 camelCase
+            ["module"] = "模块",
+            ["bizModule"] = "业务模块",
+            ["controller"] = "接口控制器",
+            ["action"] = "动作方法",
+            ["actionName"] = "动作名称",
+            ["apiPath"] = "接口路径",
+            ["httpMethod"] = "请求方法",
+            ["method"] = "请求方法",
+            ["targetId"] = "目标记录主键",
+            ["operatorCode"] = "操作人账号",
+            ["operatorName"] = "操作人名称",
+            ["operatedTime"] = "操作时间",
+            ["isPlatform"] = "平台操作",
+            ["isSuccess"] = "是否成功",
+            ["statusCode"] = "状态码",
+            ["durationMs"] = "耗时（毫秒）",
+            ["errorMessage"] = "失败原因",
+            ["requestSummary"] = "请求参数摘要",
+            ["requestParams"] = "请求参数",
+            ["fullUrl"] = "完整地址",
+            ["params"] = "参数",
+            ["message"] = "说明",
+            ["taskNo"] = "任务号",
+            ["templateId"] = "模板 ID",
+            ["templateCode"] = "模板编码",
+            ["templateTitle"] = "模板名称",
+            ["templateName"] = "模板名称",
+            ["copies"] = "份数",
+            ["source"] = "来源",
+            ["success"] = "结果",
+            ["messageId"] = "消息 ID",
+            ["channel"] = "渠道",
+            ["senderName"] = "发送人",
+            ["receiverName"] = "接收人",
+            ["receiverAddress"] = "接收地址",
+            ["lastError"] = "错误信息",
+            ["retryCount"] = "重试次数",
+            ["nextRetryTime"] = "下次重试",
+            ["externalId"] = "外部编号",
+            ["jobId"] = "任务 ID",
+            ["jobCode"] = "任务编码",
+            ["jobName"] = "任务名称",
+            ["core"] = "业务核心",
+            ["triggerType"] = "触发方式",
+            ["startTime"] = "开始时间",
+            ["endTime"] = "结束时间",
+            ["ruleCode"] = "规则编码",
+            ["startNumber"] = "起始号码",
+            ["endNumber"] = "结束号码",
+            ["nums"] = "生成数量",
+            ["tokenCode"] = "令牌编码",
+            ["tokenName"] = "令牌名称",
+            ["id"] = "主键",
+            ["tenantId"] = "租户",
+            ["orgId"] = "组织"
         };
 
         /// <summary>是否为内部列（不上表格、不进表单）</summary>
@@ -152,6 +220,9 @@ namespace BaseCore.Admin.Infrastructure
         /// 需求要的是秒级时间（2026-11-06 21:17:35），不是分钟。
         /// </summary>
         public const string DefaultDateTimeFormat = "yyyy-MM-dd HH:mm:ss";
+
+        /// <summary>列表里纯日期列的默认显示格式（kind=date，值形如 2026-11-06）</summary>
+        public const string DefaultDateFormat = "yyyy-MM-dd";
 
         /// <summary>把 JSON 值渲染成只读文本</summary>
         /// <param name="dateFormat">
@@ -208,7 +279,7 @@ namespace BaseCore.Admin.Infrastructure
                 }
 
                 // 只到日的字段（yyyy-MM-dd）别被塞进 00:00:00，那会让“日期”列看起来像“日期时间”列
-                var format = raw.Length <= 10 ? "yyyy-MM-dd" : DefaultDateTimeFormat;
+                var format = raw.Length <= 10 ? DefaultDateFormat : DefaultDateTimeFormat;
 
                 try
                 {
@@ -256,6 +327,13 @@ namespace BaseCore.Admin.Infrastructure
                 case "select":
                     // 下拉框的取值多半是枚举数字（0=未审核…），后端枚举不接受数字字符串，这里还原成数字；
                     // 不是数字的选择（如编码类）仍按字符串提交。
+                    // 例外：数据字典里「值就是 true/false」的下拉（如启用状态 ENABLE_STATUS）要还原成布尔，
+                    // 否则 bool 列收到字符串 "false" 会绑定失败，表现就是「选了停用、保存后没变」。
+                    if (bool.TryParse(text, out var flag))
+                    {
+                        return flag;
+                    }
+
                     return decimal.TryParse(text, out var option) ? option : text;
                 default:
                     return text;
@@ -300,6 +378,23 @@ namespace BaseCore.Admin.Infrastructure
             var dictType = dictPart.StartsWith("dict:", StringComparison.OrdinalIgnoreCase)
                 ? dictPart[5..].Trim()
                 : null;
+            // 第 9 段：show:字段=值1,值2 → 条件显示（如 show:type=2 只在按钮类型下出现）
+            var showPart = parts.Length > 8 ? parts[8].Trim() : string.Empty;
+            string? showField = null;
+            var showValues = new List<string>();
+            if (showPart.StartsWith("show:", StringComparison.OrdinalIgnoreCase))
+            {
+                var body = showPart[5..];
+                var equalIndex = body.IndexOf('=');
+                if (equalIndex > 0)
+                {
+                    showField = body[..equalIndex].Trim();
+                    showValues = body[(equalIndex + 1)..]
+                        .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                        .ToList();
+                }
+            }
+
             return new UiFieldDefinition
             {
                 Name = name,
@@ -309,8 +404,26 @@ namespace BaseCore.Admin.Infrastructure
                 Required = required,
                 Source = source,
                 EditOnly = editOnly,
-                DictType = string.IsNullOrWhiteSpace(dictType) ? null : dictType
+                DictType = string.IsNullOrWhiteSpace(dictType) ? null : dictType,
+                ShowWhenField = string.IsNullOrWhiteSpace(showField) ? null : showField,
+                ShowWhenValues = showValues
             };
+        }
+
+        /// <summary>
+        /// 判断条件显示字段是否应当出现：无条件 → true；有值命中（忽略大小写）→ true。
+        /// </summary>
+        /// <param name="field">字段定义</param>
+        /// <param name="valueOf">按字段名取当前表单值（找不到返回 null）</param>
+        public static bool IsVisibleFor(UiFieldDefinition field, Func<string, string?> valueOf)
+        {
+            if (string.IsNullOrWhiteSpace(field.ShowWhenField))
+            {
+                return true;
+            }
+
+            var current = valueOf(field.ShowWhenField) ?? string.Empty;
+            return field.ShowWhenValues.Any(x => string.Equals(x, current, StringComparison.OrdinalIgnoreCase));
         }
 
         /// <summary>解析候选值：<c>1=正常,2=禁用</c></summary>

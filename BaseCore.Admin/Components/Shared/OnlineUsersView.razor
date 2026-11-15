@@ -13,8 +13,8 @@
     时间列 RangeDate），所以网格上的条件直接就能查到服务端，不需要页面再翻译一遍。
 
     数据作用域由服务端按登录身份决定：平台页看到的是平台自己的在线用户，租户页看到的是本租户的。
-    行内操作只有「强制下线」一个，走 /api/UiOnlineUser/Offline，权限码是 {前缀}:kick
-    （平台页传 plat_online、租户页传 sys_online）。
+    行内操作只有「强制下线」一个，走 /api/UiOnlineUser/Offline，权限码是 ui_online_user:kick
+    （平台页与租户页同一套码，按控制器口径）。
 *@
 <EntityCrud @ref="_grid"
             Title="@Title"
@@ -49,8 +49,8 @@
 
     [Parameter] public string? Description { get; set; }
 
-    /// <summary>强制下线用的权限码前缀（平台页 plat_online / 租户页 sys_online）</summary>
-    [Parameter] public string PermissionPrefix { get; set; } = "sys_online";
+    /// <summary>强制下线用的权限码前缀（租户页与平台页都是 ui_online_user，按控制器口径）</summary>
+    [Parameter] public string PermissionPrefix { get; set; } = "ui_online_user";
 
     /// <summary>列定义：字段、标题、类型。时间列声明成 datetime，查询行自动给日期控件。</summary>
     private static readonly string[] Columns =

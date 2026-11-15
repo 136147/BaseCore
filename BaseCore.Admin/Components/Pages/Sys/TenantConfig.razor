@@ -38,8 +38,21 @@
             <input class="form-control" @bind="_title" placeholder="例如：某某公司管理后台" />
         </div>
         <div class="bc-form-row">
-            <label>Logo 地址</label>
-            <input class="form-control" @bind="_logo" placeholder="留空则用名称前两个字做图标；可填 /Data/Files/logo.png 或完整 URL" />
+            <label>Logo</label>
+            <span class="bc-color-row" style="flex:1 1 auto;min-width:0">
+                <input class="form-control" style="flex:1 1 auto;min-width:0" @bind="_logo" placeholder="留空则用名称前两个字做图标；可填 /Data/Files/logo.png 或完整 URL" />
+                @* 上传入口与「个人信息 → 头像」同一套：label 包住隐藏的 InputFile，选完文件立刻上传并写库 *@
+                <label class="btn btn-sm btn-outline-secondary bc-avatar-upload @(_uploadingLogo ? "disabled" : "")" style="flex:0 0 auto;white-space:nowrap">
+                    <i class="fa-solid fa-arrow-up-from-bracket" aria-hidden="true"></i>
+                    @(_uploadingLogo ? "上传中…" : "上传 Logo")
+                    <InputFile accept="image/*" OnChange="UploadLogoAsync" hidden />
+                </label>
+                <button type="button" class="btn btn-sm btn-outline-secondary" style="flex:0 0 auto;white-space:nowrap" @onclick="ResetLogoAsync" disabled="@(_resettingLogo || string.IsNullOrWhiteSpace(_logo))" title="清空 Logo 并删除已上传的文件，回到「名称前两个字」图标">重置</button>
+            </span>
+        </div>
+        <div class="bc-form-row">
+            <label></label>
+            <span class="bc-muted">支持 png / jpg / jpeg / gif / webp / bmp / svg，不超过 2MB；上传后自动保存，并删除被替换掉的旧 Logo 文件；「重置」清空地址并删除已上传的文件。</span>
         </div>
         <div class="bc-form-row">
             <label>页脚文字</label>
@@ -54,6 +67,22 @@
                 <input class="form-control bc-color-text" @bind="_primaryColor" placeholder="#0d6efd" />
                 <span class="bc-color-swatch" style="background:@PreviewColor" title="@PreviewColor"></span>
             </span>
+        </div>
+        <div class="bc-form-row">
+            <label>默认打开页签</label>
+            <span class="bc-color-row" style="flex:1 1 auto;min-width:0">
+                <select class="form-select" @bind="_homePath">
+                    <option value="">首页（默认）</option>
+                    @foreach (var option in _homePathOptions)
+                    {
+                        <option value="@option.Path">@option.Text</option>
+                    }
+                </select>
+            </span>
+        </div>
+        <div class="bc-form-row">
+            <label></label>
+            <span class="bc-muted">本租户用户登录后默认打开的菜单页签；选「首页」则落在 /admin/home。目标不在导航树里（被删除/停用）时按首页处理。</span>
         </div>
         <div class="bc-form-row">
             <label>生效范围</label>
@@ -84,6 +113,9 @@
 
 @* 日志保留：操作日志与接口访问日志的清理天数，写本租户自己的 SYS_CONFIG 行；留空保存即回落到平台默认/180 天 *@
 <LogRetentionCard Title="日志保留 · 操作日志与接口访问日志" />
+
+@* 本租户的消息渠道覆盖：留空的项继承平台配置；停用的渠道发送会被判失败并记进发送日志 *@
+<MessageChannelCard Title="消息渠道 · 站内 / 企业微信 / 飞书 / 钉钉 / 短信 / 邮件" Scope="tenant" />
 
 @*
     功能开关：本租户的开关全部集中在这一张卡里（sys.singleLogin / sys.loginCaptcha / sys.recycle），
@@ -122,6 +154,18 @@
             <InfoHint Text="@CaptchaHint" />
         </div>
 
+        @* 打印预览：开关存本作用域（租户行 / 平台行 / 模板租户 BASEDATA 行）的 sys.printPreview；
+           关闭后打印服务不再弹预览界面，取到模板正文就直接调起浏览器打印 *@
+        <div class="bc-switch-item">
+            <label class="bc-switch">
+                <input type="checkbox" data-setting="printPreview" checked="@_printPreview" disabled="@(_printSaving || !_canEdit)"
+                       @onchange="OnPrintPreviewChangedAsync" />
+                <span class="bc-switch-track"><span class="bc-switch-thumb"></span></span>
+                <span class="bc-switch-text">打印预览</span>
+            </label>
+            <InfoHint Text="@PrintHint" />
+        </div>
+
         @* 垃圾站（软删除恢复）：开关存本租户的 sys.recycle 行，打开后各网格「刷新」右侧出现「垃圾站」按钮 *@
         <RecycleBinSwitch @ref="_recycleSwitch" Disabled="@(!_canEdit)" />
     </div>
@@ -133,6 +177,14 @@
     private string _footer = string.Empty;
     private string _primaryColor = string.Empty;
     private string? _tenantCode;
+
+    // 「默认打开菜单页签」：存本租户 SYS_BRANDING 行的 HomePath，登录后按它落地（不在导航树里退回首页）
+    private string _homePath = string.Empty;
+    private List<HomePathOption> _homePathOptions = new();
+
+    // Logo 上传中：按钮置灰，避免连点连传
+    private bool _uploadingLogo;
+    private bool _resettingLogo;
 
     private bool _fromDatabase;
     private bool _saving;
@@ -153,6 +205,11 @@
     private bool _loginInherited;
     private bool _captchaSaving;
 
+    /// <summary>打印预览开关（存 SYS_CONFIG 的 sys.printPreview 行：平台一行 + 每个租户一行）</summary>
+    private bool _printPreview = true;
+    private bool _printInherited;
+    private bool _printSaving;
+
     /// <summary>垃圾站开关组件（存 SYS_CONFIG 的 sys.recycle 行；开关与保存都由组件自己完成，父页面只触发重新读取）</summary>
     private RecycleBinSwitch? _recycleSwitch;
 
@@ -163,6 +220,11 @@
     private string CaptchaHint => _loginInherited
         ? "打开：登录页显示验证码图片，输错或过期时页内提示并自动换一张；关闭：只校验账号密码。当前租户没有独立配置，取值跟随平台默认。"
         : "打开：登录页显示验证码图片，输错或过期时页内提示并自动换一张，不清空已填内容；关闭：登录页不再显示验证码，只校验账号密码。";
+
+    /// <summary>打印预览开关的说明（本租户没有独立配置行时补一句来源）</summary>
+    private string PrintHint => _printInherited
+        ? "打开：打印服务点「预览打印」先弹预览界面，确认后再调浏览器打印；关闭：不弹预览界面，取到模板正文后直接调起浏览器打印。当前作用域没有独立配置，取值跟随平台默认（默认开启）。"
+        : "打开：打印服务点「预览打印」先弹预览界面，确认后再调浏览器打印；关闭：不弹预览界面，取到模板正文后直接调起浏览器打印，适合快递面单这类固定格式。";
 
     /// <summary>品牌卡的说明：平台维护模板租户时要说清「改的是模板，新租户按它初始化」</summary>
     private string BrandHint => _isTemplateScope
@@ -223,15 +285,17 @@
         _loaded = true;
         _canEdit = await Permissions.CanAsync("sys_tenant_config", "upd");
         await ReloadAsync();
+        await ReloadHomePathOptionsAsync();
         await ReloadSettingsAsync();
         StateHasChanged();
     }
 
-    /// <summary>读取本作用域的功能开关（单点登录 + 登录验证码 + 垃圾站）</summary>
+    /// <summary>读取本作用域的功能开关（单点登录 + 登录验证码 + 打印预览 + 垃圾站）</summary>
     private async Task ReloadSettingsAsync()
     {
         await ReloadSettingAsync();
         await ReloadCaptchaSettingAsync();
+        await ReloadPrintSettingAsync();
         await ReloadRecycleAsync();
     }
 
@@ -269,6 +333,20 @@
 
         _loginCaptcha = result.Data.LoginCaptcha;
         _loginInherited = result.Data.Inherited;
+    }
+
+    /// <summary>读取打印预览开关（平台身份读平台行，租户身份读本租户行，没有独立配置时跟随平台默认开启）</summary>
+    private async Task ReloadPrintSettingAsync()
+    {
+        var result = await Api.PostAsync<UiPrintSettingDto>("/api/UiPrintSetting/Load", new Dictionary<string, object?>());
+        if (!result.Succeeded || result.Data is null)
+        {
+            Toast.Danger(result.Message ?? "读取打印预览开关失败。");
+            return;
+        }
+
+        _printPreview = result.Data.PrintPreview;
+        _printInherited = result.Data.Inherited;
     }
 
     /// <summary>勾选/取消单点登录后立即保存（开关行不弹确认框，误点再点回来即可）</summary>
@@ -329,6 +407,36 @@
         }
     }
 
+    /// <summary>切换「打印预览」：立即保存到本作用域的 sys.printPreview 行，打印服务下一次取 /api/print/info 就按新值走</summary>
+    private async Task OnPrintPreviewChangedAsync(ChangeEventArgs args)
+    {
+        var enabled = args.Value is bool value && value;
+        _printSaving = true;
+        try
+        {
+            var result = await Api.PostAsync<bool>("/api/UiPrintSetting/Save", new Dictionary<string, object?>
+            {
+                ["printPreview"] = enabled
+            });
+
+            if (!result.Succeeded || result.Data != true)
+            {
+                // 保存失败要把勾选状态改回去，否则页面会“显示已开但实际没开”
+                Toast.Danger(result.Message ?? "保存打印预览开关失败。");
+                _printPreview = !enabled;
+                return;
+            }
+
+            _printPreview = enabled;
+            _printInherited = false;
+            Toast.Success(enabled ? "已开启打印预览，点「预览打印」会先弹预览界面。" : "已关闭打印预览，点「预览打印」直接调起浏览器打印。");
+        }
+        finally
+        {
+            _printSaving = false;
+        }
+    }
+
     private async Task ReloadAsync()
     {
         var result = await Api.PostAsync<UiBrandingOut>("/api/UiBranding/LoadTenant", new Dictionary<string, object?>());
@@ -342,6 +450,7 @@
         _logo = result.Data.Logo ?? string.Empty;
         _footer = result.Data.Footer ?? string.Empty;
         _primaryColor = result.Data.PrimaryColor ?? string.Empty;
+        _homePath = result.Data.HomePath ?? string.Empty;
         _fromDatabase = result.Data.FromDatabase;
         _tenantCode = result.Data.TenantCode;
     }
@@ -363,7 +472,8 @@
                 ["title"] = _title,
                 ["logo"] = _logo,
                 ["footer"] = _footer,
-                ["primaryColor"] = _primaryColor
+                ["primaryColor"] = _primaryColor,
+                ["homePath"] = _homePath
             };
 
             var result = await Api.PostAsync<bool>("/api/UiBranding/SaveTenant", body);
@@ -389,6 +499,152 @@
         finally
         {
             _saving = false;
+        }
+    }
+
+    /// <summary>「默认打开菜单页签」下拉的一项：Path 是菜单路由（如 /sys/user），Text 是带父级层级的显示名</summary>
+    private sealed record HomePathOption(string Path, string Text);
+
+    /// <summary>
+    /// 上传本租户 Logo：接口写本租户（模板页写 BASEDATA）SYS_BRANDING 行的 Logo，
+    /// 并删掉被替换掉的旧 Logo 文件；这里只把返回值回填到输入框。
+    /// </summary>
+    private async Task UploadLogoAsync(InputFileChangeEventArgs args)
+    {
+        var file = args.File;
+        if (file is null)
+        {
+            return;
+        }
+
+        _uploadingLogo = true;
+        try
+        {
+            await using var stream = file.OpenReadStream(2L * 1024 * 1024);
+            var result = await Api.PostFormAsync<string>(
+                "/api/UiBranding/UploadTenantLogo",
+                new Dictionary<string, string>(),
+                stream,
+                file.Name,
+                file.ContentType);
+
+            if (!result.Succeeded || string.IsNullOrWhiteSpace(result.Data))
+            {
+                Toast.Danger(result.Message ?? "Logo 上传失败。");
+                return;
+            }
+
+            _logo = result.Data!;
+            _fromDatabase = true;
+            Toast.Success("Logo 已上传并保存，本租户的登录页与管理界面立即生效；若没变化，按 F5 刷新一次。");
+            Brand.Invalidate();
+            await Brand.GetForTenantAsync(_tenantCode);
+            Brand.NotifyChanged();
+        }
+        catch (Exception ex)
+        {
+            Toast.Danger("Logo 上传失败：" + ex.Message);
+        }
+        finally
+        {
+            _uploadingLogo = false;
+        }
+    }
+
+    /// <summary>
+    /// 重置 Logo：清空本租户品牌行里的地址并删掉已上传的文件，界面立即回到「名称前两个字」图标。
+    /// </summary>
+    private async Task ResetLogoAsync()
+    {
+        if (_resettingLogo || string.IsNullOrWhiteSpace(_logo))
+        {
+            return;
+        }
+
+        _resettingLogo = true;
+        try
+        {
+            var result = await Api.PostAsync<bool>("/api/UiBranding/ResetTenantLogo", new Dictionary<string, object?>());
+            if (!result.Succeeded || !result.Data)
+            {
+                Toast.Danger(result.Message ?? "重置 Logo 失败。");
+                return;
+            }
+
+            _logo = string.Empty;
+            _fromDatabase = true;
+            Toast.Success("Logo 已清空，本租户界面回到「名称前两个字」图标；已上传的旧文件已删除。");
+            Brand.Invalidate();
+            await Brand.GetForTenantAsync(_tenantCode);
+            Brand.NotifyChanged();
+        }
+        catch (Exception ex)
+        {
+            Toast.Danger("重置 Logo 失败：" + ex.Message);
+        }
+        finally
+        {
+            _resettingLogo = false;
+        }
+    }
+
+    /// <summary>
+    /// 「默认打开菜单页签」下拉的选项：本作用域导航树里的菜单/页签（外部应用与按钮不进列表）。
+    /// 模板租户页要的是「租户菜单」，所以即使操作人是平台身份也读 SysMenu（X-Act-Tenant=BASEDATA 让它落到模板租户）。
+    /// </summary>
+    private async Task ReloadHomePathOptionsAsync()
+    {
+        var result = await Api.PostAsync<List<MenuTreeOut>>("/api/SysMenu/MyMenus");
+
+        var options = new List<HomePathOption>();
+        if (result.Succeeded && result.Data is not null)
+        {
+            AppendHomePathOptions(result.Data, null, options);
+        }
+
+        // 已保存的页签不在当前导航树里（菜单被删/停用/改了路径）也要列出来——
+        // 否则下拉会静默回落「首页」，用户会以为配置丢了。
+        if (!string.IsNullOrWhiteSpace(_homePath)
+            && options.All(x => !string.Equals(x.Path, _homePath, StringComparison.OrdinalIgnoreCase)))
+        {
+            options.Insert(0, new HomePathOption(_homePath, _homePath + "（不在当前导航树，登录时按首页处理）"));
+        }
+
+        _homePathOptions = options;
+    }
+
+    /// <summary>递归摊平导航树，只收「当前界面」的菜单/页签（按钮、外部应用不进下拉）</summary>
+    private static void AppendHomePathOptions(IEnumerable<MenuTreeOut>? nodes, string? parent, List<HomePathOption> options)
+    {
+        if (nodes is null)
+        {
+            return;
+        }
+
+        foreach (var node in nodes)
+        {
+            if (node is null || node.Type == 2)
+            {
+                continue;
+            }
+
+            var path = node.Path?.Trim();
+            if (!string.IsNullOrEmpty(node.AppCode) || string.IsNullOrEmpty(path))
+            {
+                AppendHomePathOptions(node.Children, parent, options);
+                continue;
+            }
+
+            if (!path.StartsWith('/'))
+            {
+                path = "/" + path;
+            }
+
+            var text = string.IsNullOrWhiteSpace(parent)
+                ? (string.IsNullOrWhiteSpace(node.Name) ? path : node.Name!)
+                : parent + " / " + (node.Name ?? string.Empty);
+            options.Add(new HomePathOption(path, text));
+            AppendHomePathOptions(node.Children, text, options);
         }
     }
 }

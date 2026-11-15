@@ -15,6 +15,9 @@ namespace BaseCore.DBCore.Domain
     {
         #region 字典 / 参数 / 枚举字典种子
 
+        /// <summary>字典类型编码的最大长度：`SYS_PARAM_TYPE.code` 是 varchar(20)，超长 INSERT 会抛 22001</summary>
+        private const int MaxDictTypeCodeLength = 20;
+
         /// <summary>枚举与「模块」的对应关系：父类型=模块，子类型=枚举，字典项=枚举值</summary>
         private static readonly (string ModuleCode, string ModuleName, Type EnumType, string TypeCode, string TypeName)[] EnumDictionarySeeds =
         {
@@ -31,7 +34,13 @@ namespace BaseCore.DBCore.Domain
             ("SESSION", "会话模块", typeof(DeviceTypeEnum), "DEVICE_TYPE", "设备类型"),
             ("SESSION", "会话模块", typeof(NetworkTypeEnum), "NETWORK_TYPE", "网络类型"),
             ("IMPORT", "导入模块", typeof(ImportTypeEnum), "IMPORT_TYPE", "导入类型"),
-            ("ROLE", "角色模块", typeof(DataScopeType), "DATA_SCOPE", "数据范围")
+            ("PRINT", "打印模块", typeof(SysPrintTemplateTypeEnum), "PRINT_TEMPLATE_TYPE", "打印模板类型"),
+            ("ROLE", "角色模块", typeof(DataScopeType), "DATA_SCOPE", "数据范围"),
+            // 消息中心：渠道/订阅主体/发送状态三列在库里都是数字枚举，
+            // 页面列规格写 dict: 之后，列表单元格与查询行下拉都按这几份字典走，不再显示裸数字。
+            ("MSG", "消息模块", typeof(MessageChannelType), "MESSAGE_CHANNEL", "消息渠道"),
+            ("MSG", "消息模块", typeof(MessageSubscriberType), "MSG_SUBSCRIBER_TYPE", "订阅主体类型"),
+            ("MSG", "消息模块", typeof(MessageLogStatus), "MESSAGE_LOG_STATUS", "发送状态")
         };
 
         /// <summary>没有 Description 特性的枚举，用这里的兜底文案</summary>
@@ -65,7 +74,63 @@ namespace BaseCore.DBCore.Domain
         /// </remarks>
         private static readonly (string ModuleCode, string ModuleName, string TypeCode, string TypeName, (string Code, string Label, string Value)[] Items)[] ExplicitDictionarySeeds =
         {
-            ("LOG", "日志模块", "LOG_ACTION", "操作类型", LabelValuedItems(typeof(LogActionEnum)))
+            ("LOG", "日志模块", "LOG_ACTION", "操作类型", LabelValuedItems(typeof(LogActionEnum))),
+            // 启用状态：值必须是布尔列在库里的原始取值 true/false（不是 1/0），
+            // 网格的「启用状态」下拉选中后直接以布尔提交，列表单元格与表头筛选也按 true/false 比对。
+            ("SYS", "系统模块", "ENABLE_STATUS", "启用状态", new[]
+            {
+                ("Enabled", "启用", "true"),
+                ("Disabled", "停用", "false")
+            }),
+            // 阅读状态同理：SYS_MESSAGE.ISREAD 是布尔列，值必须是 true/false。
+            ("MSG", "消息模块", "READ_STATUS", "阅读状态", new[]
+            {
+                ("Unread", "未读", "false"),
+                ("Read", "已读", "true")
+            }),
+            // 定时任务的三个取值是 static class 上的 int 常量（不是枚举），只能走显式种子；
+            // 编码用英文标识符，值照原样写数字，网格下拉提交的就是这个数字。
+            ("JOB", "任务模块", "JOB_AUTH_TYPE", "授权方式", new[]
+            {
+                ("None", "无", "0"),
+                ("Bearer", "Bearer 令牌", "1"),
+                ("ApiHeader", "自定义请求头", "2"),
+                ("Basic", "Basic 认证", "3")
+            }),
+            ("JOB", "任务模块", "JOB_RUNTIME_STATUS", "运行状态", new[]
+            {
+                ("Normal", "正常", "0"),
+                ("Running", "执行中", "1")
+            }),
+            ("JOB", "任务模块", "JOB_LAST_STATUS", "最近结果", new[]
+            {
+                ("Never", "未执行", "0"),
+                ("Success", "成功", "1"),
+                ("Failed", "失败", "2")
+            }),
+            // 执行日志的触发方式是字符串（Scheduled / Manual），不是枚举也不是数字；
+            // 字典的值必须与库里存的英文码逐字一致，列表、详情与查询行下拉才都能翻成中文。
+            ("JOB", "任务模块", "JOB_TRIGGER_TYPE", "触发方式", new[]
+            {
+                ("Scheduled", "定时触发", "Scheduled"),
+                ("Manual", "手动触发", "Manual")
+            }),
+            // 打印日志的动作在库里存小写动作码（invoke/claim/print/preview/cancel/fail），
+            // 字典的 Value 必须与它逐字一致，编码才是给人看的英文标识符。
+            ("PRINT", "打印模块", "PRINT_LOG_ACTION", "打印动作", new[]
+            {
+                ("Invoke", "调用生成", "invoke"),
+                ("Claim", "终端认领", "claim"),
+                ("Print", "完成打印", "print"),
+                ("Preview", "预览", "preview"),
+                ("Cancel", "取消任务", "cancel"),
+                ("Fail", "执行失败", "fail")
+            }),
+            ("PRINT", "打印模块", "PRINT_LOG_RESULT", "打印结果", new[]
+            {
+                ("Success", "成功", "true"),
+                ("Failed", "失败", "false")
+            })
         };
 
         /// <summary>
@@ -188,6 +253,14 @@ namespace BaseCore.DBCore.Domain
 
             foreach (var seed in EnumDictionarySeeds)
             {
+                // SYS_PARAM_TYPE.code 是 varchar(20)：超长编码会让 INSERT 抛 22001，而且会把后面所有字典一起带停。
+                // 这里显式跳过并留日志，别指望数据库报错来提醒。
+                if (seed.TypeCode.Length > MaxDictTypeCodeLength)
+                {
+                    LogSaveHelper.LogSaveError($"[降级] 字典类型编码超过 {MaxDictTypeCodeLength} 字符，已跳过：{seed.TypeCode}（SYS_PARAM_TYPE.code 是 varchar({MaxDictTypeCodeLength})）", "DBSeed");
+                    continue;
+                }
+
                 var module = EnsureModule(seed.ModuleCode, seed.ModuleName);
                 var type = EnsureType(module, seed.TypeCode, seed.TypeName);
                 var existingItems = ExistingItems(type);
@@ -269,6 +342,12 @@ namespace BaseCore.DBCore.Domain
 
             foreach (var seed in ExplicitDictionarySeeds)
             {
+                if (seed.TypeCode.Length > MaxDictTypeCodeLength)
+                {
+                    LogSaveHelper.LogSaveError($"[降级] 字典类型编码超过 {MaxDictTypeCodeLength} 字符，已跳过：{seed.TypeCode}（SYS_PARAM_TYPE.code 是 varchar({MaxDictTypeCodeLength})）", "DBSeed");
+                    continue;
+                }
+
                 var module = EnsureModule(seed.ModuleCode, seed.ModuleName);
                 var type = EnsureType(module, seed.TypeCode, seed.TypeName);
                 var existingItems = ExistingItems(type);

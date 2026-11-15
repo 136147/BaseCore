@@ -25,17 +25,14 @@
             }
             @if (_canCreate)
             {
-                <button type="button" class="btn btn-primary" @onclick="() => OpenFormAsync(null)">新增</button>
+                <button type="button" class="btn btn-primary" @onclick="OnAddButtonClickAsync">@AddText</button>
             }
-            @* 列设置 / 查询设置与刷新同一行、同级：两者都是“网格自己的设置”，
-               一个管表格（列显隐/顺序/宽度/搜索行），一个管网格上方那组快捷查询控件。 *@
+            @* 列设置：表格列（显隐/顺序/宽度）+ 列查询行 + 快捷查询条，全部收在这一个弹窗里。
+               以前「查询设置」是另一个弹窗，两处都按列在调（这里勾查询行、那里勾快捷查询），
+               用户得来回切；现在按「一列一行」摆在同一张表里。 *@
             @if (AllowColumnSettings)
             {
-                <button type="button" class="btn btn-outline-secondary" data-column-settings @onclick="OpenColumnPanel">列设置</button>
-            }
-            @if (AllowQueryBar && AllowQuerySettings)
-            {
-                <button type="button" class="btn btn-outline-secondary" data-query-settings @onclick="OpenQueryPanel">查询设置</button>
+                <button type="button" class="btn btn-outline-secondary" data-column-settings @onclick="OpenColumnPanelAsync">列设置</button>
             }
             @if (!string.IsNullOrWhiteSpace(EffectiveTransferCode))
             {
@@ -57,8 +54,8 @@
             <button type="button" class="btn btn-outline-secondary" @onclick="ReloadAsync">刷新</button>
             @* 垃圾站：恢复被软删除的数据。两层门槛都要过：
                ① 服务端开关 SYS_CONFIG:sys.recycle（默认关，_recycleEnabled 由 /api/UiRecycle/Status 决定）；
-               ② 只给超管（_canRecycle）——恢复/永久删除是高危数据操作，权限码 ui_recycle:* 没有菜单承载，
-                  别的角色即便看见入口，一调接口也是 403「未授权访问接口 ui_recycle:list」，不如直接不给看。 *@
+               ② 入口按 ui_recycle:list 显隐（超管直通）——这批权限码种在「系统配置」页签下，
+                  菜单管理里可见、角色授权里能勾，页面上没有常驻按钮。 *@
             @if (AllowRecycle && _canRecycle && _recycleEnabled)
             {
                 <button type="button" class="btn btn-outline-secondary" data-recycle @onclick="OpenRecycleAsync">垃圾站</button>
@@ -170,35 +167,50 @@
 
     @if (_columnPanelOpen)
     {
-        <div class="bc-modal-mask" @onclick="CloseColumnPanel">
+        @* 列设置弹窗不响应「点遮罩关闭」：里面有十来列（列名/宽度/查询字段/编号/格式化）要调，
+           误点弹窗外一点就把弹窗关了、刚改的内容也看不到。只认右上角 × 和底部的「完成」。 *@
+        <div class="bc-modal-mask">
             <div class="bc-modal bc-column-modal" @onclick:stopPropagation="true">
                 <div class="bc-modal-head">
                     <h3>列设置</h3>
                     <button type="button" class="btn btn-sm btn-link" @onclick="CloseColumnPanel">×</button>
                 </div>
                 <div class="bc-modal-body">
-                    <p class="bc-muted bc-column-tip">勾选要显示的列；中间栏可改列名（留空用默认）；日期时间列还能改显示格式（留空用默认 yyyy-MM-dd HH:mm:ss），写法点「时间格式」右侧的 ! 看示例；宽度留空=自动（时间列 160px，其他列 100px，也能直接拖表头分隔线）；用 ↑ ↓ 调整顺序。设置按用户保存；管理员可以「设为默认」给全租户用，点「恢复默认」随时回到那套默认。</p>
+                    @* 说明只留一行：每个表头自己带 title 提示（列名/查询字段/格式/列查询/快捷查询/宽度），
+                       这里再铺一大段既挤占首屏，也跟表头提示重复。 *@
+                    <p class="bc-muted bc-column-tip">勾选要显示的列；「列名」是表格里的名字、<b>「字段」</b>是接口真实字段名；格式写法点「格式」旁的 !（留空用默认）；「列查询」管表头查询行，「快捷查询」管网格上方快捷条；↑ ↓ 调顺序，自动生成的列可 × 移除。</p>
                     @if (_usingGridDefault)
                     {
                         <p class="bc-muted bc-column-default-hint">当前显示的是<b>管理员设置的默认列</b>；你在这里的任何改动都会存成你自己的列设置，之后管理员改默认不会再影响你（想重新跟随就点「恢复默认」）。</p>
                     }
-                    <div class="bc-column-head">
-                        <span>显示</span>
-                        <span>列名</span>
-                        @* 格式示例整块只给一个「!」：放在表头上，点一次看全部写法，行内不再每行挂一个按钮 *@
-                        <span class="bc-column-head-date">
-                            <span>时间格式</span>
-                            <button type="button" class="btn btn-sm btn-link bc-column-date-help"
-                                    data-column-date-help
-                                    title="@DateFormatExamplesTitle"
-                                    @onclick="ShowDateFormatExamples">!</button>
-                        </span>
-                        <span>类型</span>
-                        <span>查询</span>
-                        <span>宽度</span>
-                        <span>排序</span>
-                    </div>
+                    @* 表头和行共用一套网格：列宽按比例分配（app.css 的 .bc-column-head/.bc-column-row），
+                       容器只纵向滚动、不出横向滚动条；表头用 sticky 吸顶 *@
                     <div class="bc-column-rows">
+                        <div class="bc-column-head">
+                            <span title="勾选后这一列显示在表格里">显示</span>
+                            <span title="表格里给这一列起的名字；留空用默认">列名</span>
+                            <span title="接口返回的字段名（联表字段也在这一栏）">字段</span>
+                            <span title="这一列真正拿去做查询/排序的字段：写「别名.列名」（如 t.Name）或裸列名；留空=用列名本身。联表接口的列名是接口字段（tenantName），实际 SQL 列是 t.Name，这里就是两者的桥；填错服务端会报「未声明的表别名 / 不支持的查询字段」">查询字段</span>
+                            <span title="绑一条流水号规则，点「新增」时自动取号填入该字段（只有文本列、且管理员能改）">编号</span>
+                            @* 格式示例整块只给一个「!」：放在表头上，点一次看全部写法，行内不再每行挂一个按钮 *@
+                            <span class="bc-column-head-date">
+                                <span title="日期 / 日期时间列的显示格式，留空用默认">格式</span>
+                                <button type="button" class="btn btn-sm btn-link bc-column-date-help"
+                                        data-column-date-help
+                                        title="@DateFormatExamplesTitle"
+                                        @onclick="ShowDateFormatExamples">!</button>
+                            </span>
+                            <span title="字段类型（只读）：查询行按类型决定控件">类型</span>
+                            <span title="这一列是否在表头下的查询行里出查询框（表头查询行）">列查询</span>
+                            <span title="勾选后这一列显示在网格上方的快捷查询条里（模糊查询框始终显示，不用勾）">快捷查询</span>
+                            <span title="固定像素宽度；留空=自动（时间列 160px，其他列 100px）">宽度</span>
+                            <span title="上移 / 下移调整顺序；手动添加的列可以在这里移除">操作</span>
+                        </div>
+                        @{
+                            var quickableFields = AllowQueryBar && AllowQuerySettings
+                                ? QuickConfigFields().Select(x => x.Name).ToHashSet(StringComparer.OrdinalIgnoreCase)
+                                : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        }
                         @foreach (var column in _allFields)
                         {
                             var name = column.Name;
@@ -211,27 +223,74 @@
                                        placeholder="@column.Title"
                                        title="列显示名称（留空恢复默认：@column.Title）"
                                        @onchange="e => SetColumnTitleAsync(name, e.Value)" />
-                                @* 只有「日期+时间」列给格式输入框：其它类型没有格式可言，留一个空位保持各行对齐
-                                   示例统一由表头的「!」给出（每行一个按钮太挤，用户也点不过来） *@
+                                @* 接口字段名：列名可以随便改，但接口/实体里真正叫什么是固定的——排查字段、配联表列时靠它认 *@
+                                <code class="bc-column-field" data-column-field="@name" title="接口字段名：@name">@name</code>
+                                @* 查询字段：这一列做条件/排序时真正发给后端的列（可以是「别名.列名」）。占位提示是页面声明的默认 *@
+                                <input type="text" class="form-control bc-column-query-field" data-column-query-field="@name"
+                                       value="@QueryFieldValueOf(name)"
+                                       placeholder="@QueryFieldPlaceholderOf(name)"
+                                       title="查询字段：写别名.列名（如 t.Name）或裸列名；留空=@(QueryFieldPlaceholderOf(name))。填错服务端会报错"
+                                       @onchange="e => SetColumnQueryFieldAsync(name, e.Value)" />
+                                @* 编号规则：只有管理员、且只有文本类型的列能绑定；选中后，这一列在「新增」弹窗打开时会自动调用取号接口填值（编辑不动原值） *@
+                                @if (_isGridAdmin && IsTextColumn(column))
+                                {
+                                    <select class="form-control bc-column-number-rule" data-column-number-rule="@name"
+                                            title="这一列绑定哪条流水号规则；新增时自动取号填入该字段（只有管理员能改）"
+                                            value="@(NumberRuleOf(name) ?? string.Empty)"
+                                            @onchange="e => SetColumnNumberRuleAsync(name, e.Value?.ToString())">
+                                        <option value="">（不绑定）</option>
+                                        @foreach (var rule in NumberRuleChoicesOf(name))
+                                        {
+                                            <option value="@rule.Key">@rule.Key @rule.Value</option>
+                                        }
+                                    </select>
+                                }
+                                else
+                                {
+                                    @* 非管理员 / 非文本列：只读展示，不让改（编号规则是页面级的取号配置，改错会打乱流水号） *@
+                                    <span class="bc-column-locked bc-muted" data-column-number-rule="@name"
+                                          title="@(IsTextColumn(column) ? "编号规则只允许管理员修改" : "只有文本类型的列可以绑定编号规则")">
+                                        @(IsTextColumn(column) ? (NumberRuleOf(name) ?? "—") : "—")
+                                    </span>
+                                }
+                                @* 日期 / 日期时间列都给格式输入框：两种类型都能配，留空按各自的默认格式渲染；格式是管理员统一口径，非管理员只读 *@
                                 <span class="bc-column-date-format">
-                                    @if (IsDateTimeColumn(column))
+                                    @if (IsDateColumn(column))
                                     {
-                                        <input class="form-control bc-column-date-input" data-column-date-format="@name"
-                                               value="@(DateFormatOf(name) ?? string.Empty)"
-                                               placeholder="@UiFieldCatalog.DefaultDateTimeFormat"
-                                               title="@DateFormatHelpText(name)"
-                                               @onchange="e => SetColumnDateFormatAsync(name, e.Value)" />
+                                        if (_isGridAdmin)
+                                        {
+                                            <input class="form-control bc-column-date-input" data-column-date-format="@name"
+                                                   value="@(DateFormatOf(name) ?? string.Empty)"
+                                                   placeholder="@DateFormatPlaceholderOf(column)"
+                                                   title="@DateFormatHelpText(name)"
+                                                   @onchange="e => SetColumnDateFormatAsync(name, e.Value)" />
+                                        }
+                                        else
+                                        {
+                                            <span class="bc-column-locked bc-muted" data-column-date-format="@name"
+                                                  title="时间格式只允许管理员修改">@EffectiveDateFormatOf(name)</span>
+                                        }
                                     }
                                 </span>
                                 @* 字段类型只读展示：查询行按类型决定控件（文本/数字/日期/下拉），用户不需要改也不该能改 *@
-                                <span class="bc-column-type" data-column-type="@name" title="字段类型（只读）">@TypeLabelOf(column)</span>
+                                <span class="bc-column-type" data-column-type="@name" title="字段类型（只读）">@TypeLabelOf(column)@(IsJoinField(name) ? " · 联表" : "")</span>
                                 <span class="bc-column-filter-group">
-                                    <label class="bc-checkbox bc-column-filter" title="这一列是否在表头下的查询行里出现查询框">
-                                        <input type="checkbox" data-column-filter="@name"
-                                               checked="@IsColumnFilterEnabled(name)"
-                                               @onchange="e => SetColumnFilterEnabledAsync(name, e.Value is bool on && on)" />
-                                        <span class="bc-muted">查询</span>
-                                    </label>
+                                    @if (!IsCustomColumn(name) || IsFilterableCustomColumn(name))
+                                    {
+                                        <label class="bc-checkbox bc-column-filter" title="这一列是否在表头下的查询行里出现查询框">
+                                            <input type="checkbox" data-column-filter="@name"
+                                                   checked="@IsColumnFilterEnabled(name)"
+                                                   @onchange="e => SetColumnFilterEnabledAsync(name, e.Value is bool on && on)" />
+                                            <span class="bc-muted">查询</span>
+                                        </label>
+                                    }
+                                    else
+                                    {
+                                        @* 派生列没有实体字段，动态条件发不出去：不给查询开关，避免配出「填了报 400」的列。
+                                           例外：页面在 FilterableCustomColumns 里声明过的派生列（订阅人/消息模板），
+                                           服务端会把名字翻成子查询，所以照常给查询开关。 *@
+                                        <span class="bc-muted" title="这一列是接口返回的派生字段，不能作为查询条件">仅显示</span>
+                                    }
                                     @* 时间列可以选查询方式：单个日期（当天）或起止日期范围 *@
                                     @if (IsDateColumn(column))
                                     {
@@ -242,6 +301,24 @@
                                             <option value="date">按日期</option>
                                             <option value="range">按日期范围</option>
                                         </select>
+                                    }
+                                </span>
+                                @* 快捷查询：网格上方那排控件的开关，和「列查询」（表头查询行）是两件事，各勾各的。
+                                   只对当前可见、且类型支持快捷查询的列出开关（QuickConfigFields 的口径），
+                                   其它列给只读提示 —— 隐藏列本来就不会出现在快捷查询条里。 *@
+                                <span class="bc-column-quick">
+                                    @if (quickableFields.Contains(name))
+                                    {
+                                        <label class="bc-checkbox" title="勾选后这一列显示在网格上方的快捷查询条里">
+                                            <input type="checkbox" data-quick-toggle="@name"
+                                                   checked="@_quickFields.Contains(name)"
+                                                   @onchange="e => SetQuickFieldAsync(name, e.Value is bool on && on)" />
+                                            <span class="bc-muted">快捷</span>
+                                        </label>
+                                    }
+                                    else
+                                    {
+                                        <span class="bc-muted" title="这一列不能配成快捷查询（列被隐藏、或字段类型不支持）">—</span>
                                     }
                                 </span>
                                 <span class="bc-column-width">
@@ -284,15 +361,28 @@
                                     <option value="">选择要添加的字段…</option>
                                     @foreach (var item in AvailableManualFields())
                                     {
-                                        <option value="@item.Key">@item.Value.Title（@item.Key）</option>
+                                        <option value="@item.Key">@PlainLabel(item.Value.Title)（@item.Key）</option>
                                     }
                                 </select>
                             </ClearableField>
                             <button type="button" class="btn btn-sm btn-outline-primary" data-manual-add
-                                    disabled="@(string.IsNullOrWhiteSpace(_manualFieldPick) || !AvailableManualFields().Any())"
+                                    disabled="@(string.IsNullOrWhiteSpace(_manualFieldPick) && string.IsNullOrWhiteSpace(_manualFieldName))"
                                     @onclick="AddManualColumnAsync">添加列</button>
                         </div>
-                        <p class="bc-muted bc-column-manual-tip">已手动添加的列在右侧「排序」里点 × 可以移除；页面自带的列只能隐藏。</p>
+                        <div class="bc-column-manual-row">
+                            @* 联表字段：实体元数据里没有，靠接口返回值识别；手输字段名后加列即可显示/改名/查询 *@
+                            <input type="text" class="form-control" data-manual-field-name
+                                   placeholder="或手输接口返回的联表字段名，如 tenantName"
+                                   value="@_manualFieldName"
+                                   @onchange="e => _manualFieldName = e.Value?.ToString()" />
+                            @* 联表列的真实 SQL 列：接口字段叫 tenantName，查询/排序要的是 t.Name——加列时一次填好 *@
+                            <input type="text" class="form-control" data-manual-query-field
+                                   placeholder="查询字段（可选），如 t.Name"
+                                   title="这一列做查询/排序时的真实字段：别名.列名；填错服务端会报「未声明的表别名 / 不支持的查询字段」"
+                                   value="@_manualQueryField"
+                                   @onchange="e => _manualQueryField = e.Value?.ToString()" />
+                        </div>
+                        <p class="bc-muted bc-column-manual-tip">已手动添加的列在右侧「排序」里点 × 可以移除；页面自带的列只能隐藏。联表字段（如 tenantName）可直接在上面输入字段名添加，不必写死在页面里。</p>
                     </div>
                 </div>
                 <div class="bc-modal-foot">
@@ -304,10 +394,17 @@
                     </label>
                     <button type="button" class="btn btn-sm btn-link" data-grid-reset @onclick="ResetColumnsAsync"
                             title="清掉你自己的列设置，回到页面默认（管理员设过默认就套用那套）">恢复默认</button>
+                    @if (AllowQueryBar && AllowQuerySettings)
+                    {
+                        <button type="button" class="btn btn-sm btn-link" data-quick-reset @onclick="ResetQuickFieldsAsync"
+                                title="只把「快捷查询」的勾选还原成页面默认（列设置不动）">快捷查询恢复默认</button>
+                    }
                     @if (_isGridAdmin)
                     {
                         <button type="button" class="btn btn-sm btn-link" data-grid-save-default @onclick="SaveGridDefaultAsync"
                                 title="把当前列设置存为该页面的默认：没设过列设置的用户、以及点「恢复默认」的用户都会套用">设为默认</button>
+                        <button type="button" class="btn btn-sm btn-link" data-grid-push-all @onclick="PushAllColumnsAsync"
+                                title="把当前列设置（含每列的查询字段）覆盖成本租户所有用户的这一页设置——不是只给没设过的人用，而是主动覆盖所有人">一键下发</button>
                         <button type="button" class="btn btn-sm btn-link" data-grid-reset-all @onclick="ResetAllColumnsAsync"
                                 title="清掉本页的管理员默认，以及本租户所有用户的列设置，全部回到页面声明的列（宽度全部自动）">恢复出厂</button>
                     }
@@ -317,57 +414,8 @@
         </div>
     }
 
-    @* 查询设置弹窗：只列「当前可见的列」（列设置里勾掉的不出现），勾上就多一个快捷查询控件。
-       与列设置分开存表（SYS_USER_QUERY_PREF），互相不影响：列设置管表格本身，这里管网格上方这排控件。 *@
-    @if (_queryPanelOpen)
-    {
-        <div class="bc-modal-mask" @onclick="CloseQueryPanel">
-            <div class="bc-modal bc-column-modal" @onclick:stopPropagation="true">
-                <div class="bc-modal-head">
-                    <h3>查询设置</h3>
-                    <button type="button" class="btn btn-sm btn-link" @onclick="CloseQueryPanel">×</button>
-                </div>
-                <div class="bc-modal-body">
-                    <p class="bc-muted bc-column-tip">
-                        勾选要在网格上方显示成快捷查询控件的列（只列当前可见的列，按类型自动生成控件：文本=包含、下拉=等值、日期=当天/日期范围）。
-                        模糊查询框始终显示，不需要勾；一个都不勾时就只有模糊查询框。设置按用户保存，下次进来还是这样。
-                    </p>
-                    <div class="bc-filter-config-rows">
-                        @if (!string.IsNullOrWhiteSpace(FuzzyFieldName))
-                        {
-                            <div class="bc-filter-config-row" data-quick-fuzzy-row>
-                                <label class="bc-checkbox" title="模糊查询框始终显示，不能关闭">
-                                    <input type="checkbox" checked disabled />
-                                </label>
-                                <span class="bc-filter-config-name">模糊查询</span>
-                                <span class="bc-column-type">@FuzzyFieldTitle（固定显示）</span>
-                            </div>
-                        }
-                        @foreach (var field in QuickConfigFields())
-                        {
-                            <div class="bc-filter-config-row">
-                                <label class="bc-checkbox" title="勾选后显示在网格上方的快捷查询条里">
-                                    <input type="checkbox" data-quick-toggle="@field.Name"
-                                           checked="@_quickFields.Contains(field.Name)"
-                                           @onchange="e => SetQuickFieldAsync(field.Name, e.Value is bool on && on)" />
-                                </label>
-                                <span class="bc-filter-config-name">@TitleOf(field)</span>
-                                <span class="bc-column-type">@TypeLabelOf(field)</span>
-                            </div>
-                        }
-                    </div>
-                    @if (!QuickConfigFields().Any())
-                    {
-                        <p class="bc-muted bc-column-tip">这个页面当前没有可以配成快捷查询的列（列都在「列设置」里被隐藏了，或类型不支持查询）。</p>
-                    }
-                </div>
-                <div class="bc-modal-foot">
-                    <button type="button" class="btn btn-sm btn-link" data-quick-reset @onclick="ResetQuickFieldsAsync">恢复默认</button>
-                    <button type="button" class="btn btn-sm btn-primary" @onclick="CloseQueryPanel">完成</button>
-                </div>
-            </div>
-        </div>
-    }
+    @* 快捷查询的勾选已并入「列设置」弹窗（每行一颗「快捷」复选框），不再有独立的「查询设置」弹窗：
+       两处都按列在勾，分开只会让人来回切。偏好仍存在 SYS_USER_QUERY_PREF，与列设置互不影响。 *@
 
     <div class="bc-table-wrap" style="@TableWrapStyle" data-rows-cache="@(_rowsFromCache ? "hit" : "miss")">
         <table class="table table-sm table-hover bc-table@(ShowBusyOverlay ? " bc-actions-busy" : null)" @ref="_tableRef" style="@TableWidthStyle">
@@ -388,7 +436,7 @@
                     @foreach (var field in _fields)
                     {
                         <th class="@SortClass(field.Name)" style="@(IsGridBodyEmpty ? null : ColumnMinStyle(field.Name))">
-                            @if (AllowSort)
+                            @if (AllowSort && !IsCustomColumn(field.Name))
                             {
                                 <button type="button" class="bc-sort" title="@SortTitle(field.Name)" @onclick="() => ToggleSortAsync(field.Name)">
                                     <span>@TitleOf(field)</span>
@@ -516,12 +564,18 @@
                 @foreach (var row in _rows)
                 {
                         var rowKey = IdOf(row);
-                        var isSelected = !string.IsNullOrWhiteSpace(SelectedRowKey)
-                                         && string.Equals(SelectedRowKey, rowKey, StringComparison.OrdinalIgnoreCase);
+                        // 选中态取「父组件回传的或网格自己记的」：普通列表页只靠自己记的也有高亮反馈
+                        var isSelected = !string.IsNullOrWhiteSpace(EffectiveSelectedKey)
+                                         && string.Equals(EffectiveSelectedKey, rowKey, StringComparison.OrdinalIgnoreCase);
                         <tr @key="@(rowKey + "|" + _dataVersion)" class="@(isSelected ? "bc-row-selected" : null)" data-row-key="@rowKey" @onclick="() => SelectRowAsync(row)">
                             @foreach (var field in _fields)
                             {
-                                @if (field.Kind == "icon")
+                                @if (CellTemplates is not null && CellTemplates.TryGetValue(field.Name, out var cellTemplate))
+                                {
+                                    @* 页面接管这一格：可以放开关/按钮等交互控件（消息订阅的渠道列） *@
+                                    <td class="bc-col-custom" title="@Cell(row, field)">@cellTemplate(row)</td>
+                                }
+                                else if (field.Kind == "icon")
                                 {
                                     var iconClass = Cell(row, field);
                                     <td class="bc-col-icon" title="@iconClass">
@@ -661,7 +715,7 @@
 @if (_formOpen)
 {
     <div class="bc-modal-mask">
-        <div class="bc-modal">
+        <div class="bc-modal bc-modal-form">
             <div class="bc-modal-head">
                 <h3>@(_editingId is null ? "新增" : "编辑")@Title</h3>
                 <button type="button" class="btn btn-link" @onclick="CloseForm">关闭</button>
@@ -669,6 +723,7 @@
             <div class="bc-modal-body">
                 @foreach (var field in FormFieldList())
                 {
+                    var liveRule = UiFormValidation.RuleOf(field.Name);
                     <div class="bc-form-row">
                         <label>@field.Title@(field.Required ? " *" : "")</label>
                         @if (field.Kind == "switch")
@@ -809,6 +864,32 @@
                         {
                             <input class="form-control" type="password" data-field="@field.Name" autocomplete="new-password" maxlength="@MaxLengthAttr(field)" @bind="FormValues[field.Name]" />
                         }
+                        else if (liveRule != UiTextRule.None)
+                        {
+                            @* 手机号 / 邮箱：边输入边校验（@bind:event="oninput"）。
+                               感叹号在输入框右侧（外面），错误文案直接显示在输入框下方，不用 hover 才看得到。
+                               只对这两类列改成逐键绑定，其余文本列仍走默认的 onchange（中文输入法逐键重绘会打断组词）。 *@
+                            <div class="bc-field">
+                                <div class="bc-field-row">
+                                    <input class="form-control @(FieldError(field) is null ? null : "is-invalid")"
+                                           type="text"
+                                           data-field="@field.Name"
+                                           maxlength="@MaxLengthAttr(field)"
+                                           @bind="FormValues[field.Name]"
+                                           @bind:event="oninput" />
+                                    @if (FieldError(field) is { Length: > 0 } liveError)
+                                    {
+                                        <span class="bc-field-flag" title="@liveError" aria-label="@liveError">
+                                            <i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i>
+                                        </span>
+                                    }
+                                </div>
+                                @if (FieldError(field) is { Length: > 0 } liveErrorText)
+                                {
+                                    <span class="bc-field-error">@liveErrorText</span>
+                                }
+                            </div>
+                        }
                         else
                         {
                             <input class="form-control" type="text" data-field="@field.Name" maxlength="@MaxLengthAttr(field)" @bind="FormValues[field.Name]" />
@@ -832,30 +913,39 @@
 @if (_detailOpen)
 {
     <div class="bc-modal-mask" @onclick="CloseDetail">
-        <div class="bc-modal bc-detail-modal" @onclick:stopPropagation="true">
+        <div class="bc-modal bc-detail-modal" data-detail-modal @onclick:stopPropagation="true">
             <div class="bc-modal-head">
                 <h3>@Title 详情</h3>
                 <button type="button" class="btn btn-link" @onclick="CloseDetail">关闭</button>
             </div>
-            <div class="bc-modal-body">
-                @* 只读：这里只展示审计字段，不允许编辑（要改数据走「编辑」） *@
+            <div class="bc-modal-body bc-detail-body">
+                @* 只读：把这一行接口返回的字段全部摊开（含列表里刻意不显示的参数 / 报文 / 完整地址），
+                   日志页排查要的就是这些「表格里放不下」的内容。
+                   长文本（JSON、堆栈、URL）用等宽字体 + 固定高度内部滚动，一个字段撑不满整屏，弹窗也不会长到看不见底部按钮。 *@
                 <dl class="bc-detail-list">
-                    <div class="bc-detail-row">
-                        <dt>创建时间</dt>
-                        <dd data-detail="createdTime">@FormatTime(_detailRow, "createdTime")</dd>
-                    </div>
-                    <div class="bc-detail-row">
-                        <dt>创建人</dt>
-                        <dd data-detail="createdBy">@FormatPerson(_detailRow, "createdBy", "createdId")</dd>
-                    </div>
-                    <div class="bc-detail-row">
-                        <dt>修改人</dt>
-                        <dd data-detail="updatedBy">@FormatPerson(_detailRow, "updatedBy", "updatedId")</dd>
-                    </div>
-                    <div class="bc-detail-row">
-                        <dt>修改时间</dt>
-                        <dd data-detail="updatedTime">@FormatTime(_detailRow, "updatedTime")</dd>
-                    </div>
+                    @foreach (var item in _detailItems)
+                    {
+                        <div class="bc-detail-row@(item.Long ? " is-long" : string.Empty)" data-detail="@item.Key">
+                            <dt>@item.Label</dt>
+                            <dd>
+                                @if (item.Long)
+                                {
+                                    <div class="bc-detail-long">
+                                        <div class="bc-detail-long-head">
+                                            <span>@item.Text.Length 字符</span>
+                                            <button type="button" class="btn btn-link bc-detail-copy"
+                                                    title="复制完整内容" @onclick="() => CopyDetailAsync(item.Text)">复制</button>
+                                        </div>
+                                        <pre>@item.Text</pre>
+                                    </div>
+                                }
+                                else
+                                {
+                                    @item.Text
+                                }
+                            </dd>
+                        </div>
+                    }
                 </dl>
                 @if (_detailNamesLoading)
                 {
@@ -878,7 +968,7 @@
             <div class="bc-modal-head">
                 <div class="bc-gen-head">
                     <h3>垃圾站</h3>
-                    <span class="bc-gen-code">@Entity 的已删除数据 · 分页浏览</span>
+                    <span class="bc-gen-code">@RecycleModuleName · @Entity 的已删除数据 · 分页浏览</span>
                 </div>
                 <button type="button" class="btn btn-link" @onclick="CloseRecycle">关闭</button>
             </div>
@@ -900,6 +990,9 @@
                         全选
                     </label>
                     <span class="bc-muted bc-recycle-selected">已选 @_recycleSelected.Count 条</span>
+                    @* 导出当前筛选结果（不是当前页）：垃圾站的数据要拿去找人核对/交开发恢复，界面里翻页复制不现实 *@
+                    <button type="button" class="btn btn-outline-secondary bc-recycle-export" data-recycle-export
+                            disabled="@(_recycleLoading || _recycleBusy)" @onclick="ExportRecycleAsync">导出</button>
                 </div>
 
                 @* 固定高度容器：翻页 / 刷新时行数变化不再改变弹窗高度，从根上消掉「整块闪一下」。
@@ -913,12 +1006,14 @@
                     }
                     else
                     {
-                        <table class="bc-table">
+                        <table class="bc-table" @ref="_recycleTableRef">
                             <thead>
                                 <tr>
                                     <th class="bc-recycle-check"></th>
+                                    <th>模块名称</th>
                                     <th>主键</th>
                                     <th>内容</th>
+                                    <th>删除人</th>
                                     <th>删除时间</th>
                                 </tr>
                             </thead>
@@ -931,8 +1026,10 @@
                                             <input type="checkbox" checked="@_recycleSelected.Contains(row.Id)"
                                                    @onchange="() => ToggleRecycleRow(row.Id)" @onclick:stopPropagation="true" />
                                         </td>
+                                        <td>@(string.IsNullOrWhiteSpace(row.ModuleName) ? RecycleModuleName : row.ModuleName)</td>
                                         <td>@row.Id</td>
                                         <td>@row.Summary</td>
+                                        <td>@(string.IsNullOrWhiteSpace(row.DeletedBy) ? "—" : row.DeletedBy)</td>
                                         <td>@((row.UpdatedTime ?? row.CreatedTime)?.ToString("yyyy-MM-dd HH:mm:ss") ?? "—")</td>
                                     </tr>
                                 }

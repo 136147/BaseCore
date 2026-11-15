@@ -37,5 +37,15 @@ namespace BaseCore.DBCore.ViewModel
         /// 传 false ＝ 明确取消永久有效（此时没给有效期仍按一年补齐），不传 ＝ 沿用库里的值。
         /// </remarks>
         public bool? IsPermanent { get; set; }
+
+        /// <summary>
+        /// 动作名（可选：audit / reject / disable / enable / expire）。
+        /// </summary>
+        /// <remarks>
+        /// 五个按钮共用同一接口，服务端也能按「目标状态 + 原状态」反推动作；
+        /// 这里显式带上是为了消息中心能精确区分「审核通过」和「重新启用」这类目标状态相同、
+        /// 语义不同的动作，审批流扩展新动作时也不必再改服务端推导逻辑。
+        /// </remarks>
+        public string? Action { get; set; }
     }
 }

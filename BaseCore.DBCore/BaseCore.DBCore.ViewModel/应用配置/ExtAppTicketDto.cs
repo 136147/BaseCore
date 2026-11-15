@@ -39,6 +39,15 @@ namespace BaseCore.DBCore.ViewModel
         public string TargetOrigin { get; set; } = string.Empty;
 
         /// <summary>
+        /// 应用主页路径（SYS_APP.HOMEPATH，相对 TargetOrigin 的站内路径，如 /print、/jobs；空 = 站点根 /）
+        /// </summary>
+        /// <remarks>
+        /// 「登录页只带应用编码」（/admin/login?app=printhost）那条链路的落点：票据桥签完票
+        /// 302 到 TargetOrigin + HomePath，所以换主页只改应用配置，不用改任何前端脚本。
+        /// </remarks>
+        public string HomePath { get; set; } = string.Empty;
+
+        /// <summary>
         /// 兑换接口地址（相对当前站点）
         /// </summary>
         public string ExchangeUrl { get; set; } = string.Empty;

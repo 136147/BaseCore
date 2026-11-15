@@ -55,6 +55,11 @@ namespace BaseCore.DBCore.ViewModel
         public List<decimal> RoleIds { get; set; } = [];
         public List<decimal> PermissionIds { get; set; } = [];
         public List<string> PermissionCodes { get; set; } = [];
+
+        /// <summary>
+        /// 被「是否可见」关掉的平台按钮权限码（超级管理员的按钮显隐不看权限码，靠这份黑名单压掉）
+        /// </summary>
+        public List<string> HiddenPermissionCodes { get; set; } = [];
         public List<decimal> MenuIds { get; set; } = [];
         public decimal OnlineId { get; set; }
         public string IP { get; set; } = string.Empty;

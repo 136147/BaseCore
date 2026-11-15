@@ -22,6 +22,12 @@ public partial class EntityCrud
     private readonly List<UiFieldDefinition> _fields = new();
     private readonly List<UiFieldDefinition> _formFields = new();
     private readonly Dictionary<string, string?> FormValues = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// 「复制」时打开的表单：来源行主键。保存走新增接口，同时把这个值提交给后端，
+    /// 让它继承列表里被打码的字段（如授权令牌的明文），掩码本身不能当值用。
+    /// </summary>
+    private decimal? _copyFromId;
     private readonly Dictionary<string, string> _labels = new(StringComparer.OrdinalIgnoreCase);
     private bool _initialized;
 
@@ -111,7 +117,7 @@ public partial class EntityCrud
     private int? _userPageSize;
 
     /// <summary>分页数量下拉的候选值</summary>
-    private static readonly int[] PageSizeChoices = [10, 20, 50, 100];
+    private static readonly int[] PageSizeChoices = [10, 15, 30, 100, 200];
     private string? _keyword;
     private bool _formOpen;
 
@@ -158,11 +164,8 @@ public partial class EntityCrud
 
     private bool _columnPanelOpen;
 
-    /// <summary>「查询设置」弹窗是否打开（网格上方那组快捷查询控件）</summary>
-    private bool _queryPanelOpen;
-
     /// <summary>
-    /// 用户在「查询设置」里勾选成快捷查询控件的列（字段名）。
+    /// 用户在「列设置 → 快捷查询」里勾选成快捷查询控件的列（字段名）。
     /// 存 SYS_USER_QUERY_PREF（与列设置 SYS_USER_GRID_PREF 是两张表）：
     /// 列设置管表格本身，这里只管网格上方这排控件；空集合 = 只有模糊查询框。
     /// </summary>
@@ -194,6 +197,8 @@ public partial class EntityCrud
 
     /// <summary>列设置「手动维护字段」里当前选中的实体字段名</summary>
     private string? _manualFieldPick;
+    /// <summary>列设置里手输的字段名：接口返回了、但实体元数据里没有的联表字段就靠它加列</summary>
+    private string? _manualFieldName;
 
     /// <summary>创建时间范围（yyyy-MM-dd，空表示该侧不限制）</summary>
     private string? _createdFrom;
@@ -208,10 +213,9 @@ public partial class EntityCrud
     private bool _isGridAdmin;
 
     /// <summary>
-    /// 能不能看见「垃圾站」入口：只给超管。
-    /// 恢复/永久删除是高危数据操作，而 <c>ui_recycle:*</c> 这几个权限码没有菜单承载（垃圾站挂在每个网格页上，
-    /// 不适合按页面授），除超管外谁调接口都是 403 —— 所以界面这层也不给其它角色看，免得「点开就报未授权」。
-    /// 与后端 <c>JwtHandler.CustomActionPermissions</c> 里的 <c>UiRecycle.*</c> 登记同一口径。
+    /// 能不能看见「垃圾站」入口：超管直通，其它角色看 <c>ui_recycle:list</c> 是否已授权。
+    /// 恢复/永久删除是高危数据操作，这批权限码由 <c>DBInit.Menus.cs</c> 的权限码补齐种在「系统配置」页签下
+    /// （菜单管理里可见、角色授权里可勾），页面上没有常驻按钮 —— 属于「隐藏按钮」。
     /// </summary>
     private bool _canRecycle;
 
@@ -224,6 +228,9 @@ public partial class EntityCrud
     private string? _sortField;
     private bool _sortDesc;
     private ElementReference _tableRef;
+
+    /// <summary>垃圾站弹窗里那张表的元素引用（弹窗列宽可拖，见 grid.js 的 bcGrid.initResizable）</summary>
+    private ElementReference _recycleTableRef;
     private DotNetObjectReference<EntityCrud>? _selfRef;
 
     /// <summary>multiselect 字段的候选项（值 → 显示文本）</summary>
@@ -234,6 +241,18 @@ public partial class EntityCrud
 
     /// <summary>用户动过的 multiselect 字段（没动过就不提交，保持“不改关联”的补丁语义）</summary>
     private readonly HashSet<string> _multiTouched = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>由 <see cref="JoinFields"/> 声明的联表字段名（默认不显示，只在列设置里出现）</summary>
+    private readonly HashSet<string> _joinFieldNames = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// 由 <see cref="QueryColumns"/> 声明的「列名 → (表别名, 真实列名)」：
+    /// 联表页把条件/排序指向带别名的列，显示键仍是接口返回的 JSON 字段名。
+    /// </summary>
+    private readonly Dictionary<string, (string TableAs, string Field)> _queryColumns = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>手动添加列时顺手填的「查询字段」（别名.列名，如 <c>t.Name</c>；空 = 用列名本身）</summary>
+    private string? _manualQueryField;
 
     /// <summary>页面标题</summary>
     [Parameter, EditorRequired] public string Title { get; set; } = string.Empty;
@@ -253,11 +272,62 @@ public partial class EntityCrud
     /// <summary>搜索框提示</summary>
     [Parameter] public string? SearchPlaceholder { get; set; }
 
+    /// <summary>
+    /// 首次加载时预置的模糊查询关键字（如通知点进来带的租户编码）。
+    /// </summary>
+    /// <remarks>
+    /// 优先于会话里缓存的查询条件与页签现场：从消息通知跳过来时，用户要看的就是这一条，
+    /// 不能被上次留在页面上的筛选条件盖掉。为空则按原逻辑恢复现场。
+    /// </remarks>
+    [Parameter] public string? InitialKeyword { get; set; }
+
+    /// <summary>
+    /// 首屏加载完成后自动打开「新增」弹窗（页面带 <c>?create=1</c> 时用）。
+    /// </summary>
+    /// <remarks>
+    /// 场景：接口令牌页的「新增用户」跳过来，落地就该看见新增用户表单，而不是让人再找右上角的按钮。
+    /// 没有新增权限时**不弹**（按钮本来也不渲染），避免出现「弹窗能填、保存 403」。
+    /// </remarks>
+    [Parameter] public bool AutoCreate { get; set; }
+
     /// <summary>表格列与表单字段规格：name|标题|kind|1=正常,2=禁用|required</summary>
     [Parameter] public string[] Fields { get; set; } = Array.Empty<string>();
 
+    /// <summary>
+    /// 联表字段规格（与 <see cref="Fields"/> 同格式）：接口额外返回、但不在实体表里的列（如 tenantName/orgName）。
+    /// </summary>
+    /// <remarks>
+    /// 这些列**默认不显示**，只出现在「列设置」里：勾选后才进表格，可以改列名、调宽、加表头查询条件，
+    /// 与实体列走同一套偏好（SYS_USER_GRID_PREF.ColumnsJson），不需要另写一套列管理。
+    /// 声明的名字必须与接口返回的 JSON 字段名（camelCase）一致。
+    /// </remarks>
+    [Parameter] public string[] JoinFields { get; set; } = Array.Empty<string>();
+
+    /// <summary>
+    /// 查询列映射：把表格列名翻译成联表里的真实列（多列用逗号分隔，如 <c>tenantName=t.Name,orgName=o.Name</c>）。
+    /// </summary>
+    /// <remarks>
+    /// 列名（表格里显示的键）必须保持接口返回的 JSON 字段名，否则 <c>Cell()</c> 取不到值会显示「—」；
+    /// 而服务端的动态条件只认 SQL 列名。所以**查询目标单独声明**：表头查询行/枚举筛选/模糊查询/排序
+    /// 发出去的是 <c>{filedName:"Name", tableAs:"t"}</c>，显示与列设置仍用 <c>tenantName</c>。
+    /// 左侧没登记过的列按原名、不带别名发送（单表页不用写这个参数）。
+    /// </remarks>
+    [Parameter] public string? QueryColumns { get; set; }
+
     /// <summary>表单字段规格（不填则与 Fields 相同）</summary>
     [Parameter] public string[]? FormFields { get; set; }
+
+    /// <summary>
+    /// 「留空 = 保持原值」的字段名（不提交空值）。
+    /// </summary>
+    /// <remarks>
+    /// 文本类字段默认是「清空就提交空串」，后端登记过 <c>ClearableStringColumns</c> 的列会真的清掉；
+    /// 密码列自动例外（编辑时留空 = 不改密码）。还有「留空 = 沿用原值」语义的文本字段
+    /// （典型：定时任务的授权凭据 —— 列表只回掩码，留空表示沿用库里明文）要列在这里，
+    /// 否则编辑时把框留空保存会把已有凭据清空。
+    /// 数字/日期/开关不参与：它们的「空」本来就按「不改」处理。
+    /// </remarks>
+    [Parameter] public string[] KeepEmptyFields { get; set; } = Array.Empty<string>();
 
     /// <summary>枚举列的显示文本：name=1=正常,2=禁用</summary>
     [Parameter] public string[] LabelSpecs { get; set; } = Array.Empty<string>();
@@ -265,8 +335,16 @@ public partial class EntityCrud
     /// <summary>额外不上表格的列</summary>
     [Parameter] public string[] Hidden { get; set; } = Array.Empty<string>();
 
+    /// <summary>
+    /// 「详情」弹窗里额外不显示的字段（页面声明的列与接口多余返回的字段都认）。
+    /// 公共内部列（id / mstId / tenantId / 审计与扩展列…）已经由 <c>UiFieldCatalog.IsInternal</c> 统一不进详情，
+    /// 这里只放**业务上重复或对使用者没意义**的字段：比如消息订阅的 6 个渠道布尔位（已由「接收渠道」汇总）、
+    /// 派生文案的原值、迁移遗留的 0 值列。<c>Hidden</c> 只管表格，两件事不要混。
+    /// </summary>
+    [Parameter] public string[] DetailHidden { get; set; } = Array.Empty<string>();
+
     /// <summary>每页条数</summary>
-    [Parameter] public int PageSize { get; set; } = 10;
+    [Parameter] public int PageSize { get; set; } = 15;
 
     /// <summary>列表动作名</summary>
     [Parameter] public string ListAction { get; set; } = "List";
@@ -295,6 +373,17 @@ public partial class EntityCrud
     /// <summary>强制允许删除</summary>
     [Parameter] public bool? AllowDelete { get; set; }
 
+    /// <summary>新增按钮文案（默认「新增」）</summary>
+    /// <remarks>页面把「新增」做得和内置表单不一样时（如打印模板改成「新增模板」直接打开设计器）用它改文案。</remarks>
+    [Parameter] public string AddText { get; set; } = "新增";
+
+    /// <summary>新增按钮的自定义行为</summary>
+    /// <remarks>
+    /// 给了回调就不再打开内置的新增表单弹窗，改由页面自己处理（打印模板：申票据后跳打印服务的网页设计器）。
+    /// 没有回调时仍是原来的「弹出表单 → 提交 Add」流程。
+    /// </remarks>
+    [Parameter] public EventCallback OnAddClick { get; set; }
+
     /// <summary>
     /// 按行控制「删除」按钮是否可用：返回 <c>false</c> 的行按钮置灰、不响应点击。
     /// </summary>
@@ -320,6 +409,29 @@ public partial class EntityCrud
     /// </remarks>
     [Parameter] public Func<Dictionary<string, JsonElement>, UiFieldDefinition, string?>? CellFormatter { get; set; }
 
+    /// <summary>
+    /// 单元格模板接管：键=列名，值=按行渲染的内容（可以放按钮/开关等交互控件）。
+    /// </summary>
+    /// <remarks>
+    /// 和 <see cref="CellFormatter"/> 的分工：那个只改文本，这个能渲染任意组件（消息订阅的「每个渠道一列开关」）。
+    /// 两种列都能用：
+    /// 1) 真实列（kind 仍是 text/number/…）：显示走模板，排序与表头查询仍按真实列走，互不影响；
+    /// 2) 规格里把 kind 写成 <c>custom</c> 的派生列（数据来自接口里的非实体字段，如 channelInternal/subscriberName）：
+    ///    只显示模板内容 —— **不进表头查询行、不给排序**，否则用户一填条件服务端就报
+    ///    「不支持的查询字段」（动态条件只认实体上真实存在的列）。
+    /// </remarks>
+    [Parameter] public IReadOnlyDictionary<string, RenderFragment<Dictionary<string, JsonElement>>>? CellTemplates { get; set; }
+
+    /// <summary>
+    /// 允许出现在表头查询行里的「派生列」（kind=custom 的列名）。
+    /// </summary>
+    /// <remarks>
+    /// 派生列默认不进查询行，因为动态条件只认实体真实列。但有些派生列是页面能正确翻译的：
+    /// 消息订阅把「订阅人」「消息模板」两个名字列翻成子查询（名字包含 → id IN (...)）再交给标准管线。
+    /// 这类列要在页面里显式声明，查询行才会给它们出输入框；排序仍然不给（排序字段必须是实体列）。
+    /// </remarks>
+    [Parameter] public IReadOnlyList<string>? FilterableCustomColumns { get; set; }
+
     /// <summary>工具栏自定义按钮</summary>
     [Parameter] public RenderFragment? Toolbar { get; set; }
 
@@ -336,12 +448,12 @@ public partial class EntityCrud
     [Parameter] public bool AllowColumnSettings { get; set; } = true;
 
     /// <summary>
-    /// 是否显示「查询设置」（网格上方那组快捷查询控件，按用户持久化到 SYS_USER_QUERY_PREF）。
-    /// 与「列设置」同级：一个管表格本身，一个管表格上方的快捷查询条。
+    /// 是否允许配置网格上方那组快捷查询控件（按用户持久化到 SYS_USER_QUERY_PREF）。
+    /// 入口已并入「列设置」弹窗的「快捷查询」列，不再单独占工具栏按钮。
     /// </summary>
     [Parameter] public bool AllowQuerySettings { get; set; } = true;
 
-    /// <summary>是否允许切换每页条数（10/20/50/100，按用户持久化）</summary>
+    /// <summary>是否允许切换每页条数（10/15/30/100/200，按用户持久化）</summary>
     [Parameter] public bool AllowPageSize { get; set; } = true;
 
     /// <summary>
@@ -419,6 +531,15 @@ public partial class EntityCrud
     [Parameter] public string? SelectedRowKey { get; set; }
 
     /// <summary>
+    /// 选中的行没了时的回调（行被删掉、或换了查询条件后不在当前页）。
+    /// </summary>
+    /// <remarks>
+    /// 主子结构必须接这个回调把父键清掉：否则下半部分会继续按一个已经不存在的父键查明细，
+    /// 用户看到的是「父记录删了，明细还挂着」。
+    /// </remarks>
+    [Parameter] public EventCallback SelectionCleared { get; set; }
+
+    /// <summary>
     /// 首次加载完成后自动选中第一行（主子结构用）：刷新页面/切页签后下半部分的子表
     /// 立刻有数据，不用先手动点一次主表行。
     /// </summary>
@@ -465,9 +586,12 @@ public partial class EntityCrud
                 // 「设为默认 / 恢复出厂」只给管理员：超管或平台身份（与列表按钮的权限判定同源）
                 var session = await SessionAccessor.GetAsync();
                 _isGridAdmin = session?.IsSuperAdmin == true || session?.IsPlatformUser == true;
-                // 垃圾站只给超管：平台身份不一定是超管，而接口那边只认 IsSuperAdmin（超管直通），
-                // 用 _isGridAdmin 会让「非超管的平台用户」看到按钮却调不通接口。
-                _canRecycle = session?.IsSuperAdmin == true;
+                // 垃圾站入口按权限码显隐：ui_recycle:list 已由 DBInit 的权限码补齐种进「系统配置」页签，
+                // 角色授权里能勾；超管直通（平台身份不一定是超管，不能拿 _isGridAdmin 顶替）。
+                var recycleHidden = new HashSet<string>(session?.HiddenPermissionCodes ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
+                _canRecycle = session?.IsSuperAdmin == true
+                              || ((session?.PermissionCodes?.Any(x => string.Equals(x, "ui_recycle:list", StringComparison.OrdinalIgnoreCase)) ?? false)
+                                  && !recycleHidden.Contains("ui_recycle:list"));
                 await LoadPrefsAsync();
                 await EnsureQueryRowDictOptionsAsync();
                 // 垃圾站入口：开关存在系统配置里（sys.recycle），只在开启时显示「刷新」右侧的按钮
@@ -478,13 +602,35 @@ public partial class EntityCrud
                 await ResolvePermissionsAsync();
                 // 恢复上次的查询条件（菜单打开「切换时刷新界面」时不恢复，直接清掉重建）
                 await RestoreQueryStateAsync();
+                // 消息/外部链接带进来的定位参数（?userCode=xxx）：落到表头查询行，命中就重新查一次，
+                // 不能再用上一次缓存的列表行盖住。
+                var deepLinked = await ApplyDeepLinkFiltersAsync();
+                // 外部带进来的定位关键字优先：通知点进来要直接看到那一条，不能被缓存条件盖住
+                var initialKeyword = InitialKeyword?.Trim();
+                if (!string.IsNullOrWhiteSpace(initialKeyword))
+                {
+                    _keyword = initialKeyword;
+                    _pageIndex = 1;
+                    _restoredFromTabCache = false;
+                    await LoadAsync();
+                }
+                else if (deepLinked)
+                {
+                    await LoadAsync();
+                }
                 // 开关没勾时，切页签回来直接用上次的结果渲染，不再白跑一次列表接口
-                if (!await TryRestoreRowsAsync())
+                else if (!await TryRestoreRowsAsync())
                 {
                     await LoadAsync();
                 }
                 _loading = false;
                 _loadedSignature = BuildLoadSignature();
+
+                // 外部页面带过来的「直接开新增」（?create=1）：权限判定完再开，没新增权限就不弹
+                if (AutoCreate && _canCreate)
+                {
+                    await OpenFormAsync(null);
+                }
             }
             catch (Exception ex)
             {
@@ -520,6 +666,10 @@ public partial class EntityCrud
             _loading = false;
             StateHasChanged();
         }
+
+        // 垃圾站弹窗可能是这一帧才挂上的表格（打开 / 翻页 / 换每页条数都会重渲染），
+        // 列宽手柄要在 DOM 就位后再挂，所以放在每次渲染之后（脚本内部幂等）。
+        await InitRecycleResizableAsync();
     }
 
     /// <summary>

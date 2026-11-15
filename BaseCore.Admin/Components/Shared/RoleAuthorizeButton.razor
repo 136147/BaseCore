@@ -68,6 +68,10 @@
                                     <span class="bc-authorize-name">@node.Name</span>
                                 </label>
                                 <span class="bc-authorize-type">@TypeText(node.Type)</span>
+                                @if (!node.IsVisible)
+                                {
+                                    <span class="bc-authorize-hidden" title="界面上不显示入口，只授予接口调用权限">隐藏</span>
+                                }
                                 @if (!string.IsNullOrWhiteSpace(node.PermissionCode))
                                 {
                                     <code class="bc-authorize-code">@node.PermissionCode</code>
@@ -77,6 +81,8 @@
                     </div>
                     <div class="bc-alert bc-alert-info">
                         保存后，相关账号需要重新登录才会生效（菜单与权限码是登录时写入令牌的）。
+                        已停用的菜单/按钮不在此列表中显示：停用等于登录后不授予权限码，重新启用后才会回到列表。
+                        「隐藏」表示界面上没有这个入口（敏感接口），授权与接口调用照常。
                     </div>
                 }
             </div>

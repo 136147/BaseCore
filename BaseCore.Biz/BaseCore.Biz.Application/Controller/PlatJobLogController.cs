@@ -20,17 +20,25 @@ namespace BaseCore.Biz.Application.Controller
             data ??= new SysJobLogSearchDto();
 
             var pageIndex = data.PageIndex <= 0 ? 1 : data.PageIndex;
-            var pageSize = data.PageSize <= 0 ? 10 : data.PageSize;
+            var pageSize = data.PageSize <= 0 ? 15 : data.PageSize;
 
             RefAsync<int> total = 0;
             var query = DbScope.ForPlatform(Db.Queryable<SysJobLog>())
                 .NotDel()
                 .WhereIF(data.JobId > 0, x => x.JobId == data.JobId)
                 .WhereIF(!string.IsNullOrWhiteSpace(data.JobCode), x => x.JobCode!.Contains(data.JobCode!))
-                .WhereIF(!string.IsNullOrWhiteSpace(data.TenantId), x => x.TenantId == data.TenantId)
-                .OrderBy(x => x.StartTime, OrderByType.Desc);
+                .WhereIF(!string.IsNullOrWhiteSpace(data.TenantId), x => x.TenantId == data.TenantId);
 
+            // 没点表头排序时默认「最近执行在最上面」；点了排序就交给 Where(data) 里的排序字段（它是主序）。
+            if (string.IsNullOrWhiteSpace(data.QueryParams?.SortField))
+            {
+                query = query.OrderBy(x => x.StartTime, OrderByType.Desc);
+            }
+
+            // 表头查询行（「归属」下拉、成功/失败、HTTP 状态、时间区间）和排序都由这一层收口；
+            // 漏了它，页面上选了条件也不会生效（PlatJob/List 就是这么补上的）。
             var rows = await query
+                .Where(data)
                 .Select(x => new SysJobLogOutDto
                 {
                     Id = x.Id,
@@ -52,6 +60,14 @@ namespace BaseCore.Biz.Application.Controller
                 })
                 .ToPageListAsync(pageIndex, pageSize, total);
 
+            // 「归属」列：跨租户查看执行明细时，光有编码分不清是谁的任务，
+            // 所以列表统一回填 TenantName（查询行同名下拉走 Tenants 接口）。
+            var tenantNames = await TenantScopeLabels.NamesAsync(Db, rows.Select(x => x.TenantId));
+            foreach (var row in rows)
+            {
+                row.TenantName = tenantNames.Label(row.TenantId);
+            }
+
             return new PagedRes<SysJobLogOutDto>
             {
                 PageIndex = pageIndex,
@@ -60,5 +76,11 @@ namespace BaseCore.Biz.Application.Controller
                 Datas = rows
             };
         }
+
+        /// <summary>
+        /// 「归属」列的下拉候选（平台项 + 所有租户）
+        /// </summary>
+        [HttpPost]
+        public Task<List<TenantOptionDto>> Tenants() => TenantScopeLabels.OptionsAsync(Db);
     }
 }

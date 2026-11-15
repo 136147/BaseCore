@@ -63,5 +63,17 @@ namespace BaseCore.Biz.Application.Controller
         {
             return await PlatMenuService.UpdsAsync(data.Datas);
         }
+
+        /// <summary>
+        /// 启用/停用菜单（停用连带整棵子树失效）
+        /// </summary>
+        /// <remarks>
+        /// 权限码 <c>plat_menu:setstatus</c> 在 <c>JwtHandler.CustomActionPermissions</c> 里显式登记。
+        /// </remarks>
+        [HttpPost]
+        public async Task<bool> SetStatus(PlatMenuSetStatusRequest data)
+        {
+            return await PlatMenuService.SetStatusAsync(data.Id, data.Enabled);
+        }
     }
 }

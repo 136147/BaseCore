@@ -158,7 +158,7 @@ app.MapBaseCoreAdmin();                // 挂 /admin 页面、登录登出端点
 - **表格高度与列宽上限**：单表页面的网格不再写死高度，而是**吃满内容区剩余高度**——
   `.bc-content` 是 flex 列容器，`.bc-page` 与 `.bc-table-wrap` 各自 `flex: 1 1 auto`（`min-height: 220px` 兜底），
   于是行数少时分页贴在内容区底部、行数多时网格内部滚动，屏幕变高也不会在网格下面留一大片空白。
-  表头 `position: sticky` 常驻；分页器右侧有「每页 10 / 20 / 50 / 100 条」下拉（`EntityCrud.AllowPageSize`，默认开启），
+  表头 `position: sticky` 常驻；分页器右侧有「每页 10 / 15 / 30 / 100 / 200 条」下拉（`EntityCrud.AllowPageSize`，默认开启，默认 15 条），
   选择结果存进 `PageSize` 列。需要自定义高度时给 `EntityCrud` 传 `TableHeight`（主子表内部传 `"100%"`）。
   单元格内容默认**自动宽度上限 500px**（`.bc-cell` 的 `max-width`，超出省略号、悬停看全文）：
   `table-layout: auto` 下列宽会跟着最长的行内容无限变宽，所以截断放在单元格内层；
@@ -236,7 +236,7 @@ app.MapBaseCoreAdmin();                // 挂 /admin 页面、登录登出端点
 | 用户（租户侧） | 由租户管理员新增/修改的用户强制归属本租户（`TenantId` 取自登录身份、`UserType` 固定租户用户），非平台身份改不出来 |
 | 组织 | 自动计算 `OrgLevel`/`OrgPath`；禁止把上级指向自己或自己的后代；有下级组织或有用户时禁止删除；界面是**左右结构**（左树=组织架构，右侧只列当前组织的直接下级，新增时上级自动带成当前选中节点） |
 | 菜单 | 编码必填唯一、上级必须存在；目录/页签不写权限码，按钮缺权限码时自动补 `{code}:list`；有子菜单时禁止删除 |
-| 流水号规则 | 编码转大写且唯一、位数 1~12、按重置周期自动补 `DateFormat`；已生成过流水号后禁止修改编码。**前缀/后缀支持 .NET 日期占位符**：`{格式}` 按生成时刻用 `DateTime.ToString(格式, InvariantCulture)` 替换，占位符里写几个格式字符就输出几位（如 `{yyyyMMdd}` → `20261101`、`{yyyyMMddHHmm}` → `202611011430`、`{yyyyHHmm}` → `20261430`（14:30）/ `20262317`（23:17）、`{yyMMdd}` → `261101`、`{yyyy年MM月}` → `2026年11月`），常用字符：`yyyy` 四位年、`yy` 两位年、`MM` 月、`dd` 日、`HH` 24 小时制时、`mm` 分、`ss` 秒；格式写错或空占位符在保存前就被拦下（`{前缀}里的日期占位符 {xxx} 不是合法的 .NET 日期格式！`）；前后缀里已经有日期占位符时，中间的 `DateFormat` 日期段自动让位（否则同一个日期会出现两遍）；`POST /api/SysNumberRule/Preview` 可先看示例号码，不占用 Redis 序号 |
+| 流水号规则 | 编码转大写且唯一、位数 1~12、`DateFormat`（界面「日期段格式」）**留空 = 号码里不带日期**，不再按重置周期自动补默认格式（每日/每月/每年重置只负责让序号按周期归零，不带日期时跨周期号码会重复，要带日期就显式填 `yyyyMMdd` 或在前后缀里写日期占位符）；已生成过流水号后禁止修改编码。**前缀/后缀支持 .NET 日期占位符**：`{格式}` 按生成时刻用 `DateTime.ToString(格式, InvariantCulture)` 替换，占位符里写几个格式字符就输出几位（如 `{yyyyMMdd}` → `20261101`、`{yyyyMMddHHmm}` → `202611011430`、`{yyyyHHmm}` → `20261430`（14:30）/ `20262317`（23:17）、`{yyMMdd}` → `261101`、`{yyyy年MM月}` → `2026年11月`），常用字符：`yyyy` 四位年、`yy` 两位年、`MM` 月、`dd` 日、`HH` 24 小时制时、`mm` 分、`ss` 秒；格式写错或空占位符在保存前就被拦下（`{前缀}里的日期占位符 {xxx} 不是合法的 .NET 日期格式！`）；前后缀里已经有日期占位符时，中间的 `DateFormat` 日期段自动让位（否则同一个日期会出现两遍）；`POST /api/SysNumberRule/Preview` 可先看示例号码，不占用 Redis 序号 |
 | 流水号并发（`POST /api/SysNumberRule/Generate`） | 双层保护：接口层 `[DlsTranLock(..., Tran = true, Wait = true, WaitMilliseconds = 100)]` 让同一规则的并发调用**排队**（最多 50×100ms≈5 秒，真等不到才回 409「流水号正在生成中，请稍后再试」），服务层再挂一次 `DlsTranLock` + Redis 原子 `INCRBY`。Redis 计数键 `number:seq:{tenant}:{code}:{datePart}`。两个真实踩过的坑：①`ResetTypeEnum.None` 的 TTL 是 0，而 **Redis `EXPIRE key 0` 等于立刻删键**，早期 Lua 会因此每条请求都从 1 开始（号码重复），现在 Lua 只在 `ttl > 0` 且 `TTL < 0` 时补设过期；②接口层锁不开 `Wait` 时并发会立刻 409（20 并发只成功 3 个）。实测 20 并发：20 个号码全成功、唯一且连续不跳号 |
 | 租户 | 平台端负责新增/审核/禁用/删除；启用自动补一年到期时间，试用补 30 天试用期，禁用/过期/注销必须填原因；只有编码为 `PLATFORM` 的自身租户禁止删除（注意不能拿 `TenantId == "PLATFORM"` 判断，平台新建的租户 `TenantId` 就是 `PLATFORM`）；租户下还有用户时禁止删除；租户侧「租户管理」只维护本租户资料（不可新增/删除） |
 | 租户审核页（`/admin/plat/tenant-audit`）与租户管理页（`/admin/plat/tenant`） | 按状态决定按钮：「审核通过」只在**待审核**（status=0）行出现，已启用的行不再显示（Plat/Tenant.razor 的 RowActions 也加了同样的 StatusOf(row) == TenantPending 判断）；「禁用」在**已禁用**行隐藏；禁用走页内弹窗且**原因必填**（前端先拦，后端 `UpdCheckBeforeAsync` 也要求 `StatusReason`，否则报 `更新前检查失败！,禁用/过期/注销租户必须填写原因！`） |

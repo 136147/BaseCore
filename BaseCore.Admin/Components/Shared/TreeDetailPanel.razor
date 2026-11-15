@@ -4,6 +4,7 @@
 @inject UiSessionEvents SessionEvents
 @inject NavigationManager Navigation
 @inject IJSRuntime JS
+@inject UiGridTabCache TabCache
 
 @*
     通用的“左树 + 右列表”结构页面：
@@ -34,6 +35,11 @@
                     }
                 }
                 <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="ReloadTreeAsync">刷新</button>
+                @if (_recycleEnabled)
+                {
+                    @* 树栏没有网格，垃圾站入口要在这里补一个，否则这些页面（菜单/机构/数据字典、平台基础数据）删掉的数据捞不回来 *@
+                    <button type="button" class="btn btn-sm btn-outline-secondary" data-recycle @onclick="OpenRecycleBin">垃圾站</button>
+                }
             </div>
         </div>
 
@@ -186,6 +192,16 @@
     </div>
 }
 
+@* 垃圾站弹窗：树页面没有网格，用可复用组件（与 EntityCrud 里的弹窗同一组接口、同一张表结构） *@
+@if (!string.IsNullOrWhiteSpace(Entity))
+{
+    <RecycleBinPanel Entity="@(Entity ?? string.Empty)"
+                     Module="@Title"
+                     Visible="_recycleOpen"
+                     OnClose="CloseRecycleBin"
+                     OnRestored="ReloadTreeAsync" />
+}
+
 @code {
     /// <summary>右侧面板标题（如“菜单管理”）</summary>
     [Parameter, EditorRequired] public string Title { get; set; } = "结构管理";
@@ -310,6 +326,52 @@
 
     private bool _loadingTree = true;
     private bool _loaded;
+
+    /// <summary>垃圾站开关（SYS_CONFIG: sys.recycle）打开时才显示「垃圾站」入口</summary>
+    private bool _recycleEnabled;
+
+    private bool _recycleOpen;
+
+    /// <summary>
+    /// 问一次垃圾站开关：树页面没有网格，「垃圾站」按钮只能自己算。
+    /// </summary>
+    /// <remarks>
+    /// 超管直通，其它角色按 <c>ui_recycle:list</c> 判定 —— 这批权限码由 DBInit 的权限码补齐种在「系统配置」页签下，
+    /// 菜单管理里可见、角色授权里可勾，页面上没有常驻按钮（隐藏按钮）。
+    /// 与 EntityCrud 的 <c>_canRecycle</c> 是同一口径。
+    /// </remarks>
+    private async Task ResolveRecycleAsync()
+    {
+        _recycleEnabled = false;
+
+        if (string.IsNullOrWhiteSpace(Entity))
+        {
+            return;
+        }
+
+        try
+        {
+            var session = await SessionAccessor.GetAsync();
+            var hidden = session?.HiddenPermissionCodes?.Contains("ui_recycle:list", StringComparer.OrdinalIgnoreCase) ?? false;
+            var granted = session?.PermissionCodes?.Any(x => string.Equals(x, "ui_recycle:list", StringComparison.OrdinalIgnoreCase)) ?? false;
+            if (session?.IsSuperAdmin != true && !(granted && !hidden))
+            {
+                return;
+            }
+
+            var result = await Api.PostAsync<UiRecycleStatusOutDto>("/api/UiRecycle/Status", new Dictionary<string, object?>());
+            _recycleEnabled = result.Succeeded && result.Data?.Enabled == true;
+        }
+        catch
+        {
+            // 没接口/没权限：静默不显示，别影响树本身
+            _recycleEnabled = false;
+        }
+    }
+
+    private void OpenRecycleBin() => _recycleOpen = true;
+
+    private void CloseRecycleBin() => _recycleOpen = false;
     private bool _treeTransferBusy;
     private string? _treeTransferNotice;
 
@@ -346,10 +408,39 @@
     private string RefreshKey => $"{_selectedId ?? 0}-{_gridRefreshKey}";
 
     /// <summary>
-    /// 让右侧网格重查一次（树侧增删改之后调用）：
+    /// 树选中态的缓存键：同一页签下按「树数据源」区分（数据字典的树与右侧不是同一个控制器）。
+    /// </summary>
+    private string SelectionCacheKey
+        => UiGridTabCache.BuildViewStateKey(new Uri(Navigation.Uri).AbsolutePath, "tree:" + SourceController);
+
+    /// <summary>
+    /// 把当前选中的树节点写进面板现场：切页签回来要停在同一个节点上。
+    /// </summary>
+    /// <remarks>
+    /// 树选中原来是纯组件字段，切页签（组件被拆掉重建）就回到「顶级」，右侧列表也跟着重查一遍全库——
+    /// 用户看到的就是「我刚点的节点没了」。存的是节点主键，空串表示「顶级」。
+    /// </remarks>
+    private void PersistSelection()
+        => TabCache.SetViewState(SelectionCacheKey, _selectedId?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty);
+
+    /// <inheritdoc />
+    protected override void OnInitialized()
+    {
+        // 先把上次选中的节点接上：右侧列表首帧就按它过滤，不必先按「顶级」查一遍再重查。
+        // 节点是否还在这棵树里，等数据拉回来后再校验（见 ReloadTreeAsync）。
+        if (TabCache.TryGetViewState(SelectionCacheKey, out var cached)
+            && decimal.TryParse(cached, out var id)
+            && id > 0)
+        {
+            _selectedId = id;
+        }
+    }
+
+    /// <summary>
+    /// 让右侧网格重查一次（树侧增删改之后调用，或页面上的行内状态变更后调用）：
     /// 树节点改名/删除会改变右侧的分组标题与过滤范围，不刷新就会看到过期的数据。
     /// </summary>
-    private void RefreshGrid()
+    public void RefreshGrid()
     {
         _gridRefreshKey = Guid.NewGuid().ToString("N");
     }
@@ -446,20 +537,62 @@
         await ResolveTreePermissionsAsync();
         await ReloadTreeAsync();
         await ResolveTreeTransferAsync();
+        await ResolveRecycleAsync();
         StateHasChanged();
     }
 
     /// <summary>
-    /// 树上的「新建/编辑/删除/模板/导出/导入」也按菜单权限码显隐（与右侧列表共用同一套 <see cref="PermissionPrefix"/>）。
+    /// 树上那排按钮（新建/编辑/删除/模板/导出/导入）用的权限码前缀。
+    /// </summary>
+    /// <remarks>
+    /// 默认与右侧网格同前缀（菜单页：树和列表都是 SysMenu）；但**树实体和列表实体不同**时
+    /// （数据字典：树是 <c>SysParamType</c>、右边是 <c>SysParam</c>），树上按钮真正调的接口是
+    /// <c>/api/SysParamType/*</c>，权限码按控制器推导是 <c>sys_param_type:*</c>。
+    /// 若这里仍用页面前缀 <c>sys_param</c>，就会出现「角色只给了 sys_param:add，按钮看得见、点下去 403」，
+    /// 或者「给了 sys_param_type:add 却看不到按钮」——两边必须同一个口径。
+    /// </remarks>
+    private string? TreePermissionPrefix
+        => string.IsNullOrWhiteSpace(TreeController) ? PermissionPrefix : ToSnake(TreeController!);
+
+    /// <summary>控制器名 → 权限码前缀（<c>SysParamType</c> → <c>sys_param_type</c>），与 JwtHandler 的推导一致</summary>
+    private static string ToSnake(string controller)
+    {
+        var builder = new System.Text.StringBuilder(controller.Length + 4);
+        for (var i = 0; i < controller.Length; i++)
+        {
+            var ch = controller[i];
+            if (char.IsUpper(ch) && builder.Length > 0)
+            {
+                builder.Append('_');
+            }
+
+            builder.Append(char.ToLowerInvariant(ch));
+        }
+
+        return builder.ToString();
+    }
+
+    /// <summary>
+    /// 树上的「新建/编辑/删除/模板/导出/导入」按 <see cref="TreePermissionPrefix"/> 显隐。
     /// </summary>
     private async Task ResolveTreePermissionsAsync()
     {
         var session = await SessionAccessor.GetAsync();
         var isSuper = session?.IsSuperAdmin == true;
+        var hidden = new HashSet<string>(session?.HiddenPermissionCodes ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
         bool Has(string action)
-            => string.IsNullOrWhiteSpace(PermissionPrefix)
-               || isSuper
-               || (session?.PermissionCodes?.Any(code => string.Equals(code, PermissionPrefix + ":" + action, StringComparison.OrdinalIgnoreCase)) ?? false);
+        {
+            var prefix = TreePermissionPrefix;
+            if (string.IsNullOrWhiteSpace(prefix))
+            {
+                return true;
+            }
+
+            var code = prefix + ":" + action;
+            // 「是否可见」关掉的按钮对超管也不显示（同样的口径见 UiPermissionService / EntityCrud）
+            return !hidden.Contains(code)
+                   && (isSuper || (session?.PermissionCodes?.Any(x => string.Equals(x, code, StringComparison.OrdinalIgnoreCase)) ?? false));
+        }
 
         _canTreeCreate = Has("add");
         _canTreeEdit = Has("upd");
@@ -479,6 +612,17 @@
     private async Task ResolveTreeTransferAsync()
     {
         if (string.IsNullOrWhiteSpace(TreeTransferCode))
+        {
+            _treeTransferVisible = false;
+            return;
+        }
+
+        // 与右侧网格同一口径：读「导入配置」要 sys_import_config:list，
+        // 没有就先别探测——UiApiClient 会把这次失败弹成一条错误框（普通账号打开页面就挨一记 403）。
+        var session = await SessionAccessor.GetAsync();
+        var canReadTransferConfig = session?.IsSuperAdmin == true
+            || (session?.PermissionCodes?.Any(x => string.Equals(x, "sys_import_config:list", StringComparison.OrdinalIgnoreCase)) ?? false);
+        if (!canReadTransferConfig)
         {
             _treeTransferVisible = false;
             return;
@@ -691,6 +835,15 @@
 
         Flatten();
 
+        // 树重建后校验选中节点还在不在（被删掉、或换了排除规则）：
+        // 不在就退回「顶级」，否则右侧会一直按一个不存在的父键查，看起来永远是空表。
+        if (_selectedId is not null && !_nodes.Any(x => x.Id == _selectedId.Value))
+        {
+            _selectedId = null;
+        }
+
+        PersistSelection();
+
         _loadingTree = false;
     }
 
@@ -742,9 +895,17 @@
         Flatten();
     }
 
-    private void SelectRoot() => _selectedId = null;
+    private void SelectRoot()
+    {
+        _selectedId = null;
+        PersistSelection();
+    }
 
-    private void SelectNode(decimal id) => _selectedId = id;
+    private void SelectNode(decimal id)
+    {
+        _selectedId = id;
+        PersistSelection();
+    }
 
     // ---------------- 树实体维护（AllowTreeEdit） ----------------
 

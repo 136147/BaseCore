@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.AspNetCore.DataProtection;
@@ -85,9 +86,16 @@ public sealed class JobHostTokenCookie
     }
 
     /// <summary>写入加密 Cookie。</summary>
+    /// <remarks>
+    /// 浏览器对单个 Cookie（名字 + 值）的上限是 4096 字节，超了整条丢弃。普通角色的令牌里
+    /// PermissionIds / MenuIds 各是一长串雪花 Id（实测 3201 字符），DataProtection 加密再 Base64Url
+    /// 之后必然越过 4KB —— 表现是「票据兑换成功、之后每个 /api/** 都 401」，前端回 /login 又换一张
+    /// 票据，无限跳转直到撞上 BaseCore 的 IP 限流（429）。令牌是重复度极高的 JSON，先 GZip 再加密
+    /// 只剩一半左右（3201 字符 → 1611 字节，Cookie 约 2.2KB），留足余量。
+    /// </remarks>
     public void Write(HttpContext context, string token, DateTimeOffset? expiresUtc)
     {
-        var payload = WebEncoders.Base64UrlEncode(_protector.Protect(Encoding.UTF8.GetBytes(token)));
+        var payload = WebEncoders.Base64UrlEncode(_protector.Protect(Compress(Encoding.UTF8.GetBytes(token))));
 
         context.Response.Cookies.Append(CookieName, payload, new CookieOptions
         {
@@ -110,7 +118,7 @@ public sealed class JobHostTokenCookie
 
         try
         {
-            return Encoding.UTF8.GetString(_protector.Unprotect(WebEncoders.Base64UrlDecode(payload)));
+            return Encoding.UTF8.GetString(Decompress(_protector.Unprotect(WebEncoders.Base64UrlDecode(payload))));
         }
         catch (CryptographicException)
         {
@@ -120,6 +128,33 @@ public sealed class JobHostTokenCookie
         {
             return null;
         }
+    }
+
+    /// <summary>GZip 压缩（令牌是重复度很高的 JSON，压缩率约 50%）。</summary>
+    private static byte[] Compress(byte[] raw)
+    {
+        using var output = new MemoryStream();
+        using (var gzip = new GZipStream(output, CompressionLevel.SmallestSize, leaveOpen: true))
+        {
+            gzip.Write(raw, 0, raw.Length);
+        }
+
+        return output.ToArray();
+    }
+
+    /// <summary>GZip 解压；升级前写下的老 Cookie 是明文，按魔数原样返回。</summary>
+    private static byte[] Decompress(byte[] payload)
+    {
+        if (payload.Length < 2 || payload[0] != 0x1F || payload[1] != 0x8B)
+        {
+            return payload;
+        }
+
+        using var input = new MemoryStream(payload);
+        using var gzip = new GZipStream(input, CompressionMode.Decompress);
+        using var output = new MemoryStream();
+        gzip.CopyTo(output);
+        return output.ToArray();
     }
 
     /// <summary>清除 Cookie。</summary>

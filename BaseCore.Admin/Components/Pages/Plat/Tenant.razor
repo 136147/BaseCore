@@ -2,6 +2,7 @@
 @using System.Text.Json
 @using BaseCore.Admin.Components.Shared
 @inject UiApiClient Api
+@inject UiPermissionService Permissions
 @inject UiToastService Toast
 
 @* 删除：需求「删除按钮加回来，但启用状态不允许删除」。
@@ -29,6 +30,15 @@
         <TenantRenameActions Row="row" OnChanged="ReloadAsync" />
         @* 列表页只管生命周期：启用/试用中 → 禁用、有效期；已过期/已禁用/已驳回 → 启用（先回到待审核）；待审核行不出按钮 *@
         <TenantStatusActions Row="row" OnChanged="ReloadAsync" />
+        @* 已开通的老租户补数据：审核通过时已自动初始化一次，这里幂等重跑（只补缺失项，不会覆盖已改过的行） *@
+        @if (!ReadBool(row, "isSystem"))
+        {
+            <button type="button" class="btn btn-sm btn-outline-secondary" data-tenant-init
+                    @onclick="() => InitBaseDataAsync(row)"
+                    title="按模板租户 BASEDATA 补齐菜单 / 系统配置 / 数据字典 / 导入配置 / 流水号规则 / 应用配置 + 管理员账号；已存在的项自动跳过">
+                初始化基础数据
+            </button>
+        }
     </RowActions>
 </EntityCrud>
 
@@ -87,6 +97,17 @@
     /// </summary>
     private async Task EnsureDefaultPasswordHintAsync()
     {
+        // 默认密码属于「安全设置」，读它要 sys_config:list（平台侧也接受 plat_config:brand）。
+        // 没有权限时不要发这次请求：UiApiClient 会把失败调用弹成一条错误框，
+        // 审计/运营这类只读角色一打开租户清单就会挨一记「未授权访问接口 sys_config:list」。
+        // 说明文字退回基础说明即可——默认密码本来也只该给能改配置的人看。
+        var canReadConfig = await Permissions.CanAsync("sys_config", "list")
+                            || await Permissions.CanAsync("plat_config", "brand");
+        if (!canReadConfig)
+        {
+            return;
+        }
+
         try
         {
             var result = await Api.PostAsync<UiSecuritySettingDto>("/api/UiSecuritySetting/Load", new Dictionary<string, object?>());
@@ -120,6 +141,29 @@
         _refreshKey = Guid.NewGuid().ToString("N");
         Toast.Success("已更新。");
         return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// 手动重跑租户基础数据初始化（幂等）：按模板租户 BASEDATA 补齐菜单/配置/字典/导入配置/流水号规则/应用配置 + 管理员账号。
+    /// </summary>
+    /// <remarks>审核通过时服务端已自动跑过一次；这个入口用于「老租户升级后补数据」和「租户把基础数据删乱了要重建」。</remarks>
+    private async Task InitBaseDataAsync(Dictionary<string, JsonElement> row)
+    {
+        if (!decimal.TryParse(ReadText(row, "id"), out var id) || id <= 0)
+        {
+            Toast.Danger("租户 ID 无效，请刷新列表后重试。");
+            return;
+        }
+
+        var result = await Api.PostAsync<bool>("/api/PlatTenant/InitBaseData", new { id });
+        if (result is null || !result.Succeeded)
+        {
+            Toast.Danger(result?.Message ?? "初始化基础数据失败。");
+            return;
+        }
+
+        _refreshKey = Guid.NewGuid().ToString("N");
+        Toast.Success("基础数据已按模板补齐（已存在的项自动跳过）。");
     }
 
     /// <summary>

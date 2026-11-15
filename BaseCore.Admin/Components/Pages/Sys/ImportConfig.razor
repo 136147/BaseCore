@@ -5,6 +5,8 @@
     主子表靠两条配置建立：主表配置 Type=0；子表配置 Type=1 且 ParentEntity 指回主表实体，
     再用 ParentField/ParentMatchField/ParentKeyTitle 描述“子表哪一列存主表哪个字段的值”。
     用上下结构（MasterDetailPanel）而不是左树，是因为配置本身有十来个属性要编辑，树节点只能带编码和名称。
+    子表按钮要按子控制器自己的权限码显隐：服务端按控制器推导 sys_import_config_field:*，
+    写父页前缀会出现「按钮看得见、点下去 403」或「给了子表权限却看不到按钮」，所以 DetailPermissionPrefix 用子控制器名。
 *@
 <MasterDetailPanel MasterTitle="导入配置"
                    MasterDescription="一个配置对应一个实体的一张工作表。Type 选「主表」是导入入口；子表配置把 ParentEntity 指向主表实体，并把 ParentKeyTitle 设成子表 Excel 里携带主表匹配值的那一列。"
@@ -19,7 +21,7 @@
                    DetailDescription="标题 = Excel 里的列名；列名 = 实体字段（属性名或数据库列名都认）。必填勾上后，空单元格会拦下整批导入。候选值二选一：「字典类型」选一个数据字典（模板下拉、导入、导出都按字典项的“值=名称”走），或者留空后在「枚举候选值」里手输 0=待审核,1=正常。"
                    DetailController="SysImportConfigField"
                    DetailEntity="SysImportConfigField"
-                   DetailPermissionPrefix="sys_import_config"
+                   DetailPermissionPrefix="sys_import_config_field"
                    DetailFields="@FieldColumns"
                    DetailFormFields="@FieldEditFields"
                    DetailParentField="mstId"

@@ -19,9 +19,18 @@ public sealed class UiSessionEvents
     /// </summary>
     public event Action? MenusChanged;
 
+    /// <summary>
+    /// 「个人信息」保存成功时触发：显示名/头像被改过，布局要重读一次会话把顶栏换掉
+    /// （会话缓存在布局里，不广播的话要等下一次整页刷新才看得到新头像）。
+    /// </summary>
+    public event Action? ProfileChanged;
+
     /// <summary>广播一次会话失效（可重入，布局侧做幂等）</summary>
     public void NotifyExpired() => Expired?.Invoke();
 
     /// <summary>广播一次“菜单结构已变化”</summary>
     public void NotifyMenusChanged() => MenusChanged?.Invoke();
+
+    /// <summary>广播一次“个人资料已变化”</summary>
+    public void NotifyProfileChanged() => ProfileChanged?.Invoke();
 }

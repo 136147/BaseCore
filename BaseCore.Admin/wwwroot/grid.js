@@ -219,6 +219,12 @@ window.bcGrid.docToken = function () {
             // 组件已经销毁（切页）时忽略
         }
 
+        // 弹窗里的轻量表格（没有 Blazor 回调）自己存 localStorage，下次打开还是这份宽度。
+        // 存百分比而不是像素：弹窗在不同屏幕/缩放下的可用宽度不一样，百分比才是同一个观感。
+        if (table.__bcResize && table.__bcResize.key) {
+            saveSimpleWidths(table.__bcResize.key, readPercentWidths(table));
+        }
+
         // 拖拽过程中是按比例缩放（操作列跟着缩水），松手后立刻按按钮实际需要恢复，
         // 否则要等下一次渲染（切页/再查询）才纠正回来。
         syncActionsWidth(table);
@@ -446,27 +452,37 @@ window.bcGrid.docToken = function () {
             var cell = cells[c];
             var style = window.getComputedStyle(cell);
             var pad = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
-            var left = null;
-            var right = 0;
+
+            // 按子节点「自身宽度 + 外边距」求和，而不是取首尾子节点的外框跨度。
+            // 跨度法会把 position:fixed 的行内弹窗遮罩（宽度是整个视口）算进去，
+            // 也会把块级包裹层（宽度等于整格内容宽）当成按钮宽度 —— 于是每次量完都往上爬一点，
+            // 表现就是「点过编辑/详情、弹窗关掉后，操作列自己变宽了一点」。
+            var sum = 0;
+            var counted = 0;
             for (var k = 0; k < cell.children.length; k++) {
-                var rect = cell.children[k].getBoundingClientRect();
+                var child = cell.children[k];
+                var childStyle = window.getComputedStyle(child);
+                if (childStyle.display === 'none' ||
+                    childStyle.position === 'fixed' ||
+                    childStyle.position === 'absolute') {
+                    continue;
+                }
+                var rect = child.getBoundingClientRect();
                 if (rect.width <= 0) {
                     continue;
                 }
-                if (left === null || rect.left < left) {
-                    left = rect.left;
-                }
-                if (rect.right > right) {
-                    right = rect.right;
-                }
+                sum += rect.width +
+                    (parseFloat(childStyle.marginLeft) || 0) +
+                    (parseFloat(childStyle.marginRight) || 0);
+                counted++;
             }
 
-            if (left === null) {
+            if (!counted) {
                 continue;
             }
 
             // +4 给相邻按钮的 margin 留一点余量，避免最后一颗按钮贴边被裁
-            var width = Math.ceil(right - left + pad) + 4;
+            var width = Math.ceil(sum + pad) + 4;
             if (width > needed) {
                 needed = width;
             }
@@ -652,6 +668,151 @@ window.bcGrid.docToken = function () {
     // 只读单表页面（例如「在线用户」）不接 init：不需要列宽拖拽，也不需要把列宽回写服务端。
     // 但「正在查询 / 暂无数据」覆盖层要贴在表头下沿，而表头高度会随字体缩放、换行变化，
     // 所以单独暴露一个同步入口，由组件在每次渲染后调用（它只写 --bc-head-h / --bc-grid-head-h）。
+    // ── 轻量可拖拽（弹窗里的表格：垃圾站）─────────────────────────────────────────
+    // 弹窗表格（EntityCrud 的垃圾站 / TreeDetailPanel 的 RecycleBinPanel）没有 Blazor 的
+    // DotNetObjectReference，也不想把列宽写进「列设置」偏好，但用户希望「像列表页一样能拖」。
+    // 这里复用同一套手柄 + 拖拽逻辑，只把「松手后做什么」换成写 localStorage：
+    //   · normalizeWidths 只认 <colgroup>，页面里没写就按当前渲染宽度补一份；
+    //   · 宽度存百分比（弹窗宽度随屏幕变化，存 px 换个屏幕就错位）；
+    //   · 列是固定的 6 列，所以按列下标存，不用列名。
+    function ensureColgroup(table) {
+        var group = table.querySelector("colgroup");
+        if (group && group.children.length) {
+            return group;
+        }
+
+        var heads = table.tHead && table.tHead.rows.length ? table.tHead.rows[0].cells : null;
+        if (!heads || !heads.length) {
+            return null;
+        }
+
+        group = document.createElement("colgroup");
+        for (var i = 0; i < heads.length; i++) {
+            var col = document.createElement("col");
+            // 先按现在的渲染宽度定一下，normalizeWidths 随后整体换算成百分比
+            var width = Math.round(heads[i].getBoundingClientRect().width || 0);
+            if (width > 0) {
+                col.style.width = width + "px";
+            }
+
+            group.appendChild(col);
+        }
+
+        table.insertBefore(group, table.firstChild);
+        return group;
+    }
+
+    function readPercentWidths(table) {
+        var cols = table.querySelectorAll("colgroup > col");
+        var widths = [];
+        for (var i = 0; i < cols.length; i++) {
+            widths.push(cols[i].style.width || "");
+        }
+
+        return widths;
+    }
+
+    function applyPercentWidths(table, widths) {
+        if (!widths || !widths.length) {
+            return false;
+        }
+
+        var cols = table.querySelectorAll("colgroup > col");
+        if (cols.length !== widths.length) {
+            return false;
+        }
+
+        for (var i = 0; i < cols.length; i++) {
+            var raw = widths[i];
+            if (typeof raw !== "string" || raw.indexOf("%") < 0) {
+                return false;
+            }
+        }
+
+        for (var j = 0; j < cols.length; j++) {
+            cols[j].style.width = widths[j];
+            cols[j].style.minWidth = "";
+        }
+
+        return true;
+    }
+
+    function loadSimpleWidths(key) {
+        try {
+            var raw = window.localStorage.getItem(key);
+            return raw ? JSON.parse(raw) : null;
+        } catch (error) {
+            // 隐私模式 / 存了脏数据：当作没有记过，用默认列宽
+            return null;
+        }
+    }
+
+    function saveSimpleWidths(key, widths) {
+        try {
+            window.localStorage.setItem(key, JSON.stringify(widths));
+        } catch (error) {
+            // 配额满 / 隐私模式：记不住列宽而已，不应中断拖动
+        }
+    }
+
+    // 给弹窗表格挂列宽手柄。幂等：重复调用只补缺失的手柄，不会把列宽再摊平一次。
+    window.bcGrid.initResizable = function (table, storageKey) {
+        if (!table || !table.tHead || !table.tHead.rows.length) {
+            return;
+        }
+
+        if (!ensureColgroup(table)) {
+            return;
+        }
+
+        var state = table.__bcGrid;
+        if (!state) {
+            // 没有 Blazor 回调：ref 留空，onUp 只负责落盘
+            state = { ref: null, drag: null };
+            table.__bcGrid = state;
+        }
+
+        lastState = state;
+
+        // 打标：CSS 据此让「按 :nth-child 写死的列宽」让位给 <colgroup>（否则拖动没反应）
+        table.classList.add("bc-col-resizable");
+
+        var resize = table.__bcResize;
+        if (!resize) {
+            var key = storageKey || "bc:col-widths:table";
+            resize = { key: key };
+            table.__bcResize = resize;
+
+            // 记过宽度就直接套（存的就是百分比）；没记过才按当前渲染宽度换算一次
+            if (!applyPercentWidths(table, loadSimpleWidths(key))) {
+                normalizeWidths(table, 0);
+            }
+        } else if (storageKey) {
+            resize.key = storageKey;
+        }
+
+        var ths = table.tHead.rows[0].cells;
+        for (var i = 0; i < ths.length; i++) {
+            var th = ths[i];
+            // 勾选列（垃圾站的 .bc-recycle-check）不给手柄：宽窄没有意义，拖它还会被 MIN_WIDTH 顶一下
+            if (th.classList.contains("bc-col-actions") ||
+                th.classList.contains("bc-recycle-check") ||
+                th.querySelector(".bc-col-resizer")) {
+                continue;
+            }
+
+            (function (thElement, index) {
+                var handle = document.createElement("span");
+                handle.className = "bc-col-resizer";
+                handle.title = "拖动调整列宽";
+                handle.addEventListener("mousedown", function (event) {
+                    startDrag(table, thElement, index, event);
+                });
+                thElement.appendChild(handle);
+            })(th, i);
+        }
+    };
+
     var lastSyncTable = null;
     window.bcGrid.syncHeadHeight = function (table) {
         if (!table) {

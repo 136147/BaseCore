@@ -96,6 +96,9 @@ namespace BaseCore.DBCore.Domain
             CopyParamTypes(db, source, TemplateTenantCode, 1);
             CopyParams(db, source, TemplateTenantCode, 1);
             CopyImportConfigs(db, source, TemplateTenantCode, 1);
+            // 流水号规则 / 应用配置也是新租户要继承的基础数据：模板租户第一次从默认租户拉基线时一起拷
+            CopyNumberRules(db, source, TemplateTenantCode, 1);
+            CopyApps(db, source, TemplateTenantCode, 1);
 
             LogSaveHelper.LogSysData($"模板租户 {TemplateTenantCode} 已从 {source} 拷贝基线基础数据", "TenantInit");
         }
@@ -541,6 +544,119 @@ namespace BaseCore.DBCore.Domain
                     Code = code,
                     Name = row.Name,
                     Value = row.Value,
+                    TenantId = target,
+                    OrgId = 0,
+                    IsDeleted = false,
+                    IsEnabled = true,
+                    CreatedId = operatorId,
+                }).ExecuteCommand();
+
+                inserted++;
+            }
+
+            return inserted;
+        }
+
+        /// <summary>拷贝流水号规则（按规则编码去重；新租户从起始序号开始，不继承模板已消耗的号段）</summary>
+        private static int CopyNumberRules(ISqlSugarClient db, string source, string target, decimal operatorId)
+        {
+            var rows = db.Queryable<SysNumberRule>()
+                .IgnoreAllFilters()
+                .Where(x => x.TenantId == source && !x.IsDeleted)
+                .ToList();
+
+            if (rows.Count == 0)
+            {
+                return 0;
+            }
+
+            var existing = db.Queryable<SysNumberRule>()
+                .IgnoreAllFilters()
+                .Where(x => x.TenantId == target && !x.IsDeleted)
+                .Select(x => x.Code)
+                .ToList()
+                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .Select(x => x!)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            var inserted = 0;
+            foreach (var row in rows)
+            {
+                var code = row.Code ?? string.Empty;
+                if (code.Length == 0 || !existing.Add(code))
+                {
+                    continue;
+                }
+
+                db.Insertable(new SysNumberRule
+                {
+                    Id = YitIdHelper.NextId(),
+                    Code = code,
+                    Name = row.Name,
+                    Prefix = row.Prefix,
+                    Suffix = row.Suffix,
+                    DateFormat = row.DateFormat,
+                    SequenceDigit = row.SequenceDigit,
+                    StartSequence = row.StartSequence,
+                    ResetType = row.ResetType,
+                    Description = row.Description,
+                    // 新租户从起始号开始：不拷模板租户的 LastNumber / NowSeq，否则第一次取号就接着模板的号段走
+                    LastNumber = string.Empty,
+                    NowSeq = 0,
+                    TenantId = target,
+                    OrgId = 0,
+                    IsDeleted = false,
+                    IsEnabled = true,
+                    CreatedId = operatorId,
+                }).ExecuteCommand();
+
+                inserted++;
+            }
+
+            return inserted;
+        }
+
+        /// <summary>拷贝应用配置（前端服务清单，按应用编码去重）</summary>
+        private static int CopyApps(ISqlSugarClient db, string source, string target, decimal operatorId)
+        {
+            var rows = db.Queryable<SysApp>()
+                .IgnoreAllFilters()
+                .Where(x => x.TenantId == source && !x.IsDeleted)
+                .ToList();
+
+            if (rows.Count == 0)
+            {
+                return 0;
+            }
+
+            var existing = db.Queryable<SysApp>()
+                .IgnoreAllFilters()
+                .Where(x => x.TenantId == target && !x.IsDeleted)
+                .Select(x => x.Code)
+                .ToList()
+                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .Select(x => x!)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            var inserted = 0;
+            foreach (var row in rows)
+            {
+                var code = row.Code ?? string.Empty;
+                if (code.Length == 0 || !existing.Add(code))
+                {
+                    continue;
+                }
+
+                db.Insertable(new SysApp
+                {
+                    Id = YitIdHelper.NextId(),
+                    Code = code,
+                    Name = row.Name,
+                    AppType = row.AppType,
+                    Url = row.Url,
+                    HomePath = row.HomePath,
+                    IsDefault = row.IsDefault,
+                    Description = row.Description,
                     TenantId = target,
                     OrgId = 0,
                     IsDeleted = false,

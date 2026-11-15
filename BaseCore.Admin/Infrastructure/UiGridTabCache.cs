@@ -47,6 +47,16 @@ public sealed class UiGridTabState
     /// <summary>总页数</summary>
     public int TotalPages { get; set; }
 
+    /// <summary>
+    /// 用户选中的行主键（null = 没选）。
+    /// </summary>
+    /// <remarks>
+    /// 必须跟着现场一起存：切页签回来是「整份还原行 + 条件」，不经过 LoadAsync，
+    /// 也就不会走那边「自动选中第一行」的分支。少了它，主子表切回来会变成
+    /// 「主表没有高亮行 → 子表拿不到父键 → 下半部分空白」，这正是用户报的问题。
+    /// </remarks>
+    public string? SelectedRowKey { get; set; }
+
     /// <summary>当前页的行数据</summary>
     public List<Dictionary<string, JsonElement>> Rows { get; set; } = new();
 }
@@ -73,7 +83,51 @@ public sealed class UiGridTabCache
     /// <summary>现场键的公共前缀，与 <c>EntityCrud.BuildQueryStateKey()</c> 保持一致（按路由批量清理时要拼前缀）</summary>
     private const string KeyPrefix = "bc:grid-state:";
 
+    /// <summary>
+    /// 「左树右列表」这类面板的选中态键前缀（树选中哪个节点不是网格现场，但同样要跟着页签走）。
+    /// </summary>
+    private const string ViewStatePrefix = "bc:view-state:";
+
     private readonly Dictionary<string, UiGridTabState> _states = new(StringComparer.Ordinal);
+
+    /// <summary>面板级选中态：键 → 值（目前是树节点主键，空串表示「顶级」）</summary>
+    private readonly Dictionary<string, string> _viewStates = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// 记录一块面板的选中态（左树的选中节点等）。
+    /// </summary>
+    /// <remarks>
+    /// 为什么不用 <see cref="UiGridTabState"/>：树面板本身不查网格，没有行和查询条件，
+    /// 塞进网格现场会凭空造出一份「空行现场」，切回来时把右侧列表刷成空表。
+    /// </remarks>
+    public void SetViewState(string key, string? value)
+    {
+        if (string.IsNullOrWhiteSpace(key) || value is null)
+        {
+            _viewStates.Remove(key);
+            return;
+        }
+
+        if (_viewStates.Count >= MaxEntries && !_viewStates.ContainsKey(key))
+        {
+            _viewStates.Clear();
+        }
+
+        _viewStates[key] = value;
+    }
+
+    /// <summary>取一块面板的选中态</summary>
+    public bool TryGetViewState(string key, out string value)
+    {
+        if (_viewStates.TryGetValue(key, out var found))
+        {
+            value = found;
+            return true;
+        }
+
+        value = string.Empty;
+        return false;
+    }
 
     /// <summary>取某个页面的现场</summary>
     public bool TryGet(string key, out UiGridTabState state)
@@ -103,11 +157,13 @@ public sealed class UiGridTabCache
     public void Remove(string key) => _states.Remove(key);
 
     /// <summary>
-    /// 丢掉某个路由下所有页面的现场（页签被关掉时用）。
+    /// 丢掉某个路由下所有页面/面板的现场（页签被关掉时用）。
     /// </summary>
     /// <remarks>
-    /// 键形如 <c>bc:grid-state:{路由}|{控制器}|{列表动作}|{固定过滤}</c>，所以按「前缀 + 路由 + 竖线」匹配；
-    /// 用户关掉页签就说明这个页面不必再保留现场——下次打开应该是空查询框 + 重新查一次。
+    /// 键形如 <c>bc:grid-state:{路由}|{控制器}|{列表动作}|{固定过滤}</c>、
+    /// <c>bc:view-state:{路由}|{名字}</c>，所以按「前缀 + 路由 + 竖线」匹配；
+    /// 用户关掉页签就说明这个页面不必再保留现场——下次打开应该是空查询框 + 重新查一次，
+    /// 树面板也要回到「顶级」而不是停在别人上次点的节点上。
     /// 路由会有 /admin 前缀与菜单相对路径两种写法，两种都试。
     /// </remarks>
     /// <returns>清掉的现场个数</returns>
@@ -119,15 +175,19 @@ public sealed class UiGridTabCache
             return 0;
         }
 
-        var prefixes = new List<string> { KeyPrefix + normalized + "|" };
+        var routes = new List<string> { normalized };
         if (normalized.StartsWith("/admin/", StringComparison.OrdinalIgnoreCase))
         {
-            prefixes.Add(KeyPrefix + normalized[6..] + "|");
+            routes.Add(normalized[6..]);
         }
         else if (normalized.StartsWith('/'))
         {
-            prefixes.Add(KeyPrefix + "/admin" + normalized + "|");
+            routes.Add("/admin" + normalized);
         }
+
+        var prefixes = routes
+            .SelectMany(item => new[] { KeyPrefix + item + "|", ViewStatePrefix + item + "|" })
+            .ToList();
 
         var keys = _states.Keys
             .Where(key => prefixes.Any(prefix => key.StartsWith(prefix, StringComparison.Ordinal)))
@@ -138,8 +198,24 @@ public sealed class UiGridTabCache
             _states.Remove(key);
         }
 
-        return keys.Count;
+        var viewKeys = _viewStates.Keys
+            .Where(key => prefixes.Any(prefix => key.StartsWith(prefix, StringComparison.Ordinal)))
+            .ToList();
+
+        foreach (var key in viewKeys)
+        {
+            _viewStates.Remove(key);
+        }
+
+        return keys.Count + viewKeys.Count;
     }
+
+    /// <summary>
+    /// 拼一块面板选中态的键：同一个页签（路由）下按名字区分。
+    /// </summary>
+    /// <remarks>路由取不到（空）时照样返回键，只是不会按页签关闭被清掉，与网格现场的口径一致。</remarks>
+    public static string BuildViewStateKey(string? route, string name)
+        => ViewStatePrefix + NormalizeRoute(route) + "|" + name;
 
     private static string NormalizeRoute(string? route)
     {

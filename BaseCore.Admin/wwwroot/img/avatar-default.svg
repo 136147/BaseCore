@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200" role="img" aria-label="默认头像">
+  <defs>
+    <linearGradient id="bcAvatarBg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#eef2f7"/>
+      <stop offset="100%" stop-color="#dbe4ee"/>
+    </linearGradient>
+    <linearGradient id="bcAvatarFg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#9aa8ba"/>
+      <stop offset="100%" stop-color="#7f8fa5"/>
+    </linearGradient>
+  </defs>
+  <circle cx="100" cy="100" r="100" fill="url(#bcAvatarBg)"/>
+  <circle cx="100" cy="78" r="32" fill="url(#bcAvatarFg)"/>
+  <path d="M100 118c-30.9 0-56 22.4-56 50v32h112v-32c0-27.6-25.1-50-56-50z" fill="url(#bcAvatarFg)"/>
+</svg>

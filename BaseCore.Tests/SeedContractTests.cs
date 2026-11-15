@@ -7,8 +7,8 @@ namespace BaseCore.Tests;
 /// 菜单种子契约：节点数量、目录/页面构成、按钮节点来源。
 /// 读的是 <c>DBInit.cs</c> 源码（<c>InitSysMenu()</c> / <c>InitPlatMenu()</c> 两个种子方法）。
 /// 改导航节点后这里要同步更新。
-/// （2026-11：业务主数据（Biz*）整体下线；新增「运维管理」分组：系统 22 = 4 个目录 + 18 个页签，
-///  平台 17 = 3 个目录 + 14 个页签；平台侧的基础数据页签由 DBSeedService.BaseDataMenus 补，不计入 InitPlatMenu）
+/// （2026-11：业务主数据（Biz*）整体下线；新增「运维管理」分组：系统 24 = 4 个目录 + 20 个页签，
+///  平台 18 = 3 个目录 + 15 个页签；平台侧的基础数据页签由 DBSeedService.BaseDataMenus 补，不计入 InitPlatMenu）
 /// </summary>
 public class SeedContractTests
 {
@@ -33,26 +33,31 @@ public class SeedContractTests
     }
 
     [Fact]
-    public void System_menu_seed_has_22_nodes_4_dirs_18_tabs()
+    public void System_menu_seed_has_24_nodes_4_dirs_20_tabs()
     {
         var dirs = Regex.Matches(SysBody, @"Type = SysMenuEnum\.Menu").Count;
         var tabs = Regex.Matches(SysBody, @"Type = SysMenuEnum\.Tab").Count;
 
         Assert.True(dirs == 4, $"系统菜单目录 {dirs} 个（应为 4）");
-        // 2026-11：新增「运维管理」分组（sys_ops），系统管理下的定时任务改挂过去，并补任务执行日志 / 在线用户
-        Assert.True(tabs == 18, $"系统菜单页面 {tabs} 个（应为 18）");
-        Assert.True(dirs + tabs == 22, $"系统菜单节点合计 {dirs + tabs} 个（应为 22）");
+        // 2026-11：新增「运维管理」分组（sys_ops），系统管理下的定时任务改挂过去，并补任务执行日志 / 在线用户；
+        // 同月新增「打印服务」页签（sys_print，AppCode = printhost，指向 PrintHost 的 /print）；
+        // 打印服务二期又补两个后台内部页签：打印模板（sys_print_template，/sys/print）与
+        // 打印日志（sys_print_log，/sys/print-log）→ 21。
+        Assert.True(tabs == 20, $"系统菜单页面 {tabs} 个（应为 20）");
+        Assert.True(dirs + tabs == 24, $"系统菜单节点合计 {dirs + tabs} 个（应为 24）");
     }
 
     [Fact]
-    public void Platform_menu_seed_has_17_nodes_3_dirs_14_tabs()
+    public void Platform_menu_seed_has_19_nodes_3_dirs_16_tabs()
     {
         var dirs = Regex.Matches(PlatBody, @"Type = SysMenuEnum\.Menu").Count;
         var tabs = Regex.Matches(PlatBody, @"Type = SysMenuEnum\.Tab").Count;
 
         Assert.True(dirs == 3, $"平台菜单目录 {dirs} 个（应为 3）");
-        Assert.True(tabs == 14, $"平台菜单页面 {tabs} 个（应为 14）");
-        Assert.True(dirs + tabs == 17, $"平台菜单节点合计 {dirs + tabs} 个（应为 17）");
+        // 2026-11：平台管理新增「联表查询演示」页签（plat_join_demo，/plat/join-demo）→ 15；
+        // 同月运维管理新增「文件管理」页签（plat_ops_file，/plat/file）→ 16
+        Assert.True(tabs == 16, $"平台菜单页面 {tabs} 个（应为 16）");
+        Assert.True(dirs + tabs == 19, $"平台菜单节点合计 {dirs + tabs} 个（应为 19）");
     }
 
     [Fact]
@@ -70,7 +75,7 @@ public class SeedContractTests
             .Distinct(StringComparer.Ordinal)
             .ToList();
 
-        var allowed = new HashSet<string>(StringComparer.Ordinal) { "plat_api_token_regen" };
+        var allowed = new HashSet<string>(StringComparer.Ordinal) { "plat_api_token_regenerate" };
         var unexpected = codes.Where(x => !allowed.Contains(x)).ToList();
 
         Assert.True(unexpected.Count == 0, $"平台菜单种子新增了未登记的内联按钮：{string.Join(", ", unexpected)}");

@@ -18,14 +18,26 @@
                     SearchField="@MasterSearchField"
                     SearchPlaceholder="@MasterSearchPlaceholder"
                     PageSize="@PageSize"
+                    PageKey="@MasterPageKey"
                     Fields="@MasterFields"
                     FormFields="@MasterFormFields"
                     AllowSearch="@AllowMasterSearch"
                     TableHeight="100%"
                     RowSelected="OnMasterRowSelected"
                     SelectedRowKey="@(_masterId?.ToString())"
+                    SelectionCleared="OnMasterSelectionCleared"
                     SelectFirstRowOnLoad="SelectFirstRowOnLoad"
                     RowActions="MasterRowActions"
+                    CellTemplates="@MasterCellTemplates"
+                    FilterOptionSources="@MasterFilterOptionSources"
+                    AllowCreate="@MasterAllowCreate"
+                    AllowEdit="@MasterAllowEdit"
+                    AllowDelete="@MasterAllowDelete"
+                    RowDeletable="@MasterRowDeletable"
+                    RowDeleteDisabledHint="@MasterRowDeleteDisabledHint"
+                    Toolbar="@MasterToolbar"
+                    RefreshKey="@MasterRefreshKey"
+                    DetailHidden="@MasterDetailHidden"
                     AfterChanged="OnMasterChanged" />
     </div>
     <div class="bc-md-pane">
@@ -41,13 +53,20 @@
                         Entity="@DetailEntity"
                         PermissionPrefix="@DetailPermissionPrefix"
                         PageSize="@PageSize"
+                        PageKey="@DetailPageKey"
                         AllowSearch="false"
                         AllowQueryBar="false"
                         FixedFilters="DetailFilters"
                         RefreshKey="@_detailRefreshKey"
                         TableHeight="100%"
                         Fields="@DetailFields"
-                        FormFields="@DetailFormFields" />
+                        FormFields="@DetailFormFields"
+                        AllowCreate="@DetailAllowCreate"
+                        AllowEdit="@DetailAllowEdit"
+                        AllowDelete="@DetailAllowDelete"
+                        CellTemplates="@DetailCellTemplates"
+                        DetailHidden="@DetailDetailHidden"
+                        RowActions="DetailRowActions" />
         }
     </div>
 </div>
@@ -90,6 +109,48 @@
     /// </summary>
     [Parameter] public RenderFragment<Dictionary<string, JsonElement>>? MasterRowActions { get; set; }
 
+    /// <summary>
+    /// 主表工具栏（渲染在默认「新增」按钮之前）。页面想用自定义新增/编辑弹窗时，
+    /// 把 <see cref="MasterAllowCreate"/> 设为 false、把新增按钮放进这里。
+    /// </summary>
+    [Parameter] public RenderFragment? MasterToolbar { get; set; }
+
+    /// <summary>主表是否允许默认新增（false 时工具栏里可以放自己的新增按钮）</summary>
+    [Parameter] public bool? MasterAllowCreate { get; set; }
+
+    /// <summary>主表是否允许默认编辑（自定义编辑弹窗时设为 false，行内自己放「编辑」按钮）</summary>
+    [Parameter] public bool? MasterAllowEdit { get; set; }
+
+    /// <summary>主表是否允许删除（默认按 <c>Dels</c> 批量删）</summary>
+    [Parameter] public bool? MasterAllowDelete { get; set; }
+
+    /// <summary>主表刷新键：外部保存完自定义弹窗后换个新值，主表就会重查</summary>
+    [Parameter] public string? MasterRefreshKey { get; set; }
+
+    /// <summary>主表列设置键（不传则用 Controller 名）</summary>
+    [Parameter] public string? MasterPageKey { get; set; }
+
+    /// <summary>主表单元格模板（派生列、双行显示等）</summary>
+    [Parameter] public IReadOnlyDictionary<string, RenderFragment<Dictionary<string, JsonElement>>>? MasterCellTemplates { get; set; }
+
+    /// <summary>
+    /// 主表「查询行」自定义下拉候选（页面在运行时才知道的候选值，如归属租户）。
+    /// 网格里同一个字段既用于显示也用于筛选，键必须是实体真实列名。
+    /// </summary>
+    [Parameter] public IReadOnlyDictionary<string, IReadOnlyList<KeyValuePair<string, string>>>? MasterFilterOptionSources { get; set; }
+
+    /// <summary>主表某行是否允许删除（false 时行内删除按钮置灰）</summary>
+    [Parameter] public Func<Dictionary<string, JsonElement>, bool>? MasterRowDeletable { get; set; }
+
+    /// <summary>主表行不可删除时的悬停说明</summary>
+    [Parameter] public string? MasterRowDeleteDisabledHint { get; set; }
+
+    /// <summary>
+    /// 主表「详情」弹窗里额外不显示的字段（透传给上半部分 EntityCrud 的 <c>DetailHidden</c>）。
+    /// 公共内部列（id / mstId / tenantId 等）已经默认不进详情，这里只点业务上重复的字段。
+    /// </summary>
+    [Parameter] public string[] MasterDetailHidden { get; set; } = [];
+
     /// <summary>子表标题</summary>
     [Parameter, EditorRequired] public string DetailTitle { get; set; } = string.Empty;
 
@@ -114,8 +175,29 @@
     /// <summary>子表里指向主表主键的字段名（等值过滤用，默认 mstId）</summary>
     [Parameter] public string DetailParentField { get; set; } = "mstId";
 
+    /// <summary>子表是否允许默认新增（只读明细时设为 false）</summary>
+    [Parameter] public bool? DetailAllowCreate { get; set; }
+
+    /// <summary>子表是否允许默认编辑（只读明细时设为 false）</summary>
+    [Parameter] public bool? DetailAllowEdit { get; set; }
+
+    /// <summary>子表是否允许删除（只读明细时设为 false）</summary>
+    [Parameter] public bool? DetailAllowDelete { get; set; }
+
+    /// <summary>子表每行的额外按钮（渲染在「详情/编辑/删除」之前）</summary>
+    [Parameter] public RenderFragment<Dictionary<string, JsonElement>>? DetailRowActions { get; set; }
+
+    /// <summary>子表列设置键（不传则用 Controller 名）</summary>
+    [Parameter] public string? DetailPageKey { get; set; }
+
+    /// <summary>子表单元格模板（派生列、双行显示等）</summary>
+    [Parameter] public IReadOnlyDictionary<string, RenderFragment<Dictionary<string, JsonElement>>>? DetailCellTemplates { get; set; }
+
+    /// <summary>子表「详情」弹窗里额外不显示的字段（透传给下半部分 EntityCrud 的 <c>DetailHidden</c>）</summary>
+    [Parameter] public string[] DetailDetailHidden { get; set; } = [];
+
     /// <summary>每页条数（上下两块共用）</summary>
-    [Parameter] public int PageSize { get; set; } = 20;
+    [Parameter] public int PageSize { get; set; } = 15;
 
     /// <summary>
     /// 首次加载后自动选中主表第一行（默认开）：刷新页面或重进页面时下半部分直接有数据，
@@ -149,6 +231,35 @@
 
     /// <summary>主表数据变了（新增/编辑/删除）：子表跟着重查，避免明细对不上</summary>
     private void OnMasterChanged()
+    {
+        _detailRefreshKey = Guid.NewGuid().ToString("N");
+        StateHasChanged();
+    }
+
+    /// <summary>
+    /// 主表的选中行没了（被删除、或被查询条件筛出了当前页）：把父键清掉，回到「先选一行」的空态。
+    /// </summary>
+    /// <remarks>
+    /// 不清的话下半部分会继续按一个已经不存在的父键查明细——表现就是「父记录删掉了，明细还挂着」。
+    /// 主表刷新后如果还有行，会自动再选中一行并回调 <see cref="OnMasterRowSelected"/>，
+    /// 那时这里清掉的空态会被新的父键覆盖。
+    /// </remarks>
+    private void OnMasterSelectionCleared()
+    {
+        if (_masterId is null)
+        {
+            return;
+        }
+
+        _masterId = null;
+        _detailRefreshKey = Guid.NewGuid().ToString("N");
+        StateHasChanged();
+    }
+
+    /// <summary>
+    /// 供页面在自定义弹窗保存后调用：只刷新下半部分子表（主表用 <see cref="MasterRefreshKey"/> 换值刷新）。
+    /// </summary>
+    public void RefreshDetail()
     {
         _detailRefreshKey = Guid.NewGuid().ToString("N");
         StateHasChanged();

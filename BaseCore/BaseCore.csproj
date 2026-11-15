@@ -66,6 +66,16 @@
              Properties="Configuration=$(Configuration);TargetFramework=$(TargetFramework);PublishDir=$(PublishDir)Job\;SelfContained=false;PublishSingleFile=false" />
   </Target>
 
+  <!--
+    打印服务同样随宿主发布到 Print\ 子目录：PrintHost:Launch=true 时 BaseCore 启动会拉起 Print\BaseCore.PrintHost.exe，
+    它的页面通过 HTTP 调回本宿主（BaseCoreBaseUrl），自己不连库，所以发布目录里不需要额外的数据库配置。
+  -->
+  <Target Name="PublishPrintHostIntoPrintFolder" AfterTargets="Publish">
+    <MSBuild Projects="$(MSBuildProjectDirectory)\..\BaseCore.PrintHost\BaseCore.PrintHost.csproj"
+             Targets="Publish"
+             Properties="Configuration=$(Configuration);TargetFramework=$(TargetFramework);PublishDir=$(PublishDir)Print\;SelfContained=false;PublishSingleFile=false" />
+  </Target>
+
   <ItemGroup>
     <ProjectReference Include="..\BaseCore.Base\BaseCore.Base.Application\BaseCore.Base.Application.csproj" />
     <ProjectReference Include="..\BaseCore.Core\BaseCore.Core.csproj" />
@@ -77,6 +87,9 @@
     <ProjectReference Include="..\BaseCore.Admin\BaseCore.Admin.csproj" />
     <!-- 定时任务调度宿主（可选）：只在 JobHost:AutoStart=true 时被 Program.cs 用到；也可完全独立部署它自己的 exe -->
     <ProjectReference Include="..\BaseCore.JobHost\BaseCore.JobHost.csproj" />
+    <!-- 打印服务宿主（PrintHost）不是 ProjectReference：它是 Blazor 宿主，引用进来会让 _framework/blazor.web.js
+         这类框架静态资源与宿主自身的清单合并，构建报 DiscoverPrecompressedAssets 的「同一键已存在」。
+         启动器在 PrintHost\PrintHostLauncher.cs，按发布目录 Print\BaseCore.PrintHost.exe 拉起子进程。 -->
   </ItemGroup>
 
   <ItemGroup>
@@ -87,9 +100,12 @@
   <!-- 宿主配置文件不随框架包分发：否则使用方项目里的 appsettings.json 会被包内容覆盖 -->
   <ItemGroup>
     <Content Update="appsettings.json" Pack="false" />
-    <Content Update="appsettings.Development.json" Pack="false" />
+    <!-- 本机开发配置里是本机数据库/RabbitMQ/MinIO 的地址与账号：既不打进包，也不进发布产物。
+         dotnet run 会从项目目录读到它；发布目录（生产形态）只认 appsettings.json + 环境变量。 -->
+    <Content Update="appsettings.Development.json" Pack="false" CopyToPublishDirectory="Never" />
     <!-- MinIO 自启动配置：站点启动时由 BaseCore.File 的 MinioServerLauncher 读取并拉起 minio.exe。
-         不带时按“找不到配置文件”处理（跳过自启动），所以对没装 MinIO 的使用方没有副作用。 -->
+         不带时按“找不到配置文件”处理（跳过自启动），所以对没装 MinIO 的使用方没有副作用。
+         minio.json 含本机 exe 路径与 root 凭证，同样不进仓库（仓库里给的是 minio.json.sample）。 -->
     <Content Update="minio.json" Pack="false" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 

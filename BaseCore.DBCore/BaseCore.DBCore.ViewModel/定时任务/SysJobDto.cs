@@ -51,6 +51,12 @@ namespace BaseCore.DBCore.ViewModel
         /// <summary>失败重试次数</summary>
         public int RetryCount { get; set; }
 
+        /// <summary>
+        /// 复制来源任务主键（只有「复制」新增时才有值）。
+        /// 界面列表里的授权凭据只有掩码，新任务要沿用源任务的令牌就得由服务端按这个主键取明文。
+        /// </summary>
+        public decimal? CopyFromId { get; set; }
+
         /// <summary>备注</summary>
         public string? Remark { get; set; }
     }
@@ -64,6 +70,12 @@ namespace BaseCore.DBCore.ViewModel
     /// </remarks>
     public class SysJobOutDto : SysJob
     {
+        /// <summary>
+        /// 归属租户显示名（平台页跨租户总览用；由 <c>TenantScopeLabels</c> 回填，不落库）。
+        /// 租户侧不填，界面也不加这一列。
+        /// </summary>
+        public string? TenantName { get; set; }
+
         /// <summary>最后执行结果文案（由 LastStatus 推导，不落库）</summary>
         public string? LastStatusText { get; set; }
 
@@ -113,6 +125,11 @@ namespace BaseCore.DBCore.ViewModel
     /// <remarks>契约要求 *OutDto 继承同名实体；明细行与 <see cref="SysJobLog"/> 的列一一对应，直接继承。</remarks>
     public class SysJobLogOutDto : SysJobLog
     {
+        /// <summary>
+        /// 归属租户显示名（平台侧跨租户查看执行明细用；由 <c>TenantScopeLabels</c> 回填，不落库）。
+        /// 租户侧不填，界面也不加这一列。
+        /// </summary>
+        public string? TenantName { get; set; }
     }
 
     /// <summary>

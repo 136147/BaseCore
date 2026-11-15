@@ -16,6 +16,15 @@ namespace BaseCore.Admin.Infrastructure
         private bool _isPlatformUser;
         private HashSet<string> _codes = new(StringComparer.OrdinalIgnoreCase);
 
+        /// <summary>
+        /// 被菜单管理「是否可见」关掉的按钮权限码：对所有人（含超级管理员）都不再授权
+        /// </summary>
+        /// <remarks>
+        /// 超级管理员平时是「不看权限码直接放行」的，但「是否可见」表达的是「这个按钮关掉了」，
+        /// 而不是「没授权给某人」——所以它必须连超管一起压掉，否则开关形同虚设。
+        /// </remarks>
+        private HashSet<string> _hidden = new(StringComparer.OrdinalIgnoreCase);
+
         /// <summary>当前登录身份是否超级管理员（未登录为 false）</summary>
         public bool IsSuperAdmin => _isSuperAdmin;
 
@@ -41,10 +50,22 @@ namespace BaseCore.Admin.Infrastructure
             _isSuperAdmin = session.IsSuperAdmin;
             _isPlatformUser = session.IsPlatformUser;
             _codes = new HashSet<string>(session.PermissionCodes ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
+            _hidden = new HashSet<string>(session.HiddenPermissionCodes ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
             _loaded = true;
         }
 
-        /// <summary>是否拥有某个权限码（超级管理员恒为 true）</summary>
+        /// <summary>
+        /// 某个权限码对应的按钮是否被关掉（对超管同样生效）。
+        /// </summary>
+        /// <remarks>
+        /// 服务端下发的「要隐藏入口的码」既包含「是否可见」取消勾选的按钮，也包含「是否启用」停用的节点与它的子树。
+        /// 界面只关心「画不画这个入口」，两种原因在这里合并成一份；**接口能不能调**由服务端另外判
+        /// （可见不影响授权，停用会让接口 403，见 <c>ButtonVisibilityFilter</c>）。
+        /// </remarks>
+        public bool IsHidden(string? code)
+            => !string.IsNullOrWhiteSpace(code) && _hidden.Contains(code);
+
+        /// <summary>是否拥有某个权限码（超级管理员恒为 true，除非入口被关掉/停用）</summary>
         public async Task<bool> HasAsync(string? code)
         {
             if (string.IsNullOrWhiteSpace(code))
@@ -53,7 +74,7 @@ namespace BaseCore.Admin.Infrastructure
             }
 
             await LoadAsync();
-            return _isSuperAdmin || _codes.Contains(code);
+            return !_hidden.Contains(code) && (_isSuperAdmin || _codes.Contains(code));
         }
 
         /// <summary>
@@ -68,7 +89,8 @@ namespace BaseCore.Admin.Infrastructure
             }
 
             await LoadAsync();
-            return _isSuperAdmin || _codes.Contains(prefix + ":" + action);
+            var code = prefix + ":" + action;
+            return !_hidden.Contains(code) && (_isSuperAdmin || _codes.Contains(code));
         }
 
         /// <summary>

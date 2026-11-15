@@ -34,6 +34,16 @@ namespace BaseCore.DBCore.ViewModel
         public string? Entity { get; set; }
 
         /// <summary>
+        /// 模块名称（当前页面的菜单名，如「用户管理」）：只做展示与导出用，参与不了任何过滤
+        /// </summary>
+        /// <remarks>
+        /// 垃圾站弹窗是从某个页面的网格里点开的，一行数据属于哪张表由 <see cref="Entity"/> 决定，
+        /// 而「用户看到的模块名」只有界面知道（菜单名可改、同一实体也可能有多个入口），所以由界面传上来。
+        /// 不传时服务端回落到实体显示名。
+        /// </remarks>
+        public string? Module { get; set; }
+
+        /// <summary>
         /// 关键字（匹配编码 / 名称 / 账号 / 标题）
         /// </summary>
         public string? Keyword { get; set; }
@@ -44,9 +54,9 @@ namespace BaseCore.DBCore.ViewModel
         public int PageIndex { get; set; } = 1;
 
         /// <summary>
-        /// 每页条数（默认 10，最大 50）
+        /// 每页条数（默认 15，最大 200）
         /// </summary>
-        public int PageSize { get; set; } = 10;
+        public int PageSize { get; set; } = 15;
     }
 
     /// <summary>
@@ -80,7 +90,17 @@ namespace BaseCore.DBCore.ViewModel
         public string? Summary { get; set; }
 
         /// <summary>
-        /// 删除人（能取到就带上，取不到为空）
+        /// 模块名称（当前页面的菜单名）：同一实体的数据只会从同一个入口看到，所以整页一致
+        /// </summary>
+        public string? ModuleName { get; set; }
+
+        /// <summary>
+        /// 删除人账号 Id（软删时写进 UPDATEDID；历史数据可能为 0 → 界面显示「—」）
+        /// </summary>
+        public decimal DeletedId { get; set; }
+
+        /// <summary>
+        /// 删除人（按 UPDATEDID 换成昵称 / 账号；取不到为空）
         /// </summary>
         public string? DeletedBy { get; set; }
     }
@@ -109,6 +129,11 @@ namespace BaseCore.DBCore.ViewModel
         /// 真实表名（给用户看的提示信息用）
         /// </summary>
         public string? Table { get; set; }
+
+        /// <summary>
+        /// 模块名称（当前页面的菜单名；界面没传时回落实体显示名）
+        /// </summary>
+        public string? ModuleName { get; set; }
 
         /// <summary>
         /// 命中行数（当前筛选条件下的总数，用于分页）

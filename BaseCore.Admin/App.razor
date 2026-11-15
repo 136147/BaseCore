@@ -16,7 +16,10 @@
     <!-- BootstrapBlazor 组件样式随包提供（_content/BootstrapBlazor/**） -->
     <link rel="stylesheet" href="_content/BootstrapBlazor/css/bootstrap.blazor.bundle.min.css" />
     <link rel="stylesheet" href="_content/BootstrapBlazor.FontAwesome/css/font-awesome.min.css" />
-    <link rel="stylesheet" href="_content/BaseCore.Admin/app.css" />
+    <!-- app.css 带版本串：后台是 Blazor Server，改完样式页面不会自己重新加载，
+         浏览器又可能拿缓存里的旧 CSS（表现为「明明改宽了，界面上还是原样」）。
+         版本串取发布目录里 app.css 的最后写入时间，重新发布就换 URL。 -->
+    <link rel="stylesheet" href="_content/BaseCore.Admin/app.css?v=@AssetVersion" />
 
     <!-- 左侧菜单「收起/展开」的持久化状态：必须在 body 解析前就落到 <html> 上，
          否则预渲染出来的首帧是展开的 232px，等 layout.js 跑起来再变成 64px，会看到侧栏跳一下。
@@ -70,4 +73,25 @@
 
 @code {
     private static readonly InteractiveServerRenderMode RenderMode = new(prerender: true);
+
+    /// <summary>app.css 的缓存刷新版本串（见 head 里的说明）。</summary>
+    private static readonly string AssetVersion = ResolveAssetVersion();
+
+    private static string ResolveAssetVersion()
+    {
+        try
+        {
+            var published = System.IO.Path.Combine(AppContext.BaseDirectory, "wwwroot", "_content", "BaseCore.Admin", "app.css");
+            if (System.IO.File.Exists(published))
+            {
+                return System.IO.File.GetLastWriteTimeUtc(published).Ticks.ToString();
+            }
+        }
+        catch
+        {
+            // 读不到文件时间就用固定版本，别因为一句缓存刷新把页面弄挂
+        }
+
+        return "1";
+    }
 }

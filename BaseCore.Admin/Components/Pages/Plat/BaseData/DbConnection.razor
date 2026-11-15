@@ -10,7 +10,12 @@
 <BaseDataNotice Text="维护的是模板租户的数据库连接：这里的内容会在新租户审核通过时被拷贝一份。" />
 
 <DbConnectionGrid Title="基础数据 · 数据库连接"
-                  Description="模板租户的数据库服务清单，新租户审核通过后自动拷贝。连接字符串保存时加密，保存后前端无法查询或复制。" />
+                  Description="模板租户的数据库服务清单，新租户审核通过后自动拷贝。连接字符串保存时加密，保存后前端无法查询或复制。"
+                  PermissionPrefix="sys_db_connection" />
+@*
+    按钮权限前缀与租户侧一致，都用控制器口径 sys_db_connection（按钮节点是 sys_db_connection_list/add/upd/del/test）：
+    平台侧「数据库连接」只剩「运维管理」这一颗页签，两套身份同一套权限码，不再有 plat_db_connection 别名。
+*@
 
 @code {
     // 身份开关归属标记：见 DisposeAsync 里的说明

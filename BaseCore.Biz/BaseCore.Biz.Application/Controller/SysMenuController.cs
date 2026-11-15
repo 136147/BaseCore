@@ -197,6 +197,19 @@ namespace BaseCore.Biz.Application.Controller
 		{
 			return await SysMenuService.SaveUserMenuConfigs(data);
         }
+
+        /// <summary>
+        /// 启用/停用菜单（停用连带整棵子树失效）
+        /// </summary>
+        /// <remarks>
+        /// 权限码 <c>sys_menu:setstatus</c>（独立按钮动作）在 <c>JwtHandler.CustomActionPermissions</c> 里显式登记；
+        /// 状态变更会发 <c>sys_menu:setstatus</c> 动作消息，消息模板绑上它即可监听菜单启停。
+        /// </remarks>
+        [HttpPost]
+        public async Task<bool> SetStatus(SysMenuSetStatusRequest data)
+        {
+            return await SysMenuService.SetStatusAsync(data.Id, data.Enabled);
+        }
     }
 
 }

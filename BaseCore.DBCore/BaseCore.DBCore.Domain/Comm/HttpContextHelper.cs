@@ -116,9 +116,51 @@ namespace BaseCore
         }
 
         /// <summary>
+        /// 外部前端（打印服务）显式声明的「工作租户」（请求头 X-Print-Tenant）
+        /// </summary>
+        /// <remarks>
+        /// 打印服务允许平台管理员从后台票据进入。平台令牌本身是跨租户的（ConnInit 不加租户过滤），
+        /// 如果不在打印模板查询上补一层等值过滤，列表会把**所有租户**的模板混在一起。
+        /// 这里只收平台身份 + 非空、非 PLATFORM 的租户编码；租户身份的请求一律忽略该头。
+        /// </remarks>
+        public static string PrintTenantId
+        {
+            get
+            {
+                var raw = App.HttpContext?.Request?.Headers["X-Print-Tenant"].ToString();
+                if (string.IsNullOrWhiteSpace(raw))
+                {
+                    return string.Empty;
+                }
+
+                var isPlatformUser = App.User?.HasClaim(TokenEnum.IsPlatformUser, "true") ?? false;
+                if (!isPlatformUser)
+                {
+                    return string.Empty;
+                }
+
+                var value = raw.Trim();
+                return string.Equals(value, BrandingScope.PlatformTenantCode, StringComparison.OrdinalIgnoreCase)
+                    ? string.Empty
+                    : value;
+            }
+        }
+
+        /// <summary>
         /// 当前租户ID（令牌里的租户，登录缓存与令牌校验都以它为准）
         /// </summary>
         public static string TenantId => App.User?.FindFirstValue(TokenEnum.TenantId) ?? string.Empty;
+
+        /// <summary>
+        /// 当前请求是不是平台身份（令牌 claim <see cref="TokenEnum.IsPlatformUser"/>）
+        /// </summary>
+        /// <remarks>
+        /// 平台身份**不受全局租户过滤器约束**（跨租户可见），所以「这块数据该落到/该取自哪个租户」
+        /// 必须由调用方自己写成显式等值条件，否则会一次拿到所有租户的行。
+        /// 无 HTTP 上下文（后台任务、启动初始化）时返回 false。
+        /// </remarks>
+        public static bool IsPlatformUser =>
+            string.Equals(App.User?.FindFirstValue(TokenEnum.IsPlatformUser), "true", StringComparison.OrdinalIgnoreCase);
 
         /// <summary>
         /// 数据归属租户ID：平台「基础数据」页带了 X-Act-Tenant 时以它为准，否则等于 <see cref="TenantId"/>

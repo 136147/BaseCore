@@ -1,9 +1,15 @@
 @page "/admin/plat/ops/job"
+@inject UiApiClient Api
 
 <PageTitle>定时任务（全租户）</PageTitle>
 
+@*
+    「归属」列：定时任务是跨租户总览，只显示 TenantId 编码（DEFAULT / PLATFORM）根本分不清是谁家的任务，
+    所以多一列「归属」+ 同名查询下拉：实体列仍是 tenantId（网格查询行只认真实列），
+    显示名走 CellTemplates（接口回填的 tenantName 优先），候选走 FilterOptionSources。
+*@
 <EntityCrud Title="定时任务（全租户）"
-            Description="平台侧只读总览：各租户配置了哪些接口级定时任务、最近一次跑成什么样。任务的增删改在各租户后台自己的「运维管理 → 定时任务」里维护。"
+            Description="平台侧只读总览：各租户配置了哪些接口级定时任务、最近一次跑成什么样。第一列「归属」告诉你这条任务是哪个租户（或平台）的；任务的增删改在各租户后台自己的「运维管理 → 定时任务」里维护。"
             Controller="PlatJob"
             Entity="SysJob"
             PermissionPrefix="plat_job"
@@ -14,14 +20,46 @@
             AllowEdit="false"
             AllowDelete="false"
             AllowRecycle="false"
-            Fields="@Columns" />
+            Fields="@_columns"
+            FilterOptionSources="@_tenantOptions.Filters"
+            CellTemplates="@_cellTemplates" />
 
 @code {
-    private static readonly string[] Columns =
+    /// <summary>实际列规格：平台页在最前面插「归属」，其余与租户侧一致。</summary>
+    private string[] _columns = [];
+
+    /// <summary>「归属」列的下拉候选（平台项 + 所有租户），拉不到就退化成文本筛选。</summary>
+    private TenantOptions _tenantOptions = TenantOptions.Empty;
+
+    private readonly Dictionary<string, RenderFragment<Dictionary<string, JsonElement>>> _cellTemplates = new();
+
+    private static readonly string[] BaseColumns =
     {
-        "tenantId|租户", "code|任务编码", "name|任务名称", "core|归属核心",
-        "cron|Cron 表达式", "httpMethod|请求方法", "url|接口地址", "authTypeText|授权方式",
-        "isEnabled|启用|bool", "lastStatusText|最近结果", "lastRunTime|最近执行",
-        "nextRunTime|下次执行", "runCount|执行次数", "lastMessage|最近信息"
+        "code|任务编码", "name|任务名称", "core|归属核心",
+        "cron|Cron 表达式", "httpMethod|请求方法", "url|接口地址",
+        // 授权方式 / 最近结果都是 int 常量列，与租户侧同一套字典（列表中文 + 查询行下拉）。
+        "authType|授权方式|select|||||dict:JOB_AUTH_TYPE",
+        "isEnabled|启用状态|select|||||dict:ENABLE_STATUS",
+        "lastStatus|最近结果|select|||||dict:JOB_LAST_STATUS",
+        "lastRunTime|最近执行",
+        "nextRunTime|下次执行", "runCount|执行次数", "lastMessage|最近信息",
+        // 平台侧只读也要能追溯：谁建的任务、谁最后改过（底座统一回填的审计人）。
+        "createdName|创建人", "createdTime|创建时间", "updatedName|修改人", "updatedTime|修改时间"
     };
+
+    protected override async Task OnInitializedAsync()
+    {
+        BuildColumns();
+        _cellTemplates[UiTenantOptions.Column] = row => @<text>
+            <span class="bc-tenant-badge">@_tenantOptions.Label(ReadText(row, "tenantName"), ReadText(row, UiTenantOptions.Column))</span>
+        </text>;
+
+        _tenantOptions = await UiTenantOptions.LoadAsync(Api, "/api/PlatJob/Tenants");
+    }
+
+    private void BuildColumns()
+        => _columns = new[] { "tenantId|归属|select" }.Concat(BaseColumns).ToArray();
+
+    private static string? ReadText(Dictionary<string, JsonElement> row, string name)
+        => row.TryGetValue(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 }

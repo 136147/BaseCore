@@ -42,6 +42,16 @@ namespace BaseCore.DBCore.Model
         /// </summary>
         [SugarColumn(ColumnDescription = "主色", IsNullable = true, Length = 50)]
         public string? PrimaryColor { get; set; } = string.Empty;
+
+        /// <summary>
+        /// 默认打开显示菜单页签（菜单的 Path，如 /sys/user；空 = 首页）
+        /// </summary>
+        /// <remarks>
+        /// 登录成功后按这个路径落地（平台身份读平台行，租户身份读自己租户的行）；
+        /// 路径不在该账号的导航树里时自动退回首页，避免把没有权限的人送到 403。
+        /// </remarks>
+        [SugarColumn(ColumnDescription = "默认打开菜单页签", IsNullable = true, Length = 300)]
+        public string? HomePath { get; set; }
     }
 
     /// <summary>

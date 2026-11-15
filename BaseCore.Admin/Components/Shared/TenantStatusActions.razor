@@ -376,7 +376,10 @@ else if (_allowed)
             ["status"] = _targetStatus,
             ["expireTime"] = _permanent || string.IsNullOrWhiteSpace(_expireTime) ? null : _expireTime,
             ["isPermanent"] = _permanent,
-            ["statusReason"] = string.IsNullOrWhiteSpace(_reason) ? null : _reason.Trim()
+            ["statusReason"] = string.IsNullOrWhiteSpace(_reason) ? null : _reason.Trim(),
+            // 动作名随请求一起带给服务端：消息模板按它匹配（audit/reject/disable/enable/expire）。
+            // 界面上的「审核通过」内部叫 approve，落到服务端统一成 audit。
+            ["action"] = _actionCode == "approve" ? "audit" : _actionCode
         };
 
         var result = await Api.PostAsync<bool>("/api/PlatTenant/SetStatus", body);

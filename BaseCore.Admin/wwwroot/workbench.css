@@ -1,0 +1,271 @@
+/*!
+ * workbench.css — BaseCore 工作台外壳（打印服务 / 定时任务共用）
+ * ---------------------------------------------------------------------------
+ * 由 BaseCore.Admin 的 wwwroot 提供，地址 `/_content/BaseCore.Admin/workbench.css`，两个宿主都跨站加载：
+ *   - 打印服务：BaseCore.PrintHost/Components/App.razor（app.css 之后、print.css 之前）
+ *   - 定时任务：BaseCore.JobHost/Pages/jobs.html（app.css 之后）
+ *
+ * 为什么单独一份：这两个外部服务的「页头 + 卡片 + 工具条 + 分页」外观必须一模一样，
+ * 各写一套必然漂开（Jobs 原来就是自己一套 .bc-page-head/.bc-card 补丁）。所以只在这里写一次。
+ *
+ * 类名沿用打印服务的历史命名 `.bc-print-*`（PrintLayout.razor 与 print.css 都在用），
+ * 不要因为「看起来像打印专用」就改名或复制到别处 —— 改名要同时动 razor、print.css 与 JobHost 页面。
+ * 打印专属的样式（打印参数表单、预览台、设计器、类型胶囊、接单勾选框）仍在 BaseCore.PrintHost/wwwroot/print.css。
+ */
+
+:root {
+    --print-bg: #f4f6fa;
+    --print-card: #fff;
+    --print-line: #e6eaf0;
+    --print-text: #1f2937;
+    --print-muted: #6b7280;
+    --print-primary: #2563eb;
+    --print-primary-weak: #eff4ff;
+    --print-ok: #16a34a;
+    --print-danger: #dc2626;
+    --print-radius: .6rem;
+}
+
+/* 整页一屏：html/body 都不滚，滚动只发生在各自的内容容器里（.bc-print-main）。
+   body 上的工作台类：打印服务 `bc-print-host`、定时任务 `bc-job-host`（打印时由 @media print 复位）。 */
+html,
+body.bc-print-host,
+body.bc-job-host {
+    height: 100%;
+    min-height: 0;
+    overflow: hidden;
+}
+
+body.bc-print-host,
+body.bc-job-host {
+    margin: 0;
+    background: var(--print-bg);
+    color: var(--print-text);
+    font-family: "Segoe UI", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+    font-size: 14px;
+}
+
+/* ---------- 整屏骨架：页头固定、主区自滚 ---------- */
+.bc-print-shell {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    overflow: hidden;
+}
+
+.bc-print-head {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    gap: 1.25rem;
+    padding: .7rem 1.1rem;
+    background: #fff;
+    border-bottom: 1px solid var(--print-line);
+    box-shadow: 0 1px 2px rgba(15, 23, 42, .04);
+}
+
+.bc-print-brand {
+    display: flex;
+    align-items: center;
+    gap: .65rem;
+    min-width: 14rem;
+}
+
+.bc-print-brand h1 {
+    margin: 0;
+    font-size: 1.02rem;
+    font-weight: 650;
+    letter-spacing: .01em;
+}
+
+.bc-print-brand p {
+    margin: .1rem 0 0;
+    font-size: .72rem;
+    color: var(--print-muted);
+}
+
+.bc-print-logo {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 2rem;
+    height: 2rem;
+    border-radius: .55rem;
+    background: var(--print-primary-weak);
+    color: var(--print-primary);
+    font-size: 1rem;
+}
+
+/* ---------- 工作台页签 ----------
+   外层 .bc-print-tabs 是分段控件底槽，选中项白底 + 主色 + 底部 2px 短条。
+   打印服务的选中判定在 PrintLayout.razor（按当前路由打 is-active 与 aria-current="page"），
+   页面里不要再各写一套导航或选中样式。 */
+.bc-print-nav {
+    display: flex;
+    align-items: center;
+    gap: .6rem;
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.bc-print-tabs {
+    display: inline-flex;
+    gap: .15rem;
+    padding: .18rem;
+    border: 1px solid var(--print-line);
+    border-radius: .55rem;
+    background: #f2f5fa;
+}
+
+.bc-print-nav-item {
+    display: inline-flex;
+    align-items: center;
+    gap: .35rem;
+    padding: .32rem .8rem;
+    border-radius: .42rem;
+    color: var(--print-muted);
+    font-size: .82rem;
+    line-height: 1.35;
+    white-space: nowrap;
+    text-decoration: none;
+    transition: background-color .15s ease, color .15s ease, box-shadow .15s ease;
+}
+
+.bc-print-nav-item:hover {
+    background: #e6ecf6;
+    color: var(--print-text);
+}
+
+.bc-print-nav-item:focus-visible {
+    outline: 2px solid var(--print-primary);
+    outline-offset: 2px;
+}
+
+.bc-print-nav-item.is-active {
+    background: #fff;
+    color: var(--print-primary);
+    font-weight: 600;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, .12), inset 0 -2px 0 var(--print-primary);
+}
+
+.bc-print-nav-icon {
+    font-size: .9rem;
+    line-height: 1;
+    opacity: .9;
+}
+
+.bc-print-user {
+    display: flex;
+    align-items: center;
+    gap: .6rem;
+    font-size: .8rem;
+    color: var(--print-muted);
+}
+
+/* 页头右上角的「数据租户」下拉（平台身份才有）：跟着身份文案走，别撑满整行 */
+.bc-print-user .form-select {
+    width: auto;
+    min-width: 8.5rem;
+    max-width: 15rem;
+    height: 1.85rem;
+    padding-top: 0;
+    padding-bottom: 0;
+    font-size: .78rem;
+}
+
+.bc-print-main {
+    position: relative;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: auto;
+    padding: .9rem 1.1rem 1.1rem;
+}
+
+/* 从后台跳进来的独立页面（iframe 承载、或带 embed=1 / ticket=… 直接开新页）时，
+   外壳已经有页签标题和面包屑，这里再画一遍「服务名 / 标题 / 退出登录」是重复信息，
+   整块页头隐藏（独立从各自登录页进来时照旧显示）。
+   两个属性分别由打印服务的 App.razor / ticket.js 与 JobHost 的 bootstrap 打在 <html> 上。 */
+html[data-printhost-embedded="1"] .bc-print-head,
+html[data-jobhost-embedded="1"] .bc-print-head {
+    display: none;
+}
+
+html[data-printhost-embedded="1"] .bc-print-main,
+html[data-jobhost-embedded="1"] .bc-print-main {
+    padding: .6rem .7rem .8rem;
+}
+
+/* ---------- 卡片 / 工具条 ---------- */
+.bc-print-page {
+    display: flex;
+    flex-direction: column;
+    gap: .75rem;
+    /* 撑满主区到底部：卡片定高、表格内部滚动，与后台网格的「一屏一页」观感一致。 */
+    height: 100%;
+    min-height: 0;
+}
+
+.bc-print-card {
+    display: flex;
+    flex-direction: column;
+    gap: .7rem;
+    padding: .85rem 1rem 1rem;
+    background: var(--print-card);
+    border: 1px solid var(--print-line);
+    border-radius: var(--print-radius);
+    box-shadow: 0 1px 2px rgba(15, 23, 42, .04);
+}
+
+/* 列表卡片：占满剩余高度，分页条贴底，行多时只有 .bc-print-table-wrap 内部滚动 */
+.bc-print-list-card {
+    flex: 1 1 auto;
+    min-height: 0;
+}
+
+.bc-print-list-card .bc-print-table-wrap {
+    flex: 1 1 auto;
+    min-height: 0;
+}
+
+.bc-print-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: .6rem;
+}
+
+.bc-print-search,
+.bc-print-tools {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .45rem;
+}
+
+/* ---------- 表格 / 分页 ----------
+   结构与类名直接复用后台网格：<div class="bc-table-wrap bc-print-table-wrap"> >
+   <table class="table table-sm table-hover bc-table bc-print-table">。
+   表头灰底吸顶、行悬停、斑马纹、边框、字号、操作列 sticky 全部由 app.css 提供，这里不重复定义。 */
+.bc-print-table-wrap {
+    min-height: 0;
+}
+
+/* 窄屏兜底：后台网格是 table-layout:fixed + width:100%，列多时会被压扁，给一个下限让它横向滚 */
+.bc-print-table {
+    min-width: 780px;
+}
+
+.bc-print-empty-cell {
+    padding: 2rem 0 !important;
+    color: var(--print-muted);
+    text-align: center;
+}
+
+/* 分页条复用后台 .bc-pager / .bc-page-size，这里只把「共 N 条 / 每页 / 按钮组」三段排成右侧对齐 */
+.bc-print-pager-btns {
+    display: inline-flex;
+    align-items: center;
+    gap: .45rem;
+    margin-left: auto;
+}

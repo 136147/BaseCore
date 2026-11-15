@@ -1,0 +1,72 @@
+@page "/admin/plat/basedata/app"
+@implements IAsyncDisposable
+@inject UiApiClient Api
+
+@*
+    基础数据 → 应用配置：维护模板租户（BASEDATA）的前端服务清单。
+    租户审核通过时按这里的应用整份拷给新租户（TenantInitService.CopyApps），
+    菜单里的「所属应用」下拉就是按 SYS_APP.Code 关联本表；缺了它，新租户的菜单打开时找不到应用地址。
+*@
+<BaseDataNotice Text="维护的是模板租户的应用配置：内置 local / jobhost / printhost 由宿主启动时幂等补齐，新租户审核通过时按这里的清单复制一份。每个租户也可以在自己的「应用配置」页里单独改。" />
+
+<EntityCrud Title="基础数据 · 应用配置"
+            Description="一个应用=一个前端服务的访问入口。内部前端与后台同源（内置 local，地址留空或填相对前缀）；外部前端独立部署（填 http(s) 绝对地址）。菜单选好所属应用后，打开页签会按「应用地址 + 菜单路由」拼接，并把登录 Token 作为查询参数传给目标页面。"
+            Controller="SysApp"
+            Entity="SysApp"
+            PermissionPrefix="sys_app"
+            SearchField="code"
+            SearchPlaceholder="按应用编码模糊查询"
+            Fields="@Columns"
+            FormFields="@EditFields"
+            LabelSpecs="@Labels" />
+
+@code {
+    // 身份开关归属标记：见 DisposeAsync 里的说明
+    private readonly string _actTenantOwner = "basedata-" + System.Guid.NewGuid().ToString("N");
+
+    private static readonly string[] Columns =
+    {
+        "code|应用编码", "name|应用名称", "appType|类型|select|||||dict:APP_TYPE",
+        "url|应用地址", "homePath|主页路径", "isDefault|默认应用|bool", "isEnabled|是否启用|bool",
+        "description|描述", "createdTime|创建时间"
+    };
+
+    private static readonly string[] EditFields =
+    {
+        "code|应用编码|text||required",
+        "name|应用名称|text||required",
+        "appType|类型|select||required||dict:APP_TYPE",
+        "url|应用地址|text",
+        "homePath|主页路径|text",
+        "isDefault|默认应用|bool",
+        "isEnabled|是否启用|bool",
+        "description|描述|textarea"
+    };
+
+    private static readonly string[] Labels =
+    {
+        "appType=1=内部前端,2=外部前端",
+        "isDefault=是=默认应用（不允许删除），否=普通应用"
+    };
+
+    /// <inheritdoc />
+    protected override void OnInitialized()
+    {
+        // 以模板租户身份读写：页面维护的是「新租户的出厂应用清单」，不是平台自己的应用
+        Api.ActTenantId = "BASEDATA";
+        Api.ActTenantOwner = _actTenantOwner;
+    }
+
+    /// <summary>离开页面必须清掉身份开关</summary>
+    public ValueTask DisposeAsync()
+    {
+        // 只有归属仍是自己时才清：基础数据页之间跳转时旧页面在新页面之后 Dispose，无脑清空会让列表变空
+        if (string.Equals(Api.ActTenantOwner, _actTenantOwner, StringComparison.Ordinal))
+        {
+            Api.ActTenantId = null;
+            Api.ActTenantOwner = null;
+        }
+
+        return ValueTask.CompletedTask;
+    }
+}

@@ -52,6 +52,12 @@ namespace BaseCore.Base.Domain
             var user = await CheckAndRetUser(data);
             var userId = user.Id;
 
+            // 服务账号（接口令牌/定时任务的机器身份）不允许登录界面
+            if (user.UserType == SysUserTypeEnum.Service)
+            {
+                throw Oops.Oh($"账户 {user.UserName} 是服务账号，只能通过接口令牌调用，不能登录后台！");
+            }
+
             // 平台管理员不允许通过租户登录入口登录
             if (user.UserType != SysUserTypeEnum.TenantUser)
             {
@@ -104,6 +110,9 @@ namespace BaseCore.Base.Domain
             // 不再依赖角色权限行的导航计算属性，避免导航未加载时权限码全空、接口级授权恒 403。
             var permissionCodes = await SysMenuService.GetPermissionCodesByIds(menuIdList);
 
+            // 被「是否可见」关掉的按钮：界面黑名单（超管的按钮显隐不看权限码）+ 服务端拒绝（JwtHandler）。
+            var hiddenPermissionCodes = await SysMenuService.GetHiddenPermissionCodesAsync();
+
             // 本次登录的会话标识：登录缓存按「租户:用户:设备类型:会话」存放。
             // 「单点登录」关闭时，同一账号在多台设备上各有一份缓存，新登录不会覆盖旧会话的槽位，
             // 旧界面的令牌因此仍然有效；打开时在写缓存后作废该账号的其它会话。
@@ -135,6 +144,7 @@ namespace BaseCore.Base.Domain
             result.ExpiredTime = expiredTime;
             result.LoginTime = loginTime;
             result.PermissionCodes = permissionCodes;
+            result.HiddenPermissionCodes = hiddenPermissionCodes;
             result.DeviceType = deviceType;
             result.IsSuperAdmin = roleInfo.IsSuperAdmin;
             

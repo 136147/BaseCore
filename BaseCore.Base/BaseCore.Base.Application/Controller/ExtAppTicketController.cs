@@ -44,7 +44,8 @@ namespace BaseCore.Base.Application.Controller
             }
 
             var appCode = (request?.AppCode ?? string.Empty).Trim().ToLowerInvariant();
-            var targetOrigin = await ResolveTargetOriginAsync(appCode);
+            var app = await ResolveAppAsync(appCode);
+            var targetOrigin = app.Origin;
 
             var payload = new ExtAppTicketPayload
             {
@@ -64,6 +65,7 @@ namespace BaseCore.Base.Application.Controller
                 Ticket = ticket,
                 ExpiresInSeconds = ExtAppTicketService.TicketTtlSeconds,
                 TargetOrigin = targetOrigin,
+                HomePath = app.HomePath,
                 ExchangeUrl = ExchangeUrl,
                 IssuedAt = payload.IssuedAt
             };
@@ -111,16 +113,21 @@ namespace BaseCore.Base.Application.Controller
         }
 
         /// <summary>
-        /// 解析票据绑定的来源：外部应用取其地址的 scheme://host:port；
-        /// 内部应用（或未配应用）取当前请求站点。
+        /// 解析票据绑定的来源与落点：外部应用取其地址的 scheme://host:port 与主页路径；
+        /// 内部应用（或未配应用）取当前请求站点，落点 = 站点根。
         /// </summary>
-        private async Task<string> ResolveTargetOriginAsync(string appCode)
+        /// <remarks>
+        /// 落点（<c>HomePath</c>）来自应用配置的「主页路径」：登录页只带应用编码（<c>/admin/login?app=printhost</c>）
+        /// 时，后台靠它决定登录完 302 到哪个页面（打印服务 /print、任务调度 /jobs），
+        /// 所以换主页只改应用配置，前端脚本与 appsettings 都不用动。
+        /// </remarks>
+        private async Task<ExtAppTarget> ResolveAppAsync(string appCode)
         {
             var siteOrigin = SiteOrigin();
 
             if (string.IsNullOrEmpty(appCode))
             {
-                return siteOrigin;
+                return new ExtAppTarget(siteOrigin, "/");
             }
 
             var app = await Db.Queryable<SysApp>()
@@ -139,16 +146,18 @@ namespace BaseCore.Base.Application.Controller
                 throw Oops.Oh($"所属应用 {appCode} 已禁用，请先在「应用配置」里启用。");
             }
 
+            var homePath = NormalizeHomePath(app.HomePath);
+
             if (string.IsNullOrWhiteSpace(app.Url))
             {
-                return siteOrigin;
+                return new ExtAppTarget(siteOrigin, homePath);
             }
 
             var url = app.Url.Trim();
             if (!Uri.TryCreate(url, UriKind.Absolute, out var absolute))
             {
                 // 内部前端是相对前缀（/admin 之类），和后台同源
-                return siteOrigin;
+                return new ExtAppTarget(siteOrigin, homePath);
             }
 
             if (absolute.Scheme != Uri.UriSchemeHttp && absolute.Scheme != Uri.UriSchemeHttps)
@@ -156,8 +165,42 @@ namespace BaseCore.Base.Application.Controller
                 throw Oops.Oh($"应用 {appCode} 的地址只支持 http/https，当前是 {absolute.Scheme}。");
             }
 
-            return absolute.GetLeftPart(UriPartial.Authority);
+            return new ExtAppTarget(absolute.GetLeftPart(UriPartial.Authority), homePath);
         }
+
+        /// <summary>
+        /// 主页路径归一化：只接受站内相对路径（以单个 <c>/</c> 开头），其余一律退回站点根。
+        /// </summary>
+        /// <remarks>
+        /// 这个值会被拼在应用地址后面 302 出去，所以必须在服务端收紧：拒绝 <c>//evil.com</c>、
+        /// <c>/\evil.com</c>、带 scheme 的绝对地址与反斜杠（不然「应用配置」里填错一格就是开放重定向）。
+        /// </remarks>
+        private static string NormalizeHomePath(string? homePath)
+        {
+            var trimmed = (homePath ?? string.Empty).Trim();
+            if (trimmed.Length == 0)
+            {
+                return "/";
+            }
+
+            if (!trimmed.StartsWith('/')
+                || trimmed.StartsWith("//", StringComparison.Ordinal)
+                || trimmed.StartsWith("/\\", StringComparison.Ordinal)
+                || trimmed.Contains("://", StringComparison.Ordinal)
+                || trimmed.Contains('\\')
+                || trimmed.Contains('\r')
+                || trimmed.Contains('\n'))
+            {
+                return "/";
+            }
+
+            return trimmed;
+        }
+
+        /// <summary>
+        /// 票据目标：站点来源 + 主页路径
+        /// </summary>
+        private sealed record ExtAppTarget(string Origin, string HomePath);
 
         /// <summary>
         /// 当前请求站点来源（scheme://host:port）

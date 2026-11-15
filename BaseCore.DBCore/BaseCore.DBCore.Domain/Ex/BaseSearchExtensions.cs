@@ -17,6 +17,34 @@ public static class BaseSearchExtensions
         => ToConditionalModels(search, null);
 
     /// <summary>
+    /// 取出网格「快捷模糊框」发来的那条条件（<see cref="FiledParam.IsKeyword"/>）并从动态条件里摘掉。
+    /// </summary>
+    /// <remarks>
+    /// 模糊框只说「模糊」不说「哪一列」，交给标准管线只会变成一个不存在的列名（<c>keyword</c>），
+    /// 而 <c>Where(search)</c> 会先做字段白名单校验，未知列直接抛错。所以每个自己拼多列 OR 的列表服务
+    /// 都要先调这个方法把那条条件摘出来，再让其余条件走标准管线。
+    /// </remarks>
+    /// <param name="search">查询条件</param>
+    /// <returns>模糊词（没有模糊条件时为 <c>null</c>）</returns>
+    public static string? TakeKeywordParam(this BaseSearch? search)
+    {
+        var filedParams = search?.QueryParams?.FiledParams;
+        if (filedParams is null || filedParams.Count == 0)
+        {
+            return null;
+        }
+
+        string? keyword = null;
+        foreach (var item in filedParams.Where(x => x.IsKeyword).ToList())
+        {
+            keyword ??= item.FiledValue;
+            filedParams.Remove(item);
+        }
+
+        return string.IsNullOrWhiteSpace(keyword) ? null : keyword.Trim();
+    }
+
+    /// <summary>
     /// 将 BaseSearch 转换为 List IConditionalModel，并按实体列类型转换条件值
     /// </summary>
     /// <param name="search">查询条件</param>
@@ -71,28 +99,33 @@ public static class BaseSearchExtensions
             return null;
         }
 
-        // 调用方传进来的可能是查询对象（ISugarQueryable<PlatMenu> / ISugarQueryable<T1,T2>）而不是实体本身，
-        // 这里统一取泛型实参，否则反射不到任何列、条件值退化成字符串，
-        // 数字列就变成 “numeric = text” 的数据库错误。
-        if (entityType.IsGenericType)
-        {
-            entityType = entityType.GetGenericArguments().FirstOrDefault();
-            if (entityType == null || entityType.IsGenericType)
-            {
-                return null;
-            }
-        }
+        // 调用方传进来的可能是查询对象（ISugarQueryable<PlatMenu> / ISugarQueryable<T1,T2,T3>）而不是实体本身，
+        // 这里统一取泛型实参。**多表查询要把每个实参的属性都收进来**：只取第一个的话，
+        // 联表列（t.Name / o.Name）查不到类型，条件值退化成字符串，
+        // PostgreSQL 报 “42883: operator does not exist: numeric = text”，前端只能看到“暂无数据”。
+        var entityTypes = entityType.IsGenericType
+            ? entityType.GetGenericArguments()
+            : new[] { entityType };
 
         var map = new Dictionary<string, Type>(StringComparer.OrdinalIgnoreCase);
-        foreach (var property in entityType.GetProperties(BindingFlags.Public | BindingFlags.Instance))
+        foreach (var type in entityTypes)
         {
-            if (property.CanWrite && property.GetIndexParameters().Length == 0)
+            if (type is null || !type.IsClass || type.IsGenericType)
             {
-                map[property.Name] = Nullable.GetUnderlyingType(property.PropertyType) ?? property.PropertyType;
+                continue;
+            }
+
+            foreach (var property in type.GetProperties(BindingFlags.Public | BindingFlags.Instance))
+            {
+                // 先到先得：主表在第一个泛型实参上，重名列（如各表都有 Name）以主表类型为准
+                if (property.CanWrite && property.GetIndexParameters().Length == 0 && !map.ContainsKey(property.Name))
+                {
+                    map[property.Name] = Nullable.GetUnderlyingType(property.PropertyType) ?? property.PropertyType;
+                }
             }
         }
 
-        return map;
+        return map.Count == 0 ? null : map;
     }
 
     /// <summary>
@@ -261,9 +294,22 @@ public static class BaseSearchExtensions
     {
         var orderByList = new List<OrderByModel>();
 
-        if (search?.QueryParams?.FiledParams == null)
+        if (search?.QueryParams == null)
             return orderByList;
 
+        // ① 独立排序通道：queryParams.sortField（联表时配 sortTableAs）。新前端走这里。
+        var sortField = search.QueryParams.SortField?.Trim();
+        if (!string.IsNullOrWhiteSpace(sortField))
+        {
+            orderByList.Add(new OrderByModel
+            {
+                FieldName = QualifyColumn(search.QueryParams.SortTableAs, sortField),
+                OrderByType = search.QueryParams.SortDesc ? OrderByType.Desc : OrderByType.Asc
+            });
+            return orderByList;
+        }
+
+        // ② 兼容老前端：把"只有字段名、没有值"的项当排序参数。
         var sortFields = search.QueryParams.FiledParams
             .Where(f => !string.IsNullOrEmpty(f.FiledName))
             // 带值的条件是 where 条件，不参与 ORDER BY；没值型条件（IsNullOrEmpty/IsNot/EqualNull）也不参与。
@@ -278,12 +324,30 @@ public static class BaseSearchExtensions
         {
             orderByList.Add(new OrderByModel
             {
-                FieldName = field.FiledName,
+                // 联表列要保留别名：OrderByModelToSql 是原样拼接 FieldName 的，
+                // 丢掉别名会生成裸 "Name" / "Id"，跨表重名时 PostgreSQL 直接报 42702。
+                FieldName = QualifyColumn(field.TableAs, field.FiledName),
                 OrderByType = field.IsDesc ? OrderByType.Desc : OrderByType.Asc
             });
         }
 
         return orderByList;
+    }
+
+    /// <summary>
+    /// 拼「别名.列名」。别名为空时保持裸列名（单表行为不变）。
+    /// </summary>
+    internal static string QualifyColumn(string? tableAs, string? filedName)
+    {
+        var name = (filedName ?? string.Empty).Trim();
+        var alias = tableAs?.Trim();
+
+        if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(alias))
+        {
+            return name;
+        }
+
+        return $"{alias}.{name}";
     }
 
 

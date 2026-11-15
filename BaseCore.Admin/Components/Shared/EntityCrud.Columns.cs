@@ -23,6 +23,9 @@ public partial class EntityCrud
     /// </summary>
     private void BuildFields()
     {
+        // 查询列映射先解析：后面的字段表/查询行都按这个把「列名」翻译成「别名.真实列名」
+        ParseQueryColumns();
+
         if (_labels.Count == 0)
         {
             foreach (var spec in LabelSpecs)
@@ -54,6 +57,25 @@ public partial class EntityCrud
             }
         }
 
+        // 联表字段（JoinFields）：接口用 JOIN 带出来的列，不在实体表里，实体元数据也查不到。
+        // 它们**默认不显示**（用户要在列设置里勾选），所以只进 _fieldCatalog，不在这里直接进 _fields。
+        _joinFieldNames.Clear();
+        foreach (var spec in JoinFields)
+        {
+            var joinField = UiFieldCatalog.Parse(spec);
+            if (joinField is null
+                || Hidden.Any(x => string.Equals(x, joinField.Name, StringComparison.OrdinalIgnoreCase)))
+            {
+                continue;
+            }
+
+            _joinFieldNames.Add(joinField.Name);
+            if (_fieldCatalog.All(x => !string.Equals(x.Name, joinField.Name, StringComparison.OrdinalIgnoreCase)))
+            {
+                _fieldCatalog.Add(Enrich(joinField));
+            }
+        }
+
         foreach (var spec in FormFields ?? Fields)
         {
             var field = UiFieldCatalog.Parse(spec);
@@ -66,6 +88,116 @@ public partial class EntityCrud
         }
 
         ApplyColumnPrefs();
+    }
+
+    /// <summary>
+    /// 解析 <see cref="QueryColumns"/>：<c>列名=别名.列名</c>（多列用逗号/分号分隔）。
+    /// </summary>
+    /// <remarks>
+    /// 只登记"查询目标"，不参与显示：表格列键必须保持接口返回的 JSON 字段名（Cell 按它取值），
+    /// 服务端动态条件却只认 SQL 列名，两边对不上时用这里搭桥。写错的段直接忽略（回落到原名、不带别名）。
+    /// </remarks>
+    private void ParseQueryColumns()
+    {
+        _queryColumns.Clear();
+
+        if (string.IsNullOrWhiteSpace(QueryColumns))
+        {
+            return;
+        }
+
+        var specs = QueryColumns!.Split(
+            new[] { ',', ';', '\n' },
+            StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+        foreach (var spec in specs)
+        {
+            var index = spec.IndexOf('=');
+            if (index <= 0 || index == spec.Length - 1)
+            {
+                continue;
+            }
+
+            var name = spec[..index].Trim();
+            var target = spec[(index + 1)..].Trim();
+            if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(target))
+            {
+                continue;
+            }
+
+            // 取最后一个点：这里只认"别名.列名"一层
+            var dot = target.LastIndexOf('.');
+            var tableAs = dot > 0 ? target[..dot].Trim() : string.Empty;
+            var field = dot > 0 ? target[(dot + 1)..].Trim() : target;
+
+            if (string.IsNullOrWhiteSpace(field))
+            {
+                continue;
+            }
+
+            _queryColumns[name] = (tableAs, field);
+        }
+    }
+
+    /// <summary>
+    /// 把页面列名翻译成接口条件里的「字段名 + 表别名」。优先级：
+    /// ①用户/默认在列设置里填的「查询字段」（<see cref="UiColumnPreference.QueryField"/>，写 <c>别名.列名</c>）；
+    /// ②页面声明的 <see cref="QueryColumns"/>；
+    /// ③列名本身、不带别名（单表就是这样）。
+    /// 填错由服务端白名单兜底报 400，这里不做语法猜测。
+    /// </summary>
+    private (string Field, string? TableAs) QueryFieldOf(string name)
+    {
+        var pref = _columnPrefs.FirstOrDefault(p => string.Equals(p.Field, name, StringComparison.OrdinalIgnoreCase));
+        var raw = pref?.QueryField;
+        if (string.IsNullOrWhiteSpace(raw) && _queryColumns.TryGetValue(name, out var target))
+        {
+            raw = string.IsNullOrWhiteSpace(target.TableAs) ? target.Field : $"{target.TableAs}.{target.Field}";
+        }
+
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return (name, null);
+        }
+
+        var text = raw.Trim();
+        var dot = text.LastIndexOf('.');
+        if (dot <= 0 || dot == text.Length - 1)
+        {
+            return (text, null);
+        }
+
+        var field = text[(dot + 1)..].Trim();
+        return string.IsNullOrWhiteSpace(field)
+            ? (name, null)
+            : (field, text[..dot].Trim());
+    }
+
+    /// <summary>列设置里「查询字段」输入框的当前值（用户/默认填过的原样显示）</summary>
+    private string QueryFieldValueOf(string name)
+        => _columnPrefs.FirstOrDefault(p => string.Equals(p.Field, name, StringComparison.OrdinalIgnoreCase))?.QueryField ?? string.Empty;
+
+    /// <summary>「查询字段」输入框的占位提示：先给页面声明的默认（如 <c>t.Name</c>），没有就用列名</summary>
+    private string QueryFieldPlaceholderOf(string name)
+        => _queryColumns.TryGetValue(name, out var target)
+            ? (string.IsNullOrWhiteSpace(target.TableAs) ? target.Field : $"{target.TableAs}.{target.Field}")
+            : name;
+
+    /// <summary>改这一列的查询字段（空 = 用列名本身）；存进列偏好，下一次查询/排序就按它走</summary>
+    private async Task SetColumnQueryFieldAsync(string name, object? value)
+    {
+        var text = value?.ToString()?.Trim();
+        SyncColumnPrefs();
+        var pref = _columnPrefs.FirstOrDefault(p => string.Equals(p.Field, name, StringComparison.OrdinalIgnoreCase));
+        if (pref is null)
+        {
+            return;
+        }
+
+        pref.QueryField = string.IsNullOrWhiteSpace(text) ? null : text;
+        SyncColumnPrefs();
+        await SavePrefsAsync();
+        StateHasChanged();
     }
 
     /// <summary>
@@ -169,9 +301,14 @@ public partial class EntityCrud
     private string TableWrapStyle => string.IsNullOrWhiteSpace(TableHeight) ? string.Empty : $"height:{TableHeight};max-height:{TableHeight}";
 
     /// <summary>读取当前登录用户在该页面的列偏好与默认排序</summary>
-    private async Task LoadPrefsAsync()
+    /// <param name="force">
+    /// true = 忽略「这次会话已经读过」的缓存，重新向服务端要一次。
+    /// 列设置每次打开都用 true：偏好可能在别的标签页 / 别的设备 / 管理员「一键下发」里改过，
+    /// 拿内存里上一次的旧值渲染，用户会以为「我改的没生效」或「别人改的没同步」。
+    /// </param>
+    private async Task LoadPrefsAsync(bool force = false)
     {
-        if (_prefsLoaded)
+        if (_prefsLoaded && !force)
         {
             return;
         }
@@ -191,6 +328,15 @@ public partial class EntityCrud
         _hasGridDefault = result.Data.HasDefault;
         if (!result.Data.Found)
         {
+            // 服务端这一页一条偏好都没有（用户没存过、管理员也没设默认）：
+            // 清掉内存里的旧列设置，界面回到「按页面声明重建」的初始状态。
+            // 不清的话重新打开列设置还显示上一次的输入值，看起来像存下来了。
+            _columnPrefs.Clear();
+            _widths.Clear();
+            _sortField = null;
+            _sortDesc = true;
+            _userPageSize = null;
+            _filterRowVisible = true;
             return;
         }
 
@@ -292,6 +438,14 @@ public partial class EntityCrud
                 // 查询行开关与时间列的查询方式也是偏好，重排/改名时必须原样带过去，不能回默认
                 Filter = existing?.Filter ?? true,
                 DateMode = existing?.DateMode,
+                // 日期/时间显示格式与「编号规则」绑定也是列偏好，任何一次重排/改宽/改显隐都不能把它们弄丢
+                DateFormat = existing?.DateFormat,
+                NumberRule = existing?.NumberRule,
+                // 联表字段标记：元数据里没有这列，刷新时必须靠它重建（否则手输加的同名列会消失）
+                Join = IsJoinField(field.Name),
+                // 「查询字段」（别名.列名）也是列偏好：重排/改宽/改显隐都不能把它清掉，
+                // 联表页面的条件与排序全靠它把列名翻成 SQL 列
+                QueryField = existing?.QueryField,
                 // 是否“手动添加的列”：带上这个标记，刷新后 ApplyColumnPrefs 才知道要按偏好重建实体字段
                 Added = existing?.Added ?? false
             });
@@ -343,7 +497,11 @@ public partial class EntityCrud
             }
 
             ordered.Add(field);
-            visible.Add(field);
+            // 联表字段是“可选列”：用户没勾过就不自动摊进表格（否则联表查询一打开就多出一堆列）
+            if (!IsJoinField(field.Name))
+            {
+                visible.Add(field);
+            }
         }
 
         _allFields.Clear();
@@ -352,11 +510,54 @@ public partial class EntityCrud
         _fields.AddRange(visible);
     }
 
+    /// <summary>是否是接口额外返回的联表字段（由 <see cref="JoinFields"/> 声明）</summary>
+    private bool IsJoinField(string name) => _joinFieldNames.Contains(name);
+
     /// <summary>列的显示名称：用户改过就用改过的，否则用页面声明的标题</summary>
     private string TitleOf(UiFieldDefinition field)
         => _columnPrefs.FirstOrDefault(p => string.Equals(p.Field, field.Name, StringComparison.OrdinalIgnoreCase))?.Title is { Length: > 0 } custom
             ? custom
             : field.Title;
+
+    /// <summary>
+    /// 「页面没声明的字段」的显示名（详情弹窗、按首行数据自动生成的表单用）：
+    /// 实体列的注释优先，其次内置中文表，最后才退回字段名。
+    /// </summary>
+    /// <remarks>
+    /// 实体里每个列都有 <c>[SugarColumn(ColumnDescription = "…")]</c>，<c>/api/Ui/Fields</c> 已经把它当
+    /// <see cref="UiFieldMeta.Title"/> 下发（列设置里「手动添加字段」下拉用的就是它）。详情弹窗原先只查内置表
+    /// <see cref="UiFieldCatalog.TitleOf"/>，接口多返回一列就冒 camelCase——租户详情的 dbType / isSystem /
+    /// isPermanent / contactEmail 就是这么来的。内置表只作为元数据拿不到（页面没传 <c>Entity</c>、实体找不到）时的兜底。
+    /// </remarks>
+    private string MetaTitleOf(string name)
+    {
+        if (_meta.TryGetValue(name, out var meta) && !string.IsNullOrWhiteSpace(meta.Title))
+        {
+            return PlainLabel(meta.Title);
+        }
+
+        return UiFieldCatalog.TitleOf(name);
+    }
+
+    /// <summary>
+    /// 列注释里常把枚举取值写在冒号后面（<c>状态: 0-待审核 1-启用…</c>），当显示名用时只取冒号前那一段；
+    /// 没有枚举说明的原样返回，括号里的补充说明（如「数据库连接串(密文)」）也不动。
+    /// </summary>
+    private static string PlainLabel(string title)
+    {
+        var text = title.Trim();
+        var index = text.IndexOfAny(new[] { ':', '：' });
+        if (index > 0)
+        {
+            var head = text[..index].Trim();
+            if (head.Length > 0 && text[index..].Any(char.IsDigit))
+            {
+                return head;
+            }
+        }
+
+        return text;
+    }
 
     private int WidthOf(string name) => _widths.TryGetValue(name, out var width) ? width : 0;
 
@@ -500,15 +701,20 @@ public partial class EntityCrud
     // 所以没手工设过列宽时按 .bc-cell 的 500px 截断（超出省略号），手工设过就跟着列宽走、允许超过 500
     private string CellMaxStyle(string name) => WidthOf(name) > 0 ? $"max-width:{WidthOf(name)}px" : string.Empty;
 
-    /// <summary>打开列设置弹窗（宽度、顺序、显隐都在弹窗里改，不再挤在工具栏下方）</summary>
-    private void OpenColumnPanel() => _columnPanelOpen = true;
+    /// <summary>打开列设置弹窗（宽度、顺序、显隐都在弹窗里改，不再挤在工具栏下方）；同时懒加载编号规则候选</summary>
+    /// <remarks>
+    /// 每次都重新拉一次偏好（<c>LoadPrefsAsync(force: true)</c>）：这一页的设置可能在别的标签页 / 别的设备上改过，
+    /// 或者管理员刚「一键下发」过新默认，拿上一次打开时缓存在内存里的值会让人以为「别人改的没生效」。
+    /// </remarks>
+    private async Task OpenColumnPanelAsync()
+    {
+        _columnPanelOpen = true;
+        await LoadPrefsAsync(force: true);
+        await EnsureNumberRulesAsync();
+        StateHasChanged();
+    }
 
     private void CloseColumnPanel() => _columnPanelOpen = false;
-
-    /// <summary>打开查询设置弹窗（配置网格上方那组快捷查询控件）</summary>
-    private void OpenQueryPanel() => _queryPanelOpen = true;
-
-    private void CloseQueryPanel() => _queryPanelOpen = false;
 
     /// <summary>设置某列的宽度（像素；0=自动）。同时更新 <see cref="_widths"/> 与偏好里的 Width。</summary>
     private async Task SetColumnWidthAsync(string name, object? value)
@@ -560,31 +766,75 @@ public partial class EntityCrud
 
             if (!_meta.TryGetValue(pref.Field, out var meta))
             {
-                // 实体已经删掉这个字段（发版改了模型）：跳过，别让页面报错
+                // 联表字段（JoinFields 里声明的、或用户手输加进列设置的）在实体元数据里没有，
+                // 按文本列原样装回；确实连数据里都不存在的字段才跳过，别让页面报错
+                var joinField = _joinFieldNames.FirstOrDefault(n => string.Equals(n, pref.Field, StringComparison.OrdinalIgnoreCase));
+                if (joinField is null && !pref.Join)
+                {
+                    continue;
+                }
+
+                joinField ??= pref.Field;
+                _joinFieldNames.Add(joinField);
+                _fieldCatalog.Add(new UiFieldDefinition
+                {
+                    Name = pref.Field,
+                    Title = string.IsNullOrWhiteSpace(pref.Title) ? joinField : pref.Title,
+                    Kind = "text"
+                });
                 continue;
             }
 
             _fieldCatalog.Add(Enrich(new UiFieldDefinition
             {
                 Name = pref.Field,
-                Title = string.IsNullOrWhiteSpace(pref.Title) ? meta.Title : pref.Title,
+                Title = string.IsNullOrWhiteSpace(pref.Title) ? PlainLabel(meta.Title) : pref.Title,
                 Kind = meta.Kind
             }));
         }
     }
 
-    /// <summary>手动添加一列：从实体字段里挑一个，按元数据装配后写进列偏好</summary>
+    /// <summary>
+    /// 手动添加一列：优先用下拉里挑的实体字段；也可以在输入框里手写「接口返回、但实体元数据里没有」的
+    /// 联表字段名（如 UiJoinDemo 的 tenantName/orgName），这样联表字段不必只能写在页面代码里。
+    /// </summary>
     private async Task AddManualColumnAsync()
     {
-        if (string.IsNullOrWhiteSpace(_manualFieldPick) || !_meta.TryGetValue(_manualFieldPick, out var meta))
+        var typed = (_manualFieldName ?? string.Empty).Trim();
+        var name = !string.IsNullOrWhiteSpace(_manualFieldPick) ? _manualFieldPick! : typed;
+        if (string.IsNullOrWhiteSpace(name))
         {
             return;
         }
 
-        var name = _manualFieldPick;
+        string title;
+        string kind;
+        var isJoinField = false;
+        if (_meta.TryGetValue(name, out var meta))
+        {
+            title = PlainLabel(meta.Title);
+            kind = meta.Kind;
+        }
+        else if (RowHasField(name))
+        {
+            // 联表字段：元数据里没有，类型按文本展示（数值/布尔原样输出也不会难看）
+            isJoinField = true;
+            _joinFieldNames.Add(name);
+            title = name;
+            kind = "text";
+        }
+        else
+        {
+            Toast.Danger($"接口没有返回字段「{name}」，先确认它出现在列表数据里（联表字段要接口 SELECT 出来）。");
+            StateHasChanged();
+            return;
+        }
+
         if (!_fieldCatalog.Any(f => string.Equals(f.Name, name, StringComparison.OrdinalIgnoreCase)))
         {
-            _fieldCatalog.Add(Enrich(new UiFieldDefinition { Name = name, Title = meta.Title, Kind = meta.Kind }));
+            _fieldCatalog.Add(isJoinField
+                ? new UiFieldDefinition { Name = name, Title = title, Kind = kind }
+                : Enrich(new UiFieldDefinition { Name = name, Title = title, Kind = kind }));
         }
 
         ApplyColumnPrefs();
@@ -594,14 +844,27 @@ public partial class EntityCrud
         {
             pref.Added = true;
             pref.Visible = true;
+            // 加列时顺手填的「查询字段」（如 t.Name）一起存进去，省得加完再翻回来补一次
+            if (!string.IsNullOrWhiteSpace(_manualQueryField))
+            {
+                pref.QueryField = _manualQueryField!.Trim();
+            }
         }
+
+        _manualQueryField = null;
 
         _widths.Remove(name);
         ApplyColumnPrefs();
         _manualFieldPick = null;
+        _manualFieldName = null;
         await SavePrefsAsync();
         StateHasChanged();
     }
+
+    /// <summary>当前页数据里是否存在这个字段（用于手输联表字段名时的存在性校验）</summary>
+    private bool RowHasField(string name)
+        => _rows.Any(row => row.TryGetValue(name, out var value)
+            && value.ValueKind is not JsonValueKind.Null and not JsonValueKind.Undefined);
 
     /// <summary>移除一个手动添加的列（页面自带的列不允许删，只能隐藏）</summary>
     private async Task RemoveManualColumnAsync(string name)
@@ -723,6 +986,45 @@ public partial class EntityCrud
         }
     }
 
+    /// <summary>
+    /// 一键下发（管理员）：把当前列设置（含每列的「查询字段」、排序、查询行开关）覆盖成该页面的默认，
+    /// 并把本租户所有已有的用户列设置一起改写——不是「只给没设过的人用」，而是主动覆盖所有人。
+    /// </summary>
+    private async Task PushAllColumnsAsync()
+    {
+        SyncColumnPrefs();
+        var accepted = await Confirm.AskAsync(new UiConfirmRequest
+        {
+            Title = "一键下发",
+            Message = "会把当前列设置（列顺序、显隐、列宽、列名、查询字段、查询行开关、默认排序）覆盖到本租户所有用户的这一页，包括他们自己改过的设置。确认继续？",
+            ConfirmText = "覆盖所有用户"
+        });
+        if (!accepted)
+        {
+            return;
+        }
+
+        var payload = new Dictionary<string, object?>
+        {
+            ["pageKey"] = PrefKey,
+            ["columnsJson"] = JsonSerializer.Serialize(_columnPrefs, PrefJson),
+            ["sortField"] = _sortField,
+            ["sortDesc"] = _sortDesc,
+            ["showFilterRow"] = _filterRowVisible
+        };
+
+        var result = await Api.PostAsync<int>("/api/UiGrid/PushAll", payload);
+        if (result.Succeeded)
+        {
+            _hasGridDefault = true;
+            Toast.Success($"已下发：覆盖 {result.Data} 个用户的列设置，其余用户按这套默认打开。");
+        }
+        else
+        {
+            Toast.Danger(result.Message ?? "一键下发失败");
+        }
+    }
+
     /// <summary>恢复出厂（管理员）：清掉该页面的管理员默认和本租户所有用户的列设置，全部回到页面声明的列</summary>
     private async Task ResetAllColumnsAsync()
     {
@@ -818,6 +1120,32 @@ public partial class EntityCrud
         }
         catch (InvalidOperationException)
         {
+        }
+    }
+
+    /// <summary>
+    /// 垃圾站弹窗里的表格也允许手动拖列宽：它不参与「列设置」偏好，宽度由 grid.js 的
+    /// <c>bcGrid.initResizable</c> 直接存 localStorage（按控制器区分，下次打开还是这份宽度）。
+    /// 每次渲染都调一次是安全的：脚本内部只在第一次换算列宽，之后只补缺失的拖拽手柄。
+    /// </summary>
+    private async Task InitRecycleResizableAsync()
+    {
+        if (!_recycleOpen || _recycleRows.Count == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            await JS.InvokeVoidAsync("bcGrid.initResizable", _recycleTableRef, $"bc:col-widths:recycle:{Controller}");
+        }
+        catch (JSException)
+        {
+            // 静态预渲染阶段没有 JS 运行时，忽略
+        }
+        catch (InvalidOperationException)
+        {
+            // 弹窗已关闭（表格元素被移除）
         }
     }
 
@@ -965,7 +1293,8 @@ public partial class EntityCrud
             }
         }
 
-        // 日期时间列按列设置里配的格式渲染（用户可在「列设置」里改成 yyyy/MM/dd HH:mm 之类）
-        return UiFieldCatalog.Format(merged, value, IsDateTimeColumn(merged) ? DateFormatOf(merged.Name) : null);
+        // 日期 / 日期时间列按列设置里配的格式渲染（用户可在「列设置」里改成 yyyy/MM/dd HH:mm 之类）；
+        // 没配时 Format 会按值本身回落（日期列 yyyy-MM-dd、日期时间列 yyyy-MM-dd HH:mm:ss）
+        return UiFieldCatalog.Format(merged, value, IsDateColumn(merged) ? DateFormatOf(merged.Name) : null);
     }
 }

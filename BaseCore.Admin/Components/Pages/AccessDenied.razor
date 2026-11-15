@@ -1,12 +1,28 @@
 @page "/admin/denied"
 @layout LoginLayout
 @attribute [AllowAnonymous]
+@inject NavigationManager Navigation
 
 <div class="bc-login-body">
     <h1 class="h5">没有访问权限</h1>
     <p class="text-muted">
         该区域与当前登录身份不匹配，或会话已失效。
-        同一个浏览器同时只保留一份登录身份；要换成其他账号（例如平台管理员 ↔ 租户用户），请点下面的按钮进入登录页并选择「退出并切换账号」。
+        同一个浏览器同时只保留一份登录身份；要换成其他账号，请进入登录页，先退出当前账号再登录。
     </p>
-    <a class="btn btn-primary w-100" href="/admin/login?switch=1">重新登录 / 切换账号</a>
+    <a class="btn btn-primary w-100" href="@LoginUrl">重新登录 / 切换账号</a>
 </div>
+
+@code {
+    /// <summary>
+    /// 「重新登录」的落点：平台区（<c>/admin/plat/**</c>）回隐藏的平台登录页，租户区回 <c>/admin/login</c>。
+    /// </summary>
+    /// <remarks>
+    /// 区域提示由守卫写进地址（走错平台页时是 <c>/admin/denied?plat=1</c>）：这里读不出会话身份
+    /// —— 拒绝页本来就是在「身份与区域不匹配」或「会话已经失效」时打开的，硬编码一条 <c>/admin/login</c>
+    /// 会把平台管理员送去租户登录页（用户报的「平台管理里点重新登录，跳到租户管理的登录界面」）。
+    /// </remarks>
+    private string LoginUrl =>
+        Navigation.ToAbsoluteUri(Navigation.Uri).Query.Contains("plat=1", StringComparison.OrdinalIgnoreCase)
+            ? "/admin/plat-login?switch=1"
+            : "/admin/login?switch=1";
+}

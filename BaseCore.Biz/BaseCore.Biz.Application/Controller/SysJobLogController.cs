@@ -24,7 +24,7 @@ namespace BaseCore.Biz.Application.Controller
             data ??= new SysJobLogSearchDto();
 
             var pageIndex = data.PageIndex <= 0 ? 1 : data.PageIndex;
-            var pageSize = data.PageSize <= 0 ? 10 : data.PageSize;
+            var pageSize = data.PageSize <= 0 ? 15 : data.PageSize;
 
             RefAsync<int> total = 0;
             var query = Db.Queryable<SysJobLog>()
@@ -41,6 +41,10 @@ namespace BaseCore.Biz.Application.Controller
                     JobName = x.JobName,
                     Core = x.Core,
                     Url = x.Url,
+                    // 排查时看的是这两个：实际打出去的完整地址（含主机与查询串）与请求参数原文。
+                    // 少了它们，界面上的「请求地址 / 传入参数」两列永远是空的。
+                    FullUrl = x.FullUrl,
+                    RequestParams = x.RequestParams,
                     HttpMethod = x.HttpMethod,
                     TriggerType = x.TriggerType,
                     StartTime = x.StartTime,

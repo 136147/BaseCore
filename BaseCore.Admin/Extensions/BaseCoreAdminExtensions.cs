@@ -94,6 +94,8 @@ namespace BaseCore.Admin.Extensions
             // 业务层（BaseCore.Base 的在线用户控制器）只认这个接口，实现在本工程：
             // 强制下线时立刻推 forceLogout，被踢的浏览器不用等下一次接口调用的 401。
             Services.AddSingleton<IUiForceLogoutPusher>(sp => sp.GetRequiredService<InternalSocketNotifier>());
+            // 消息中心站内信 → 现有 ReceiveMessage 事件（接口在 ViewModel，实现在本工程，避免跨层反向引用）
+            Services.AddSingleton<IMessagePushNotifier, InternalSocketMessagePushNotifier>();
             // 在线列表探活：SYS_ONLINE 里「连接早就没了、会话也过期了」的幽灵行要靠它识别
             Services.AddSingleton<UiOnlineSessionProbe>();
             Services.AddSingleton<IUiOnlineSessionProbe>(sp => sp.GetRequiredService<UiOnlineSessionProbe>());
@@ -188,12 +190,26 @@ namespace BaseCore.Admin.Extensions
 
                 var value = path.Value ?? string.Empty;
 
+                // 菜单表里的 Path 是「不含 /admin 前缀」的相对路由（侧边栏 NavMenu.HrefOf 统一补前缀）。
+                // 早期种子把 Path 直接写成 /admin/xxx，链接就成了 /admin/admin/xxx；区域判定按前缀比对，
+                // 平台身份打开自己的页面也会被判成「租户页面」而弹到 /admin/denied。
+                // 这里纠正多出来的一层 /admin，老标签页 / 收藏夹里的地址也能自动回到正确位置。
+                if (value.StartsWith(prefix + "/admin/", StringComparison.OrdinalIgnoreCase))
+                {
+                    ctx.Response.Redirect(prefix + value[(prefix.Length + "/admin".Length)..] + ctx.Request.QueryString);
+                    return;
+                }
+
                 // 按设备恢复登录：这台设备（设备 Cookie）上的会话还在线，就用它**重新签一次登录 Cookie**。
                 // 这里必须真签：以前只 302 到首页、Cookie 还是旧的那张死票，守卫下一次就会因为「未认证」把它
                 // 弹回登录页，于是「当前设备已登录 → 点继续进入 → 又回登录页」成为死循环（用户报的点了进不去）。
                 // bc_resume 是防环路标记：跳过去又被踢回登录页时，短时间内不再自动跳，改成正常显示表单。
+                // 两条登录地址共用「已登录直接送走 / 自动续登」逻辑：
+                // /admin/login 只给租户用户，/admin/plat-login 只给平台管理员（隐藏入口，页面上没有任何链接指过来）。
                 var isLoginPage = value.Equals(prefix + "/login", StringComparison.OrdinalIgnoreCase)
-                    || value.Equals(prefix + "/login/", StringComparison.OrdinalIgnoreCase);
+                    || value.Equals(prefix + "/login/", StringComparison.OrdinalIgnoreCase)
+                    || value.Equals(prefix + "/plat-login", StringComparison.OrdinalIgnoreCase)
+                    || value.Equals(prefix + "/plat-login/", StringComparison.OrdinalIgnoreCase);
 
                 async Task<DeviceSessionInfo?> TryResumeAsync()
                 {
@@ -230,15 +246,108 @@ namespace BaseCore.Admin.Extensions
 
                 if (isLoginPage
                     && HttpMethods.IsGet(ctx.Request.Method)
-                    && !ctx.Request.Query.ContainsKey("switch"))
+                    && !ctx.Request.Query.ContainsKey("switch")
+                    // logout=1 = 刚退出登录的落地页：这里绝不能再自动续登/直进（否则「退出了又自己进去」）
+                    && !ctx.Request.Query.ContainsKey("logout"))
                 {
+                    // 已经登录过（后台 Cookie 有效）又打开登录页：直接去该去的地方，不再显示表单。
+                    // 带应用编码 —— 走「免登录直进」桥进该应用主页（外部服务登录页只带 app=appCode，
+                    // 这就是「从打印服务/任务调度点进来」的主路径）；带 returnUrl —— 回那个页面；
+                    // 都没有 —— 回本身份的首页。以前只处理了「带 app」那一种，裸登录页会一直停在表单上。
+                    var entryApp = NormalizeLoginAppCode(ctx.Request.Query["app"].ToString());
+                    var entryReturnUrl = NormalizeLoginReturnPath(ctx.Request.Query["returnUrl"].ToString(), prefix);
+                    // 这张 Cookie 是不是「会话已死」的残留：是的话清掉后就在本机渲染表单，
+                    // 别再把人换到另一个主机名去（刚过期就换地址只会让人更懵）
+                    var clearedStaleSession = false;
+                    if (ctx.User?.Identity?.IsAuthenticated == true)
+                    {
+                        // Cookie 还在 ≠ 会话还在：Redis 里的界面会话可能已空闲过期 / 被踢 / Redis 重建。
+                        // 这里必须先查会话存活性再决定送不送人，否则会把一张「死 Cookie」直接送去 /admin/home，
+                        // 那边第一个接口 401 → 弹「登录状态已失效」→ 自动跳回登录页 → 又被送来 → 一秒一次的
+                        // 弹窗死循环（用户报的就是这个）。会话真没了就先清 Cookie、老实渲染表单。
+                        var loginSessionId = ctx.User.FindFirst(UiClaims.SessionId)?.Value;
+                        var loginSessionStore = ctx.RequestServices.GetService<UiSessionStore>();
+                        var loginSessionAlive = loginSessionStore is null
+                            || await loginSessionStore.ExistsAsync(loginSessionId, ctx.RequestAborted);
+                        if (loginSessionAlive)
+                        {
+                            // 「默认打开菜单页签」记在会话里：有就按它落地（还会再核一次导航树），否则回各自身份的首页
+                            var signedInSession = loginSessionStore is null || string.IsNullOrWhiteSpace(loginSessionId)
+                                ? null
+                                : await loginSessionStore.GetAsync(loginSessionId!, ctx.RequestAborted);
+                            var signedInHome = ResolveSessionHomePath(signedInSession, prefix)
+                                ?? (string.Equals(
+                                    ctx.User.FindFirst(UiClaims.IsPlatformUser)?.Value,
+                                    "true",
+                                    StringComparison.OrdinalIgnoreCase)
+                                    ? prefix + "/plat/home"
+                                    : prefix + "/home");
+                            var signedInTarget = entryReturnUrl
+                                ?? (entryApp is null ? null : prefix + "/sso/extapp/auto?code=" + Uri.EscapeDataString(entryApp))
+                                ?? signedInHome;
+                            ctx.Response.Redirect(signedInTarget);
+                            return;
+                        }
+
+                        // 死会话：先看设备上还有没有别的在线会话（同设备换过账号），有就换签过去
+                        var reloginResume = ctx.Request.Cookies.ContainsKey(ResumeGuardCookie)
+                            ? null
+                            : await TryResumeAsync();
+                        if (reloginResume is not null)
+                        {
+                            AppendResumeGuardCookie(ctx, prefix);
+                            ctx.Response.Redirect(entryReturnUrl
+                                ?? (entryApp is null ? null : prefix + "/sso/extapp/auto?code=" + Uri.EscapeDataString(entryApp))
+                                ?? reloginResume.HomePath);
+                            return;
+                        }
+
+                        // 没有可换的会话：清掉这张死 Cookie，继续往下渲染表单（不能往后台送）
+                        await ctx.SignOutAsync(UiAuthentication.Scheme);
+                        clearedStaleSession = true;
+                    }
+
+                    // 未登录但设备上还有在线会话：带应用编码时先续登，再走桥（跳登录页会多一次表单闪烁）
+                    if (entryApp is not null && !ctx.Request.Cookies.ContainsKey(ResumeGuardCookie))
+                    {
+                        var resumedForApp = await TryResumeAsync();
+                        if (resumedForApp is not null)
+                        {
+                            AppendResumeGuardCookie(ctx, prefix);
+                            ctx.Response.Redirect(prefix + "/sso/extapp/auto?code=" + Uri.EscapeDataString(entryApp));
+                            return;
+                        }
+                    }
+
                     if (!ctx.Request.Cookies.ContainsKey(ResumeGuardCookie))
                     {
                         var resumed = await TryResumeAsync();
                         if (resumed is not null)
                         {
                             AppendResumeGuardCookie(ctx, prefix);
-                            ctx.Response.Redirect(resumed.HomePath);
+
+                            // 续登成功要回到「用户本来要去的页面」：深链/外部应用被弹到登录页时，
+                            // returnUrl 才是目标；只认站内相对路径，非法值退回首页。
+                            var resumeReturnUrl = NormalizeLoginReturnPath(ctx.Request.Query["returnUrl"].ToString(), prefix);
+                            ctx.Response.Redirect(resumeReturnUrl ?? resumed.HomePath);
+                            return;
+                        }
+
+                        // 换主机名再试一次：Cookie 是按主机名隔离的。
+                        // 人在 http://127.0.0.1:5199 登录了后台，再打开 http://localhost:5199/admin/login 时，
+                        // 这台主机上既没有登录 Cookie 也没有设备 Cookie，续登永远不可能成功——表现就是
+                        // 「明明登录着，这页却只显示表单」。所以登录页也要换到本机另一个回环主机名再试一次
+                        // （端口/路径/查询串原样保留），浏览器在那边才带得上 Cookie；到了那边若已登录，
+                        // 上面的「已登录直接去该去的地方」会把人送进后台或应用主页。
+                        // alt=1 = 已经换过一次，两边都不许再换，防来回打转。
+                        if (!clearedStaleSession
+                            && !ctx.Request.Query.ContainsKey("alt")
+                            && AlternateLoopbackHost(ctx.Request.Host) is { } loginAltHost)
+                        {
+                            var altQuery = ctx.Request.QueryString.HasValue && ctx.Request.QueryString.Value!.Length > 0
+                                ? ctx.Request.QueryString.Value + "&alt=1"
+                                : "?alt=1";
+                            ctx.Response.Redirect($"{ctx.Request.Scheme}://{loginAltHost}{value}{altQuery}");
                             return;
                         }
                     }
@@ -250,7 +359,9 @@ namespace BaseCore.Admin.Extensions
                 }
 
                 var isAnonymous = value.StartsWith(prefix + "/login", StringComparison.OrdinalIgnoreCase)
+                    || value.StartsWith(prefix + "/plat-login", StringComparison.OrdinalIgnoreCase)
                     || value.StartsWith(prefix + "/denied", StringComparison.OrdinalIgnoreCase)
+                    || value.StartsWith(prefix + "/logout", StringComparison.OrdinalIgnoreCase)
                     || value.StartsWith(prefix + "/api/", StringComparison.OrdinalIgnoreCase);
                 if (isAnonymous)
                 {
@@ -272,8 +383,24 @@ namespace BaseCore.Admin.Extensions
                         return;
                     }
 
+                    // 免登录直进桥：Cookie 是按主机名存的（人在 localhost:5199 登录、打印页在 127.0.0.1:5399 打开时，
+                    // 127.0.0.1 上根本没有那张 Cookie，直接把人送去登录页会显得「明明登录过」）。
+                    // 先换本机的另一个主机名再试一次（127.0.0.1 ⇄ localhost，端口不变），alt=1 标记已经换过一次，防打转。
+                    if (value.StartsWith(prefix + "/sso/", StringComparison.OrdinalIgnoreCase)
+                        && !ctx.Request.Query.ContainsKey("alt")
+                        && AlternateLoopbackHost(ctx.Request.Host) is { } altHost)
+                    {
+                        ctx.Response.Redirect($"{ctx.Request.Scheme}://{altHost}{value}{ctx.Request.QueryString}&alt=1");
+                        return;
+                    }
+
+                    // 平台区的页面回平台登录页（隐藏入口），租户区的页面回 /admin/login。
+                    // 两条地址共用一套逻辑，但落点必须分开：平台管理员不该被送到租户登录页重填一遍。
+                    var loginPath = value.StartsWith(prefix + "/plat", StringComparison.OrdinalIgnoreCase)
+                        ? prefix + "/plat-login"
+                        : prefix + "/login";
                     var returnUrl = Uri.EscapeDataString(ctx.Request.Path + ctx.Request.QueryString);
-                    ctx.Response.Redirect(prefix + "/login?returnUrl=" + returnUrl);
+                    ctx.Response.Redirect(loginPath + "?returnUrl=" + returnUrl);
                     return;
                 }
 
@@ -292,9 +419,15 @@ namespace BaseCore.Admin.Extensions
                         return;
                     }
 
+                    // 落点按身份选登录页：平台管理员回隐藏的平台入口，租户用户回 /admin/login
+                    var expiredIsPlatform = string.Equals(
+                        ctx.User.FindFirst(UiClaims.IsPlatformUser)?.Value,
+                        "true",
+                        StringComparison.OrdinalIgnoreCase);
                     await ctx.SignOutAsync(UiAuthentication.Scheme);
                     var expiredReturnUrl = Uri.EscapeDataString(ctx.Request.Path + ctx.Request.QueryString);
-                    ctx.Response.Redirect(prefix + "/login?returnUrl=" + expiredReturnUrl);
+                    ctx.Response.Redirect((expiredIsPlatform ? prefix + "/plat-login" : prefix + "/login")
+                        + "?returnUrl=" + expiredReturnUrl);
                     return;
                 }
 
@@ -302,9 +435,13 @@ namespace BaseCore.Admin.Extensions
                 var pageIsPlatform = value.StartsWith(prefix + "/plat", StringComparison.OrdinalIgnoreCase);
                 // 内部 Socket 的地址不属于任何“页面区域”（平台/租户都要连），只要求已认证，不比区域
                 var isInternalSocket = value.StartsWith(prefix + "/hub", StringComparison.OrdinalIgnoreCase);
-                if (!isInternalSocket && isPlatform != pageIsPlatform)
+                // 外部应用「免登录直进」桥也不分区域：它只签一张票据再 302 出去，平台身份与租户身份都要能走。
+                var isSsoBridge = value.StartsWith(prefix + "/sso/", StringComparison.OrdinalIgnoreCase);
+                if (!isInternalSocket && !isSsoBridge && isPlatform != pageIsPlatform)
                 {
-                    ctx.Response.Redirect(prefix + "/denied");
+                    // 带上是往哪个区域走错的：拒绝页要靠它决定「重新登录」该回哪个登录页
+                    // （平台区 → 隐藏的平台入口，租户区 → /admin/login）。
+                    ctx.Response.Redirect(prefix + "/denied" + (pageIsPlatform ? "?plat=1" : string.Empty));
                     return;
                 }
 
@@ -402,6 +539,100 @@ namespace BaseCore.Admin.Extensions
                 return Results.File(file.Bytes, file.ContentType ?? ExcelContentType, file.FileName ?? $"{title ?? code}-{DateTime.Now:yyyyMMddHHmmss}.xlsx");
             });
 
+            // 垃圾站导出代理：同样因为 /admin/** 是 Cookie 身份、/api/** 只认 Bearer 令牌，
+            // 弹窗里点「导出」只能走这里转一手（服务端用会话令牌取回 xlsx 再吐给浏览器）。
+            App.MapGet(prefix + "/api/recycle/export", async (UiApiClient Api, string entity, string? module, string? keyword, CancellationToken cancellationToken) =>
+            {
+                if (string.IsNullOrWhiteSpace(entity))
+                {
+                    return Results.BadRequest("缺少实体名称。");
+                }
+
+                var body = new Dictionary<string, object?>
+                {
+                    ["entity"] = entity,
+                    ["module"] = module,
+                    ["keyword"] = keyword
+                };
+
+                // 这里是服务端代发（不在 Blazor 电路里，UiApiClient 上没有被主布局写入的菜单名称）。
+                // 弹窗已经把菜单名放在 module 参数里，顺手当成「业务模块」带过去，导出这一条日志才不会丢掉归属。
+                Api.BizModule = string.IsNullOrWhiteSpace(module) ? entity : module;
+
+                var (file, error) = await Api.DownloadExAsync("/api/UiRecycle/Export", body, cancellationToken);
+                if (file is null)
+                {
+                    return Results.Text(
+                        string.IsNullOrWhiteSpace(error) ? "导出失败：后端没有返回文件。" : error!,
+                        "text/plain; charset=utf-8",
+                        statusCode: StatusCodes.Status502BadGateway);
+                }
+
+                return Results.File(
+                    file.Bytes,
+                    file.ContentType ?? ExcelContentType,
+                    file.FileName ?? $"{module ?? entity}-垃圾站-{DateTime.Now:yyyyMMddHHmmss}.xlsx");
+            });
+
+            // 外部应用「免登录直进」桥（打印服务 5399 / 任务调度 5299 共用）。
+            // 浏览器的外部服务登录页只把**应用编码**带到后台登录页（/admin/login?app=printhost），
+            // 登录成功后后台跳到这里：用**当前这张会话令牌**签一张一次性票据，再 302 到
+            // 「应用地址 + 应用配置里的主页路径」（票据在查询串里，目标服务自己 POST /api/ExtAppTicket/Exchange 换令牌）。
+            // 这么走不会新建登录，也就不会再产生一条「没有设备标识、没有界面会话」的在线记录，
+            // 更不会把后台自己的登录挤掉（用户报的正是打印服务登录脏数据）。
+            // 没登录 → 守卫会把人送去 /admin/login?returnUrl=…，登录完再回来，仍然是一条龙。
+            App.MapGet(prefix + "/sso/extapp/auto", async (
+                HttpContext ctx,
+                UiApiClient Api,
+                IConfiguration Configuration,
+                string? code,
+                string? path,
+                CancellationToken cancellationToken) =>
+            {
+                var appCode = string.IsNullOrWhiteSpace(code) ? "printhost" : code.Trim().ToLowerInvariant();
+
+                // 显式 path 优先（后台承载页/菜单可以指定深链）；没传就用应用配置的主页路径
+                var explicitTarget = NormalizeSsoTargetPath(path);
+                var fallbackBase = ResolveSsoFallbackBase(Configuration, appCode);
+
+                var ticket = await Api.PostAsync<ExtAppTicketCreateResult>(
+                    "/api/ExtAppTicket/Create",
+                    new { appCode, menuCode = (string?)null },
+                    cancellationToken);
+
+                if (!ticket.Succeeded
+                    || ticket.Data is null
+                    || string.IsNullOrWhiteSpace(ticket.Data.Ticket))
+                {
+                    // 签不出票据（接口没权限 / 应用没配置地址）：退回该应用自己的登录页，并且别再自动跳回来。
+                    return Results.Redirect(fallbackBase + "/login?sso=none");
+                }
+
+                var origin = string.IsNullOrWhiteSpace(ticket.Data.TargetOrigin)
+                    ? fallbackBase
+                    : ticket.Data.TargetOrigin.TrimEnd('/');
+
+                // 落点：显式 path → 应用配置的主页路径（SYS_APP.HOMEPATH）→ 站点根
+                var target = explicitTarget ?? NormalizeSsoTargetPath(ticket.Data.HomePath) ?? "/";
+
+                // 应用地址就是本站（内部前端，或应用配置里填的是相对地址）：这里没有「换票据」的消费方
+                // （后台是 Cookie 身份，不认 ?ticket=），拼出来只会是「站点根 + ?ticket=…」这种垃圾地址，
+                // 所以直接回后台首页；平台身份回平台首页。外部应用（打印服务/任务调度）走下面的正常流程。
+                var bridgeOrigin = ctx.Request.Scheme + "://" + ctx.Request.Host.Value;
+                if (string.Equals(NormalizeOrigin(origin), NormalizeOrigin(bridgeOrigin), StringComparison.Ordinal))
+                {
+                    var isPlatformEntry = string.Equals(
+                        ctx.User.FindFirst(UiClaims.IsPlatformUser)?.Value,
+                        "true",
+                        StringComparison.OrdinalIgnoreCase);
+                    return Results.Redirect(prefix + (isPlatformEntry ? "/plat/home" : "/home"));
+                }
+
+                var separator = target.Contains('?') ? '&' : '?';
+                var url = origin + target + separator + "ticket=" + Uri.EscapeDataString(ticket.Data.Ticket);
+                return Results.Redirect(url);
+            });
+
             // 文件预览/下载代理（预览页 /admin/file/preview/{id} 用）。
             // 与上面的导入导出同一个原因：<img>/<video>/<iframe> 只能发 GET，而浏览器在 /admin/**
             // 下是 Cookie 身份、/api/** 只认 Bearer 令牌，直连 /api/File/Download 必然 401。
@@ -446,6 +677,42 @@ namespace BaseCore.Admin.Extensions
                 return captcha.Succeeded && captcha.Data is not null
                     ? Results.Json(new { captchaId = captcha.Data.CaptchaId, image = captcha.Data.Base64Image })
                     : Results.Json(new { captchaId = string.Empty, image = string.Empty });
+            }).AllowAnonymous();
+
+            // 登录页「等一会儿就自动进入」的会话探活：用户在另一个标签页登录完成后，这张登录页并不知道
+            // 自己已经登录了（页面是静态渲染的）。这里只回答「这台主机上是否已认证 + 该去哪个地址」，
+            // 不读写任何业务数据，也不需要登录态之外的参数：no-store 防止把结果缓存下来。
+            App.MapGet(prefix + "/api/session-probe", async (
+                HttpContext Http,
+                UiSessionStore Store,
+                CancellationToken cancellationToken) =>
+            {
+                Http.Response.Headers.CacheControl = "no-store";
+
+                var probeReturnUrl = NormalizeLoginReturnPath(Http.Request.Query["returnUrl"].ToString(), prefix);
+                var probeApp = NormalizeLoginAppCode(Http.Request.Query["app"].ToString());
+
+                // Cookie 还在、Redis 里的会话已经过期（空闲超时/被踢/Redis 重建）时不算已登录，
+                // 否则页面会跳进后台再被守卫弹回来，来回闪。
+                var authenticated = Http.User?.Identity?.IsAuthenticated == true;
+                if (authenticated)
+                {
+                    var probeSessionId = Http.User!.FindFirst(UiClaims.SessionId)?.Value;
+                    authenticated = await Store.ExistsAsync(probeSessionId, cancellationToken);
+                }
+
+                if (!authenticated)
+                {
+                    return Results.Json(new { authenticated = false, redirect = (string?)null });
+                }
+
+                // 回跳优先级与登录 POST 完全一致：returnUrl 深链 → 外部应用直进桥 → 对应区域首页
+                var probeIsPlatform = string.Equals(Http.User!.FindFirst(UiClaims.IsPlatformUser)?.Value, "true", StringComparison.OrdinalIgnoreCase);
+                var probeAppPath = probeApp is null
+                    ? null
+                    : prefix + "/sso/extapp/auto?code=" + Uri.EscapeDataString(probeApp);
+                var probeRedirect = probeReturnUrl ?? probeAppPath ?? (prefix + (probeIsPlatform ? "/plat/home" : "/home"));
+                return Results.Json(new { authenticated = true, redirect = probeRedirect });
             }).AllowAnonymous();
 
             App.MapPost(prefix + "/api/transfer/import", async (HttpContext Http, UiApiClient Api, CancellationToken cancellationToken) =>
@@ -497,13 +764,29 @@ namespace BaseCore.Admin.Extensions
                 var password = form["password"].ToString();
                 var tenantId = form["tenantId"].ToString();
 
+                // 登录身份由登录地址决定（/admin/login → 租户，/admin/plat-login → 平台），
+                // 失败回跳也必须回对应登录页，否则平台管理员填错密码会被送到租户登录页重填一遍。
+                var isPlatformMode = string.Equals(mode, ModePlatform, StringComparison.OrdinalIgnoreCase);
+                var loginPagePath = isPlatformMode ? prefix + "/plat-login" : prefix + "/login";
+
+                // 登录成功后要回到的页面：区域守卫把人送来登录页时会带上 returnUrl，
+                // 登录页再用隐藏域原样带回表单（拼 query 里那份会被登录页的 Uri 处理来回转义，容易丢）。
+                // 这个值来自浏览器、可以直接决定 302 目标，所以只接受后台前缀下的站内路径（见 NormalizeLoginReturnPath）。
+                var returnUrl = NormalizeLoginReturnPath(form["returnUrl"].ToString(), prefix);
+
+                // 外部服务（打印服务 5399 / 任务调度 5299）的登录页只把「应用编码」带过来，
+                // 登录成功后由后台按应用配置（地址 + 主页路径）签票据跳过去 —— 前端不需要知道任何 IP/端口。
+                var loginApp = NormalizeLoginAppCode(form["app"].ToString());
+
                 // 浏览器端 login.js 用 fetch 提交时不要重定向：重定向会让整页重载，
                 // 用户刚输入的账号/密码/验证码全部丢掉，体验上就是“输错一次就刷新页面”。
                 // 这里按请求头区分：fetch → 返回 JSON（页内提示 + 只刷新验证码）；普通表单 → 保持 302。
                 var isAjax = string.Equals(Http.Request.Headers["X-Requested-With"].ToString(), "fetch", StringComparison.OrdinalIgnoreCase);
                 IResult Fail(string message) => isAjax
                     ? Results.Json(new { succeeded = false, message })
-                    : Results.Redirect(prefix + "/login?error=" + Uri.EscapeDataString(message));
+                    : Results.Redirect(loginPagePath + "?error=" + Uri.EscapeDataString(message)
+                        + (returnUrl is null ? string.Empty : "&returnUrl=" + Uri.EscapeDataString(returnUrl))
+                        + (loginApp is null ? string.Empty : "&app=" + Uri.EscapeDataString(loginApp)));
 
                 if (string.IsNullOrWhiteSpace(account) || string.IsNullOrWhiteSpace(password))
                 {
@@ -526,7 +809,7 @@ namespace BaseCore.Admin.Extensions
                 {
                     // 界面层不直接查库（本程序集只引用 DTO，见 csproj 设计约束），
                     // 让框架侧解析一次作用域开关：平台登录查 PLATFORM 行，租户登录查该租户行。
-                    var settingScope = string.Equals(mode, ModePlatform, StringComparison.OrdinalIgnoreCase) ? null : tenantId;
+                    var settingScope = isPlatformMode ? null : tenantId;
                     var resolved = await Api.PostAnonymousAsync<UiLoginSettingDto>(
                         "/api/UiLoginSetting/Resolve",
                         new Dictionary<string, object?> { ["tenantCode"] = settingScope },
@@ -568,7 +851,7 @@ namespace BaseCore.Admin.Extensions
                     }
                 }
 
-                var isPlatformUser = string.Equals(mode, ModePlatform, StringComparison.OrdinalIgnoreCase);
+                var isPlatformUser = isPlatformMode;
                 var timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
                 // 设备标识：同一浏览器（同域名、跨标签页）共用一个 HttpOnly 随机值，随登录请求传给框架接口，
@@ -629,12 +912,14 @@ namespace BaseCore.Admin.Extensions
                         UserId = result.Data.User?.Id ?? 0,
                         Account = result.Data.User?.UserCode ?? account,
                         DisplayName = result.Data.User?.NickName ?? result.Data.User?.UserName ?? account,
+                        AvatarUrl = result.Data.User?.AvatarUrl,
                         TenantId = "PLATFORM",
                         TenantName = "平台",
                         DeviceType = 1,
                         IsPlatformUser = true,
                         IsSuperAdmin = result.Data.IsSuperAdmin,
-                        PermissionCodes = result.Data.PermissionCodes ?? new List<string>()
+                        PermissionCodes = result.Data.PermissionCodes ?? new List<string>(),
+                        HiddenPermissionCodes = result.Data.HiddenPermissionCodes ?? new List<string>()
                     };
                 }
                 else
@@ -663,12 +948,14 @@ namespace BaseCore.Admin.Extensions
                         UserId = result.Data.User?.Id ?? 0,
                         Account = result.Data.User?.UserCode ?? account,
                         DisplayName = result.Data.User?.NickName ?? result.Data.User?.UserName ?? account,
+                        AvatarUrl = result.Data.User?.AvatarUrl,
                         TenantId = result.Data.Tenant?.Code ?? tenantId,
                         TenantName = result.Data.Tenant?.Name,
                         DeviceType = 1,
                         IsPlatformUser = false,
                         IsSuperAdmin = result.Data.IsSuperAdmin,
-                        PermissionCodes = result.Data.PermissionCodes ?? new List<string>()
+                        PermissionCodes = result.Data.PermissionCodes ?? new List<string>(),
+                        HiddenPermissionCodes = result.Data.HiddenPermissionCodes ?? new List<string>()
                     };
                 }
 
@@ -691,6 +978,21 @@ namespace BaseCore.Admin.Extensions
                 }
 
                 session.Menus = menus.Data ?? new List<MenuTreeOut>();
+
+                // 「默认打开显示菜单页签」：登录时按品牌配置算出落点（平台读平台行，租户读自己那一行）。
+                // 只在目标真的出现在该账号的导航树里时才采用——配了一个没权限/已删除的路径，
+                // 不应该把人送到 403 上；读失败或没配置都退回首页。
+                try
+                {
+                    var brandingUrl = isPlatformUser ? "/api/UiBranding/Load" : "/api/UiBranding/LoadTenant";
+                    var branding = await Api.PostWithTokenAsync<UiBrandingOut>(brandingUrl, null, token, Http.RequestAborted);
+                    var configuredHome = branding.Succeeded ? branding.Data?.HomePath : null;
+                    session.HomePath = BuildBrandingHomePath(session.Menus, configuredHome, prefix);
+                }
+                catch (Exception ex)
+                {
+                    logger.LogWarning(ex, "读取默认打开菜单页签失败，按首页处理");
+                }
 
                 // 设备级单账号：同一台设备上换账户登录时，把旧账户的界面会话一并作废。
                 // 开关在「平台管理 → 平台配置 → 设备单点登录」：关掉后同设备可同时登录平台账号与租户账号，
@@ -807,17 +1109,88 @@ namespace BaseCore.Admin.Extensions
                     logger.LogWarning(ex, "单点登录推送失败（不影响登录）");
                 }
 
-                var homePath = prefix + (isPlatformUser ? "/plat/home" : "/home");
+                // 登录后回到「本来要去的地方」，优先级：
+                // ① returnUrl（守卫送人来登录页时带的后台站内路径，外部应用直进桥也在其中）；
+                // ② app（外部服务登录页只带应用编码的场景）：转给直进桥，由它按应用配置签票并 302 到应用主页；
+                // ③ 品牌配置里的「默认打开显示菜单页签」（已按导航树校验过，见上面 session.HomePath）；
+                // ④ 后台首页（平台身份 → /plat/home，租户身份 → /home）。
+                // 少了 ②，「/admin/login?app=printhost → 登录 → 打印服务主页」会退化成停在 /admin/home
+                // （用户报的就是这个：登录后进不了打印服务/任务调度主页）。
+                var appEntryPath = loginApp is null
+                    ? null
+                    : prefix + "/sso/extapp/auto?code=" + Uri.EscapeDataString(loginApp);
+                var homePath = returnUrl ?? appEntryPath ?? session.HomePath ?? (prefix + (isPlatformUser ? "/plat/home" : "/home"));
                 return isAjax ? Results.Json(new { succeeded = true, redirect = homePath }) : Results.Redirect(homePath);
             }).DisableAntiforgery().AllowAnonymous();
 
-            // 登出：清服务端会话 + 框架登录缓存/在线表，再清 Cookie
-            App.MapPost(prefix + "/api/logout", async (HttpContext Http, UiSessionStore Store, UiApiClient Api) =>
+            // 登出：清服务端会话 + 框架登录缓存/在线表，再清 Cookie。
+            //
+            // 两个入口共用这一份实现：
+            //   POST /admin/api/logout —— 后台界面自己调（Ajax，原来唯一的入口）；
+            //   GET  /admin/logout     —— 打印服务 / 任务调度点「退出登录」时，浏览器直接导航过来。
+            // 为什么外部服务不能自己退：它们是另一个源，浏览器不会把这里的 Cookie 带给它们，
+            // 跨站 POST 也带不上（SameSite=Lax）。只退掉应用自己的会话时，后台会话还在，
+            // 应用登录页的「应用编码直进」脚本会立刻把人签回去，看起来像没退出。
+            // 所以退出必须是「浏览器回到本站 → 退掉统一会话 → 停在统一登录页（带 app 编码，
+            // 重新登录后还是回到那个服务）」。
+            // expired=true 用于「会话失效/被踢」这种非自愿退出：除了清会话与登录 Cookie，还要把设备 Cookie 一起删掉。
+            // 否则设备续登会立刻签出一个新会话，用户明明点到「登录状态已失效」的落点，却又被送进后台。
+            async Task<IResult> LogoutCoreAsync(HttpContext Http, UiSessionStore Store, UiApiClient Api, string? appCode, bool expired = false)
             {
+                // logout=1 是给登录页的「刚退出」标记：登录页见到它就不再自动续登/直进，
+                // 否则退完立刻被「应用编码直进」或设备续登签回去，用户看起来就是「退不掉」。
+                var loginQuery = (string.IsNullOrWhiteSpace(appCode) ? "?" : "?app=" + Uri.EscapeDataString(appCode.Trim()) + "&")
+                    + "logout=1"
+                    + (expired ? "&expired=1" : string.Empty);
+
+                // 设备 Cookie 删掉之后，TryResumeAsync 无从恢复身份，登录页才会老老实实显示表单。
+                void DropDeviceCookie()
+                {
+                    if (!expired)
+                    {
+                        return;
+                    }
+
+                    Http.Response.Cookies.Delete(options.DeviceCookieName, new Microsoft.AspNetCore.Http.CookieOptions
+                    {
+                        HttpOnly = true,
+                        IsEssential = true,
+                        SameSite = Microsoft.AspNetCore.Http.SameSiteMode.Lax,
+                        Secure = Http.Request.IsHttps,
+                        Path = "/"
+                    });
+                }
+
                 var sessionId = Http.User.FindFirst(UiClaims.SessionId)?.Value;
                 var isPlatformUser = string.Equals(Http.User.FindFirst(UiClaims.IsPlatformUser)?.Value, "true", StringComparison.OrdinalIgnoreCase);
+
+                // 会话已经过期/被踢时，Cookie 票据会被 OnValidatePrincipal 直接拒掉（主体变成未认证），
+                // 上面两行读到的是「啥都没有」——落点就退回租户登录页，平台管理员于是被送到
+                // 「租户管理的登录界面」（用户报的就是这个）。这种情况只能听调用方给的区域提示：
+                // 会话失效弹窗、forceLogout 覆盖层都按「当前页面是不是 /admin/plat/**」带 ?plat=1。
+                // 只在未认证时才认这个提示，已登录的租户用户不会被它带去平台登录页。
+                if (!isPlatformUser
+                    && Http.User.Identity?.IsAuthenticated != true
+                    && Http.Request.Query.TryGetValue("plat", out var platHint)
+                    && (platHint == "1" || string.Equals(platHint, "true", StringComparison.OrdinalIgnoreCase)))
+                {
+                    isPlatformUser = true;
+                }
+
+                // 登出后停在该身份自己的登录页：平台管理员回隐藏的平台入口，租户用户回 /admin/login。
+                // 两条地址共用这一套登出实现，落点不能混——否则平台管理员会被转到租户登录页。
+                var loginPath = isPlatformUser ? prefix + "/plat-login" : prefix + "/login";
                 var logoutLogger = Http.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("BaseCore.Admin.Logout");
                 var notifier = Http.RequestServices.GetService<InternalSocketNotifier>();
+
+                // 会话早就没了（Cookie 过期 / 被踢 / Redis 重建过）：清掉 Cookie 回登录页即可，
+                // 不用再调框架登出接口——那会因为没有登录身份直接 401。
+                if (string.IsNullOrWhiteSpace(sessionId))
+                {
+                    await Http.SignOutAsync(UiAuthentication.Scheme);
+                    DropDeviceCookie();
+                    return Results.Redirect(loginPath + loginQuery);
+                }
 
                 // 先保存会话与单点登录开关：框架登出会删掉登录缓存，之后再调框架接口就没有身份了
                 var logoutSession = await Store.GetAsync(sessionId, Http.RequestAborted);
@@ -888,11 +1261,134 @@ namespace BaseCore.Admin.Extensions
                 await Store.UnbindDeviceAsync(deviceId, sessionId, Http.RequestAborted);
 
                 await Http.SignOutAsync(UiAuthentication.Scheme);
+                DropDeviceCookie();
 
-                return Results.Redirect(prefix + "/login");
-            }).DisableAntiforgery();
+                return Results.Redirect(loginPath + loginQuery);
+            }
+
+            App.MapPost(prefix + "/api/logout", (HttpContext Http, UiSessionStore Store, UiApiClient Api, string? app) =>
+                LogoutCoreAsync(Http, Store, Api, app, Http.Request.Query.ContainsKey("expired"))).DisableAntiforgery();
+
+            // 外部服务（打印服务 / 任务调度）的「退出登录」终点：浏览器顶层导航回本站，
+            // 才能带上 Cookie 把统一会话真的退掉，然后停在统一登录页（?app= 让登录后回到原服务）。
+            App.MapGet(prefix + "/logout", (HttpContext Http, UiSessionStore Store, UiApiClient Api, string? app) =>
+                LogoutCoreAsync(Http, Store, Api, app, Http.Request.Query.ContainsKey("expired"))).DisableAntiforgery().AllowAnonymous();
 
             return App;
+        }
+
+        #endregion
+
+        #region 默认打开菜单页签（品牌配置 → 登录落点）
+
+        /// <summary>
+        /// 把品牌配置里的「默认打开菜单页签」解析成登录落点（含路由前缀）
+        /// </summary>
+        /// <param name="menus">该账号登录时拉到的导航树（平台 / 租户各自一份）</param>
+        /// <param name="configuredPath">配置值：可写菜单 Path（/sys/user），也可写带前缀的完整路径（/admin/sys/user）</param>
+        /// <param name="prefix">后台路由前缀（如 /admin）</param>
+        /// <returns>校验通过的落点；没配置、不是站内路径、或不在导航树里都返回 null（由调用方回落首页）</returns>
+        private static string? BuildBrandingHomePath(IEnumerable<MenuTreeOut>? menus, string? configuredPath, string prefix)
+        {
+            if (menus is null || string.IsNullOrWhiteSpace(configuredPath))
+            {
+                return null;
+            }
+
+            var path = configuredPath.Trim();
+            if (!path.StartsWith('/'))
+            {
+                return null;
+            }
+
+            if (path.StartsWith(prefix + "/", StringComparison.OrdinalIgnoreCase))
+            {
+                path = path[prefix.Length..];
+            }
+
+            var matched = FindMenuPath(menus, path);
+            return matched is null ? null : prefix + matched;
+        }
+
+        /// <summary>
+        /// 会话里记住的落点再做一次导航树校验（菜单被删/被停用后不该把人送到 403）
+        /// </summary>
+        private static string? ResolveSessionHomePath(UiSession? session, string prefix)
+        {
+            if (session is null || string.IsNullOrWhiteSpace(session.HomePath))
+            {
+                return null;
+            }
+
+            var path = session.HomePath!;
+            if (!path.StartsWith(prefix + "/", StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+
+            return FindMenuPath(session.Menus, path[prefix.Length..]) is null ? null : path;
+        }
+
+        /// <summary>
+        /// 在导航树里按菜单 Path 找节点（只认菜单/页签，且必须落在当前界面，不认外部应用与按钮）
+        /// </summary>
+        private static string? FindMenuPath(IEnumerable<MenuTreeOut>? nodes, string menuPath)
+        {
+            if (nodes is null)
+            {
+                return null;
+            }
+
+            var target = NormalizeMenuPath(menuPath);
+            foreach (var node in nodes)
+            {
+                if (node is null)
+                {
+                    continue;
+                }
+
+                var path = node.Path?.Trim();
+                if (node.Type != 2
+                    && string.IsNullOrEmpty(node.AppCode)
+                    && !string.IsNullOrEmpty(path)
+                    && string.Equals(NormalizeMenuPath(path), target, StringComparison.OrdinalIgnoreCase))
+                {
+                    return NormalizeMenuPath(path);
+                }
+
+                var child = FindMenuPath(node.Children, menuPath);
+                if (child is not null)
+                {
+                    return child;
+                }
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// 菜单 Path 归一：补前导 /、去掉查询串与片段、去掉末尾 /
+        /// </summary>
+        private static string NormalizeMenuPath(string path)
+        {
+            var text = path.Trim();
+            if (!text.StartsWith('/'))
+            {
+                text = "/" + text;
+            }
+
+            var cut = text.IndexOfAny(new[] { '?', '#' });
+            if (cut >= 0)
+            {
+                text = text[..cut];
+            }
+
+            if (text.Length > 1)
+            {
+                text = text.TrimEnd('/');
+            }
+
+            return text.Length == 0 ? "/" : text;
         }
 
         #endregion

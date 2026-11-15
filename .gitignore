@@ -55,6 +55,13 @@ $RECYCLE.BIN/
 # JWT RSA 私钥（S1-6）：只留在部署机上，不进仓库
 secrets/
 
+# 本机开发配置：数据库/Redis/RabbitMQ/MinIO 的本机地址与账号、演示账号开关。
+# 仓库里只保留 appsettings.json 的占位符版本；新同事按 README 自建本文件（或从模板复制）。
+BaseCore/appsettings.Development.json
+
+# MinIO 自启动配置：含本机 minio.exe 路径与 root 凭证，仓库里给 minio.json.sample
+BaseCore/minio.json
+
 ## 本地临时产物（构建中间物、发布副本、调试脚本、工具状态），不入库
 artifacts/
 .evolve/

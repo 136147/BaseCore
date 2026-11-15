@@ -13,7 +13,8 @@
             Hidden="@HiddenColumns"
             LabelSpecs="@Labels"
             MultiValueProvider="LoadSelectedRolesAsync"
-            TransferCode="sys_user">
+            TransferCode="sys_user"
+            AutoCreate="@(CreateQuery is "1" or "true")">
     <RowActions Context="row">
         @* 只有平台管理员/租户管理员能看到这个按钮（组件内部自己判身份） *@
         <ChangePasswordButton Row="row" />
@@ -21,6 +22,13 @@
 </EntityCrud>
 
 @code {
+    /// <summary>
+    /// 地址栏 <c>?create=1</c>：落地即弹「新增用户」（接口令牌页的「新增用户」按钮跳过来用）。
+    /// 没有新增权限时组件自己不会弹，避免出现填完保存 403。
+    /// </summary>
+    [SupplyParameterFromQuery(Name = "create")]
+    public string? CreateQuery { get; set; }
+
     private static readonly string[] Columns =
     {
         "userCode|账号", "userName|姓名", "nickName|昵称", "email|邮箱", "phone|手机号",

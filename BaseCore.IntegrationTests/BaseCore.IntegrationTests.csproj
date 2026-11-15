@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    集成测试项目（xUnit v3 + Microsoft.Testing.Platform）：跑真实宿主的端到端链路。
+
+    原计划用 Testcontainers 起一次性 PostgreSQL，但本机/CI 都拿不到 Docker 守护进程
+    （`docker version` 报 npipe dockerDesktopLinuxEngine 不存在），所以改成「自起一个宿主进程」：
+    测试夹具用 `dotnet run` 在空闲端口拉起 BaseCore（Development 环境，读
+    appsettings.Development.json 里的本机库/Redis 配置），等 /health 就绪后走真实 HTTP；
+    宿主起不来（没有本地 PostgreSQL/Redis、或 CI 环境）时整组用例 Assert.Skip，不留红。
+
+    也支持接到已经在跑的宿主：设置环境变量 BASECORE_IT_BASEURL（如 http://localhost:30362）。
+
+    本工程刻意**不引用任何 BaseCore 项目**：只走 HTTP 与 JSON，避免把宿主程序集/配置
+    拖进测试进程；DTO 形状在用例里按 JSON 断言，宿主改了契约测试会直接红。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <TestingPlatformDotnetTestSupport>true</TestingPlatformDotnetTestSupport>
+    <TestingPlatformCaptureOutput>false</TestingPlatformCaptureOutput>
+    <!-- 与 BaseCore.Tests 同一取舍：保留 xUnit 生成的入口点，关掉 MTP 生成的那个（否则 CS8892）。 -->
+    <GenerateTestingPlatformEntryPoint>false</GenerateTestingPlatformEntryPoint>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- xUnit v3 自带 Microsoft.Testing.Platform 运行器；不要引 Microsoft.NET.Test.Sdk。 -->
+    <PackageReference Include="xunit.v3" />
+  </ItemGroup>
+
+</Project>

@@ -36,6 +36,49 @@
   </style>
 </head>
 <body>
+  <!--
+    免登录直进（与打印服务 login.html 同一套做法）：本机在 BaseCore 后台已经登录过，就不再让人在这里再登一次。
+    这里只带「应用编码」去后台登录页（?app=jobhost），由后台按「应用配置」里的地址与主页路径签一张
+    一次性票据再 302 回 /jobs?ticket=…；任务调度拿票据去 BaseCore 换到的就是**同一张令牌**，
+    所以不会新建登录、不会有新的在线记录、也不会把后台自己的登录挤掉。
+    本页不需要写任何 IP/端口：换地址、换主页只改后台的「应用配置」。
+    两个防打转参数：sso=none（票据桥签不出票据时回跳的标记）、local=1（用户自己要改用账号密码登录）。
+  -->
+  <script>
+    (function () {
+      var params = new URLSearchParams(window.location.search || '');
+      if (params.get('sso') === 'none' || params.get('local') === '1') {
+        return;
+      }
+
+      // 嵌在后台承载页的 iframe 里时不跳：那层登录态由外壳投递票据，
+      // 在 iframe 里套一张完整的后台登录页既没人会用也进不去。
+      try {
+        if (window.parent && window.parent !== window) { return; }
+      } catch (e) {
+        // 跨域父页面读不到也不影响：当作独立页面继续
+      }
+
+      // 走哪台主机的后台：后台登录 Cookie 是按主机名存的，人在 http://localhost:5199 登录、
+      // 这里却跳 127.0.0.1 的话，Cookie 带不过去，守卫只能把人弹回登录页（用户看到的就是「我明明登录了」）。
+      // 只在两边都是本机回环名时替换；配置写成别的域名时按配置来。
+      var base = '{{BASECORE_BASE_URL}}';
+      try {
+        var url = new URL(base);
+        var local = { '127.0.0.1': 1, 'localhost': 1 };
+        if (local[url.hostname] && local[window.location.hostname] && url.hostname !== window.location.hostname) {
+          url.hostname = window.location.hostname;
+          base = url.origin;
+        }
+      } catch (e) {
+        // 配置不是绝对地址（相对路径）时原样使用
+      }
+
+      // 只带应用编码：后台登录完成后按「应用配置」解析地址 + 主页路径（jobhost → /jobs）
+      var target = base + '/admin/login?app=' + encodeURIComponent('jobhost');
+      window.location.replace(target);
+    })();
+  </script>
   <div class="card">
     <h1>任务调度</h1>
     <p class="sub">独立运行的调度与页面，与 BaseCore 共用同一个数据库；登录由本服务代理调用 BaseCore 的登录接口。</p>
@@ -54,7 +97,8 @@
     </form>
     <div class="tip">
       也可以从 BaseCore 后台菜单进入（地址上带 <code>?token=</code>，或由外部应用承载页投递票据），
-      两种情况都会自动建立登录会话，不需要在这里输入账号。
+      两种情况都会自动建立登录会话，不需要在这里输入账号。<br />
+      <a href="?local=1">改用账号密码登录</a>（后台已登录时本页会自动跳过）
     </div>
   </div>
 

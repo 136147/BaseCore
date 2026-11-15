@@ -227,6 +227,10 @@ namespace BaseCore.Core.Ex
                 // 写入 SYS_OPERATION_LOG，供「平台操作日志」「操作日志」两页查询。
                 controllerOptions.Filters.Add<BaseCore.Core.Filter.OperationLog.OperationLogFilter>();
 
+                // 按钮「是否可见」的服务端兜底：菜单管理里关掉的按钮，接口也一并拒绝（超管同样生效）。
+                // 放在这里而不是 JwtHandler，是因为鉴权链路约定只读 Redis 登录缓存、不回查数据库。
+                controllerOptions.Filters.Add<BaseCore.Core.Filter.ButtonVisibility.ButtonVisibilityFilter>();
+
                 // 外部接口访问日志：只记用 API Token 认证进来的请求（方法 / 路径 / 状态码 / 耗时 / IP / 令牌编码），
                 // 写入 API_ACCESS_LOG，供「日志管理」页按令牌、路径、状态码查询。
                 controllerOptions.Filters.Add<BaseCore.Core.Filter.InterfaceLog.ApiAccessLogFilter>();
@@ -254,6 +258,11 @@ namespace BaseCore.Core.Ex
             // 定时任务执行日志（SYS_JOB_LOG）的默认通道：直写库。消息模块启用时同样被替换成
             // 「发件箱 + basecore.job.log 队列」，调度侧回传接口不必感知。
             builder.Services.AddSingleton<IJobLogWriter, DirectDbJobLogWriter>();
+
+            // 角色授权保存后刷新「受影响用户已登录会话」里的权限码快照：接口级授权只比对缓存里的
+            // PermissionCodes，不刷新的话被授权的用户要重新登录才生效（现象是「已经授权了还是 403」）。
+            // 接口定义在 DBCore.Domain，实现（LoginPermissionCache）已随 2026-11 解耦搬到 Biz.Domain，
+            // 由 Biz.Domain 自己的 DomainStartup 注册——Core 不再引用 Biz，避免 Core → Biz 反向依赖。
 
             if (options.EnableUnifyResult)
             {

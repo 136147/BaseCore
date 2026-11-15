@@ -118,7 +118,7 @@ namespace BaseCore.DBCore.ViewModel
         public bool SortDesc { get; set; }
 
         /// <summary>
-        /// 每页条数（10/20/50/100，0 表示不设置）
+        /// 每页条数（10/15/30/100/200，0 表示不设置）
         /// </summary>
         public int PageSize { get; set; }
 
@@ -204,8 +204,11 @@ namespace BaseCore.DBCore.ViewModel
         /// <summary>主题主色（CSS 颜色值）</summary>
         public const string PrimaryColor = "ui.primaryColor";
 
+        /// <summary>默认打开显示菜单页签（菜单 Path）</summary>
+        public const string HomePath = "ui.homePath";
+
         /// <summary>全部品牌编码</summary>
-        public static readonly string[] All = { Title, Logo, Footer, PrimaryColor };
+        public static readonly string[] All = { Title, Logo, Footer, PrimaryColor, HomePath };
     }
 
     /// <summary>
@@ -224,6 +227,11 @@ namespace BaseCore.DBCore.ViewModel
 
         /// <summary>主题主色</summary>
         public string PrimaryColor { get; set; } = "#0d6efd";
+
+        /// <summary>
+        /// 默认打开显示菜单页签（菜单 Path，如 /sys/user；空 = 首页）
+        /// </summary>
+        public string? HomePath { get; set; }
 
         /// <summary>是否已经保存过数据库配置（false 表示当前用的是 appsettings 默认值）</summary>
         public bool FromDatabase { get; set; }
@@ -255,6 +263,9 @@ namespace BaseCore.DBCore.ViewModel
 
         /// <summary>主题主色</summary>
         public string? PrimaryColor { get; set; }
+
+        /// <summary>默认打开显示菜单页签（菜单 Path；空 = 首页）</summary>
+        public string? HomePath { get; set; }
     }
 
     /// <summary>
@@ -353,6 +364,33 @@ namespace BaseCore.DBCore.ViewModel
 
         /// <summary>开关行的名称（系统配置页面显示用）</summary>
         public string Name { get; set; } = "登录验证码";
+    }
+
+    /// <summary>
+    /// 打印预览开关（存在 SYS_CONFIG 的 sys.printPreview 行；平台一行 + 每个租户一行）
+    /// </summary>
+    /// <remarks>
+    /// 语义：打开（默认）时，打印服务的「预览打印」先弹预览界面，用户看清楚再调浏览器打印；
+    /// 关闭后不再弹预览界面，取了模板正文就直接调起浏览器打印对话框。
+    /// 取值优先级：本作用域行 → 平台行 → 默认开启；Inherited 为 true 表示本作用域没有独立配置行。
+    /// 同样不是实体派生类型，所以不叫 *OutDto。
+    /// </remarks>
+    public class UiPrintSettingDto
+    {
+        /// <summary>是否先弹预览界面（false = 直接调浏览器打印）</summary>
+        public bool PrintPreview { get; set; } = true;
+
+        /// <summary>本作用域没有自己的配置行时为 true（值继承自平台行或默认开启）</summary>
+        public bool Inherited { get; set; }
+
+        /// <summary>当前作用域标识：平台是 PLATFORM，租户是租户编码</summary>
+        public string? Scope { get; set; }
+
+        /// <summary>开关行的编码（固定值，便于在系统配置里找到）</summary>
+        public string Code { get; set; } = "sys.printPreview";
+
+        /// <summary>开关行的名称（系统配置页面显示用）</summary>
+        public string Name { get; set; } = "打印预览";
     }
 
     /// <summary>

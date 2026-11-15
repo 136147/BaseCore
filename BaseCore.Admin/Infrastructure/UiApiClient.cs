@@ -90,6 +90,21 @@ namespace BaseCore.Admin.Infrastructure
         public string? ActTenantOwner { get; set; }
 
         /// <summary>
+        /// 请求头：把「当前菜单里配置的名称」带给服务端，落进操作日志的「业务模块」列。
+        /// </summary>
+        /// <remarks>
+        /// 服务端只能按控制器名推导「模块」，垃圾站（<c>/api/UiRecycle/*</c>）被所有网格页共用，
+        /// 光看模块名看不出这次恢复/永久删除是哪个业务页面做的。菜单名可改、可按租户不同，
+        /// 所以由界面在主布局导航时写入（<see cref="MainLayout"/>）并随每个请求带上。
+        /// </remarks>
+        public const string BizModuleHeader = "X-Op-BizModule";
+
+        /// <summary>
+        /// 当前页面的菜单名称（由主布局在导航时写入，随每个请求作为 <see cref="BizModuleHeader"/> 发出）。
+        /// </summary>
+        public string? BizModule { get; set; }
+
+        /// <summary>
         /// 同一会话里「接口路径 + 请求体」完全相同的在途请求表。
         /// </summary>
         /// <remarks>
@@ -365,6 +380,7 @@ namespace BaseCore.Admin.Infrastructure
             }
 
             using var request = new HttpRequestMessage(HttpMethod.Post, BuildUri(path));
+            AddBizModule(request);
             request.Headers.TryAddWithoutValidation("Authorization", ToBearer(session.Token));
             AddRefreshToken(request, session);
 
@@ -554,6 +570,7 @@ namespace BaseCore.Admin.Infrastructure
         private HttpRequestMessage BuildRequest(string path, object? body)
         {
             var request = new HttpRequestMessage(HttpMethod.Post, BuildUri(path));
+            AddBizModule(request);
             if (body is not null)
             {
                 var json = JsonSerializer.Serialize(body, JsonOptions);
@@ -561,6 +578,21 @@ namespace BaseCore.Admin.Infrastructure
             }
 
             return request;
+        }
+
+        /// <summary>把当前页面的菜单名称带在请求头里（服务端据此写操作日志的「业务模块」列）</summary>
+        /// <remarks>
+        /// 必须百分号编码：菜单名是中文，而 HTTP 头只允许 ASCII，
+        /// 直接塞中文会抛 <c>HttpRequestException: Request headers must contain only ASCII characters</c>（实测整个页面接口全挂）。
+        /// 服务端用 <c>Uri.UnescapeDataString</c> 还原，见 OperationLogFilter.ResolveBizModule。
+        /// </remarks>
+        private void AddBizModule(HttpRequestMessage request)
+        {
+            var bizModule = BizModule?.Trim();
+            if (!string.IsNullOrEmpty(bizModule))
+            {
+                request.Headers.TryAddWithoutValidation(BizModuleHeader, Uri.EscapeDataString(bizModule));
+            }
         }
 
         private async Task<UiApiResult<T>> SendAsync<T>(HttpRequestMessage request, CancellationToken cancellationToken)

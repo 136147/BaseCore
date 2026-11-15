@@ -5,6 +5,7 @@ using BaseCore.Admin.Extensions;
 using BaseCore.Files.Application.Extensions;
 using BaseCore.JobHost;
 using BaseCore.Messaging;
+using BaseCore.PrintHost;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -48,6 +49,16 @@ if (builder.Configuration.GetValue<bool>($"{BaseCore.JobHost.JobHostOptions.Sect
     Console.WriteLine("[BaseCore] 随宿主启动独立调度服务（JobHost:Launch=true，目录 Job\\）。");
 }
 
+// 打印服务（可选）：与定时任务无关，可同时开启。
+//   PrintHost:Launch=true     → 拉起程序目录下 Print\BaseCore.PrintHost.exe（独立网页打印界面，单机部署推荐）
+//   PrintHost:AutoStart=true  → 与 Launch 同义（打印宿主是独立进程，没有进程内模式，这里只是让配置更宽容）
+if (builder.Configuration.GetValue<bool>($"{BaseCore.PrintHost.PrintHostOptions.SectionName}:Launch") ||
+    builder.Configuration.GetValue<bool>($"{BaseCore.PrintHost.PrintHostOptions.SectionName}:AutoStart"))
+{
+    builder.Services.AddBaseCorePrintHostLauncher(builder.Configuration);
+    Console.WriteLine("[BaseCore] 打印服务已随宿主启动（PrintHost:Launch=true，目录 Print\\）。");
+}
+
 var app = builder.Build().UseDefaultServiceProvider();  // Furion 4.9.4.9+ 支持
 
 // 静态 Web 资源：直接运行 `dotnet build` 的产物（未 publish、且 ASPNETCORE_ENVIRONMENT 不是 Development）时，
@@ -75,6 +86,13 @@ app.AddCustomInit();
 app.MapBaseCoreAdmin();
 
 app.MapGet("/", () => Results.Redirect("/admin"));
+
+// 接口文档页的地址由 Furion 的 SpecificationDocumentSettings:RoutePrefix 决定（默认 "api"，
+// 见 appsettings 的 SpecificationDocumentSettings 段），所以真实入口是 /api/index.html。
+// 大家习惯敲的是 /swagger/index.html，这里补个别名，免得以为文档没开（json 端点本来就在
+// /swagger/{分组}/swagger.json，不受影响）。
+app.MapGet("/swagger", () => Results.Redirect("/api/index.html"));
+app.MapGet("/swagger/index.html", () => Results.Redirect("/api/index.html"));
 
 app.MapDefaultEndpoints();
 

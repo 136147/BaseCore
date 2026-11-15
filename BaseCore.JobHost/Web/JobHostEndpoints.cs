@@ -184,11 +184,17 @@ public static class JobHostEndpoints
         return Results.Json(new { ok = true, tenantId = identity.TenantId, userName = identity.UserName });
     }
 
-    /// <summary>退出登录：清 Cookie。</summary>
-    private static IResult Logout(HttpContext context, JobHostTokenCookie cookie)
+    /// <summary>退出登录：清 Cookie，然后回统一登录入口退出后台会话。</summary>
+    private static IResult Logout(HttpContext context, JobHostTokenCookie cookie, IOptions<JobHostOptions> options)
     {
         cookie.Clear(context);
-        return Results.Json(new { ok = true, message = "已退出登录", redirect = "/" });
+
+        // 登录入口是统一的（BaseCore 后台），退出也只能退在那边：这里只清本服务 Cookie，
+        // 后台的 Cookie 与界面会话还在，停在应用登录页会被「应用编码直进」立刻签回来，看起来像没退出。
+        // 所以让浏览器去后台的 GET /admin/logout——它会退掉统一会话，再停在统一登录页
+        // （带 ?app=jobhost，重新登录后还是回到任务调度）。
+        var redirect = ResolveBaseCoreUrl(options.Value) + "/admin/logout?app=jobhost";
+        return Results.Json(new { ok = true, message = "已退出登录", redirect });
     }
 
     /// <summary>任务列表（快捷查询 + 分页）。</summary>
@@ -196,7 +202,7 @@ public static class JobHostEndpoints
     /// <param name="store">数据访问。</param>
     /// <param name="keyword">关键字：编码 / 名称 / 请求地址模糊匹配。</param>
     /// <param name="pageIndex">页码（默认 1）。</param>
-    /// <param name="pageSize">每页条数（默认 20）。</param>
+    /// <param name="pageSize">每页条数（默认 15）。</param>
     /// <param name="cancellationToken">取消令牌。</param>
     private static async Task<IResult> ListJobsAsync(
         HttpContext context,
@@ -217,7 +223,7 @@ public static class JobHostEndpoints
             identity.CrossTenant,
             keyword,
             pageIndex ?? 1,
-            pageSize ?? 20,
+            pageSize ?? 15,
             cancellationToken);
 
         var jobs = page.Items;

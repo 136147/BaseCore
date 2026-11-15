@@ -27,6 +27,15 @@ namespace BaseCore.Admin.Infrastructure
         /// <summary>显示名（昵称优先）</summary>
         public string? DisplayName { get; set; }
 
+        /// <summary>
+        /// 头像地址（顶栏右上角那个圆形头像；空则用显示名首字兜底）
+        /// </summary>
+        /// <remarks>
+        /// 登录时从 SYS_USER.AVATARURL 带进来，用户在「个人信息」里改完会用会话存储覆盖一次；
+        /// 不做成每次请求都读库——顶栏每个页面都要渲染，多一次查询不值当。
+        /// </remarks>
+        public string? AvatarUrl { get; set; }
+
         /// <summary>租户编码（平台用户为 PLATFORM）</summary>
         public string TenantId { get; set; } = string.Empty;
 
@@ -45,7 +54,26 @@ namespace BaseCore.Admin.Infrastructure
         /// <summary>权限码（如 sys_user:add），按钮级显示判断用</summary>
         public List<string> PermissionCodes { get; set; } = new();
 
+        /// <summary>
+        /// 被「是否可见」关掉的按钮权限码（如 <c>sys_number_log:del</c>）
+        /// </summary>
+        /// <remarks>
+        /// 超级管理员的按钮显隐是「直接放行」的（不看 <see cref="PermissionCodes"/>），
+        /// 所以菜单管理里关掉按钮的「是否可见」后，界面要靠这份黑名单把它压下去，
+        /// 服务端也按同一份语义拒绝调用（见 JwtHandler 的按钮可见性校验）。
+        /// </remarks>
+        public List<string> HiddenPermissionCodes { get; set; } = new();
+
         /// <summary>导航树缓存（登录后由 MyMenus 拉取一次，避免每次切页都请求）</summary>
         public List<MenuTreeOut> Menus { get; set; } = new();
+
+        /// <summary>
+        /// 登录后的默认落点（平台/租户配置里配的「默认打开菜单页签」，含路由前缀，如 /admin/sys/user）
+        /// </summary>
+        /// <remarks>
+        /// 登录时按品牌配置算好写进会话；空或不是站内绝对路径时，各跳转点仍回落到首页。
+        /// 只影响「登录后先打开哪一页」，不改变首页页签本身的语义。
+        /// </remarks>
+        public string? HomePath { get; set; }
     }
 }

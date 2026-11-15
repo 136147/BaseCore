@@ -41,6 +41,15 @@ namespace BaseCore
         public const string RecycleBinName = "垃圾站（软删除恢复）";
 
         /// <summary>
+        /// 打印预览开关在 SYS_CONFIG 里的编码（CODE 是 varchar(20)，本编码 16 个字符）。
+        /// 关闭后打印服务不再弹预览界面，取了模板正文就直接调浏览器打印。
+        /// </summary>
+        public const string PrintPreviewCode = "sys.printPreview";
+
+        /// <summary>打印预览开关在 SYS_CONFIG 里的名称</summary>
+        public const string PrintPreviewName = "打印预览";
+
+        /// <summary>
         /// 日志保留期（天）在 SYS_CONFIG 里的编码（CODE 是 varchar(20)，本编码 16 个字符）。
         /// 作用对象：SYS_OPERATION_LOG 与 API_ACCESS_LOG 两张表。
         /// </summary>
@@ -124,6 +133,26 @@ namespace BaseCore
             {
                 "1" or "true" or "yes" or "on" or "是" or "开" => true,
                 _ => false
+            };
+        }
+
+        /// <summary>
+        /// 是否开启「打印预览」：本租户行 → 平台行 → <b>默认开启</b>。
+        /// 认 0/false/no/off/否/关（大小写不敏感）为关闭，其它值（含没配置）都当开启——
+        /// 打印是生产动作，用户没配过时应该保留「先看清楚再打」的预览步骤。
+        /// </summary>
+        public static bool ResolvePrintPreviewEnabled(ISqlSugarClient db, string? tenantCode)
+        {
+            var value = ReadCached(db, PrintPreviewCode, tenantCode);
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                return true;
+            }
+
+            return value.Trim().ToLowerInvariant() switch
+            {
+                "0" or "false" or "no" or "off" or "否" or "关" => false,
+                _ => true
             };
         }
 

@@ -7,8 +7,9 @@
             Controller="PlatTenant"
             Entity="SysTenant"
             PermissionPrefix="plat_tenant"
-            SearchField="name"
-            SearchPlaceholder="按租户名模糊查询"
+            SearchField="code"
+            SearchPlaceholder="按租户编码模糊查询"
+            InitialKeyword="@Code"
             Fields="@Columns"
             AllowCreate="false"
             AllowEdit="false"
@@ -22,6 +23,13 @@
 </EntityCrud>
 
 @code {
+    /// <summary>
+    /// 从消息通知点进来时带的租户编码（<c>/admin/plat/tenant-audit?code=XXX</c>）：
+    /// 直接作为预置关键字查询，不用用户再手输一遍。
+    /// </summary>
+    [SupplyParameterFromQuery(Name = "code")]
+    public string? Code { get; set; }
+
     /// <summary>审核工作台只看申请信息：状态恒为「待审核」，有效期/永久有效/试用到期都还没有意义</summary>
     private static readonly string[] Columns =
     {

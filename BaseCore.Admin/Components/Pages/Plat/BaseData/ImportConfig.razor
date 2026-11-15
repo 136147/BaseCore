@@ -5,6 +5,7 @@
 @*
     基础数据 → 导入配置：模板租户的「Excel 工作表 ↔ 实体字段」映射。
     新租户审核通过时随菜单、配置、字典一起拷一份（见 TenantInitService.CopyImportConfigs）。
+    与租户侧同口径：子表按钮按子控制器自己的权限码显隐（服务端推导 sys_import_config_field:*）。
 *@
 <BaseDataNotice Text="维护的是模板的导入配置：一个配置对应实体的一张工作表，新租户初始化时会被拷贝。" />
 
@@ -21,7 +22,7 @@
                    DetailDescription="标题 = Excel 里的列名；列名 = 实体字段。必填勾上后，空单元格会拦下整批导入。候选值二选一：「字典类型」选一个数据字典（模板下拉和导入/导出都按字典项的“值=名称”走），或者留空后在「枚举候选值」里手输 0=待审核,1=正常。"
                    DetailController="SysImportConfigField"
                    DetailEntity="SysImportConfigField"
-                   DetailPermissionPrefix="sys_import_config"
+                   DetailPermissionPrefix="sys_import_config_field"
                    DetailFields="@FieldColumns"
                    DetailFormFields="@FieldEditFields"
                    DetailParentField="mstId"

@@ -42,8 +42,14 @@
   <Folder Name="/BaseCore.Tests/">
     <Project Path="BaseCore.Tests/BaseCore.Tests.csproj" />
   </Folder>
+  <Folder Name="/BaseCore.IntegrationTests/">
+    <Project Path="BaseCore.IntegrationTests/BaseCore.IntegrationTests.csproj" />
+  </Folder>
   <Folder Name="/BaseCore.JobHost/">
     <Project Path="BaseCore.JobHost/BaseCore.JobHost.csproj" />
+  </Folder>
+  <Folder Name="/BaseCore.PrintHost/">
+    <Project Path="BaseCore.PrintHost/BaseCore.PrintHost.csproj" />
   </Folder>
   <Folder Name="/BaseCore.SelfTest/">
     <Project Path="BaseCore.SelfTest/BaseCore.SelfTest.csproj" />

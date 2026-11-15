@@ -100,6 +100,16 @@ namespace BaseCore.DBCore.ViewModel
         public List<string> PermissionCodes { get; set; }
 
         /// <summary>
+        /// 被「是否可见」关掉的按钮权限码（如 <c>sys_number_log:del</c>）
+        /// </summary>
+        /// <remarks>
+        /// 这些按钮对所有人都不该出现：<see cref="PermissionCodes"/> 里已经没有它们了，
+        /// 但超级管理员的按钮显隐是「直接放行」的（不看权限码），所以单独下发一份黑名单，
+        /// 界面按它把按钮压掉、服务端也按它拒绝调用（见 JwtHandler 的按钮可见性校验）。
+        /// </remarks>
+        public List<string> HiddenPermissionCodes { get; set; } = new();
+
+        /// <summary>
         /// 菜单Id列表
         /// </summary>
         public List<decimal> MenuIds { get; set; }

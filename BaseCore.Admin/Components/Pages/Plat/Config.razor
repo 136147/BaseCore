@@ -3,6 +3,7 @@
 @inject UiPermissionService Permissions
 @inject UiBrandProvider Brand
 @inject UiToastService Toast
+@inject UiSessionAccessor SessionAccessor
 @inject NavigationManager Navigation
 
 @*
@@ -38,8 +39,21 @@
             <input class="form-control" @bind="_title" placeholder="例如：BaseCore 管理后台" />
         </div>
         <div class="bc-form-row">
-            <label>Logo 地址</label>
-            <input class="form-control" @bind="_logo" placeholder="留空则用名称前两个字做图标；可填 /Data/Files/logo.png 或完整 URL" />
+            <label>Logo</label>
+            <span class="bc-color-row" style="flex:1 1 auto;min-width:0">
+                <input class="form-control" style="flex:1 1 auto;min-width:0" @bind="_logo" placeholder="留空则用名称前两个字做图标；可填 /Data/Files/logo.png 或完整 URL" />
+                @* 上传入口与「个人信息 → 头像」同一套：label 包住隐藏的 InputFile，选完文件立刻上传并写库 *@
+                <label class="btn btn-sm btn-outline-secondary bc-avatar-upload @(_uploadingLogo ? "disabled" : "")" style="flex:0 0 auto;white-space:nowrap">
+                    <i class="fa-solid fa-arrow-up-from-bracket" aria-hidden="true"></i>
+                    @(_uploadingLogo ? "上传中…" : "上传 Logo")
+                    <InputFile accept="image/*" OnChange="UploadLogoAsync" hidden />
+                </label>
+                <button type="button" class="btn btn-sm btn-outline-secondary" style="flex:0 0 auto;white-space:nowrap" @onclick="ResetLogoAsync" disabled="@(_resettingLogo || string.IsNullOrWhiteSpace(_logo))" title="清空 Logo 并删除已上传的文件，回到「名称前两个字」图标">重置</button>
+            </span>
+        </div>
+        <div class="bc-form-row">
+            <label></label>
+            <span class="bc-muted">支持 png / jpg / jpeg / gif / webp / bmp / svg，不超过 2MB；上传后自动保存，并删除被替换掉的旧 Logo 文件；「重置」清空地址并删除已上传的文件。</span>
         </div>
         <div class="bc-form-row">
             <label>页脚文字</label>
@@ -54,6 +68,22 @@
                 <input class="form-control bc-color-text" @bind="_primaryColor" placeholder="#0d6efd" />
                 <span class="bc-color-swatch" style="background:@PreviewColor" title="@PreviewColor"></span>
             </span>
+        </div>
+        <div class="bc-form-row">
+            <label>默认打开页签</label>
+            <span class="bc-color-row" style="flex:1 1 auto;min-width:0">
+                <select class="form-select" @bind="_homePath">
+                    <option value="">首页（默认）</option>
+                    @foreach (var option in _homePathOptions)
+                    {
+                        <option value="@option.Path">@option.Text</option>
+                    }
+                </select>
+            </span>
+        </div>
+        <div class="bc-form-row">
+            <label></label>
+            <span class="bc-muted">平台管理员登录后默认打开的菜单页签；选「首页」则落在 /admin/plat/home。目标不在导航树里（被删除/停用）时按首页处理。</span>
         </div>
         <div class="bc-form-row">
             <label>生效范围</label>
@@ -84,6 +114,9 @@
 
 @* 平台级日志保留默认值：租户没单独配置时，清理任务读这一行（SYS_CONFIG 平台行，默认 180 天） *@
 <LogRetentionCard Title="平台配置 · 日志保留（全局默认）" />
+
+@* 平台级消息渠道默认值：租户没单独配置的渠道项（Webhook/SMTP 等）回落到这一行 *@
+<MessageChannelCard Title="平台配置 · 消息渠道（全局默认）" Scope="platform" />
 
 @*
     功能开关集中在这一张卡里：登录验证码、单点登录、设备单点登录、垃圾站。
@@ -144,6 +177,14 @@
     private string _logo = string.Empty;
     private string _footer = string.Empty;
     private string _primaryColor = string.Empty;
+
+    // 「默认打开菜单页签」：存 SYS_BRANDING 平台行的 HomePath，登录后按它落地（不在导航树里退回首页）
+    private string _homePath = string.Empty;
+    private List<HomePathOption> _homePathOptions = new();
+
+    // Logo 上传中：按钮置灰，避免连点连传
+    private bool _uploadingLogo;
+    private bool _resettingLogo;
 
     private bool _fromDatabase;
     private bool _saving;
@@ -230,6 +271,7 @@
             || await Permissions.CanAsync("plat_config", "upd");
 
         await ReloadAsync();
+        await ReloadHomePathOptionsAsync();
         await ReloadCaptchaAsync();
         await ReloadSingleLoginAsync();
         await ReloadDeviceSingleLoginAsync();
@@ -259,6 +301,7 @@
         _logo = result.Data.Logo ?? string.Empty;
         _footer = result.Data.Footer ?? string.Empty;
         _primaryColor = result.Data.PrimaryColor ?? string.Empty;
+        _homePath = result.Data.HomePath ?? string.Empty;
         _fromDatabase = result.Data.FromDatabase;
     }
 
@@ -273,7 +316,8 @@
                 ["title"] = _title,
                 ["logo"] = _logo,
                 ["footer"] = _footer,
-                ["primaryColor"] = _primaryColor
+                ["primaryColor"] = _primaryColor,
+                ["homePath"] = _homePath
             };
 
             var result = await Api.PostAsync<bool>("/api/UiBranding/Save", body);
@@ -442,6 +486,153 @@
         finally
         {
             _deviceSingleLoginSaving = false;
+        }
+    }
+
+    /// <summary>「默认打开菜单页签」下拉的一项：Path 是菜单路由（如 /sys/user），Text 是带父级层级的显示名</summary>
+    private sealed record HomePathOption(string Path, string Text);
+
+    /// <summary>
+    /// 上传平台 Logo：接口把文件写进 SYS_BRANDING 平台行的 Logo，并删掉被替换掉的旧 Logo 文件，
+    /// 这里只把返回值回填到输入框（与头像上传一样「选完即保存」）。
+    /// </summary>
+    private async Task UploadLogoAsync(InputFileChangeEventArgs args)
+    {
+        var file = args.File;
+        if (file is null)
+        {
+            return;
+        }
+
+        _uploadingLogo = true;
+        try
+        {
+            await using var stream = file.OpenReadStream(2L * 1024 * 1024);
+            var result = await Api.PostFormAsync<string>(
+                "/api/UiBranding/UploadLogo",
+                new Dictionary<string, string>(),
+                stream,
+                file.Name,
+                file.ContentType);
+
+            if (!result.Succeeded || string.IsNullOrWhiteSpace(result.Data))
+            {
+                Toast.Danger(result.Message ?? "Logo 上传失败。");
+                return;
+            }
+
+            _logo = result.Data!;
+            _fromDatabase = true;
+            Toast.Success("Logo 已上传并保存，外壳与登录页立即生效；若没变化，按 F5 刷新一次。");
+            Brand.Invalidate();
+            await Brand.GetAsync();
+            Brand.NotifyChanged();
+        }
+        catch (Exception ex)
+        {
+            Toast.Danger("Logo 上传失败：" + ex.Message);
+        }
+        finally
+        {
+            _uploadingLogo = false;
+        }
+    }
+
+    /// <summary>
+    /// 重置 Logo：清空数据库里的地址并删掉已上传的文件，界面立即回到「名称前两个字」图标。
+    /// </summary>
+    private async Task ResetLogoAsync()
+    {
+        if (_resettingLogo || string.IsNullOrWhiteSpace(_logo))
+        {
+            return;
+        }
+
+        _resettingLogo = true;
+        try
+        {
+            var result = await Api.PostAsync<bool>("/api/UiBranding/ResetLogo", new Dictionary<string, object?>());
+            if (!result.Succeeded || !result.Data)
+            {
+                Toast.Danger(result.Message ?? "重置 Logo 失败。");
+                return;
+            }
+
+            _logo = string.Empty;
+            _fromDatabase = true;
+            Toast.Success("Logo 已清空，界面回到「名称前两个字」图标；已上传的旧文件已删除。");
+            Brand.Invalidate();
+            await Brand.GetAsync();
+            Brand.NotifyChanged();
+        }
+        catch (Exception ex)
+        {
+            Toast.Danger("重置 Logo 失败：" + ex.Message);
+        }
+        finally
+        {
+            _resettingLogo = false;
+        }
+    }
+
+    /// <summary>
+    /// 「默认打开菜单页签」下拉的选项：当前身份的导航树里的菜单/页签（外部应用与按钮不进列表）。
+    /// </summary>
+    private async Task ReloadHomePathOptionsAsync()
+    {
+        var session = await SessionAccessor.GetAsync();
+        var menuPath = session?.IsPlatformUser == true ? "/api/PlatMenu/MyMenus" : "/api/SysMenu/MyMenus";
+        var result = await Api.PostAsync<List<MenuTreeOut>>(menuPath);
+
+        var options = new List<HomePathOption>();
+        if (result.Succeeded && result.Data is not null)
+        {
+            AppendHomePathOptions(result.Data, null, options);
+        }
+
+        // 已保存的页签不在当前导航树里（菜单被删/停用/改了路径）也要列出来——
+        // 否则下拉会静默回落「首页」，用户会以为配置丢了。
+        if (!string.IsNullOrWhiteSpace(_homePath)
+            && options.All(x => !string.Equals(x.Path, _homePath, StringComparison.OrdinalIgnoreCase)))
+        {
+            options.Insert(0, new HomePathOption(_homePath, _homePath + "（不在当前导航树，登录时按首页处理）"));
+        }
+
+        _homePathOptions = options;
+    }
+
+    /// <summary>递归摊平导航树，只收「当前界面」的菜单/页签（按钮、外部应用不进下拉）</summary>
+    private static void AppendHomePathOptions(IEnumerable<MenuTreeOut>? nodes, string? parent, List<HomePathOption> options)
+    {
+        if (nodes is null)
+        {
+            return;
+        }
+
+        foreach (var node in nodes)
+        {
+            if (node is null || node.Type == 2)
+            {
+                continue;
+            }
+
+            var path = node.Path?.Trim();
+            if (!string.IsNullOrEmpty(node.AppCode) || string.IsNullOrEmpty(path))
+            {
+                AppendHomePathOptions(node.Children, parent, options);
+                continue;
+            }
+
+            if (!path.StartsWith('/'))
+            {
+                path = "/" + path;
+            }
+
+            var text = string.IsNullOrWhiteSpace(parent)
+                ? (string.IsNullOrWhiteSpace(node.Name) ? path : node.Name!)
+                : parent + " / " + (node.Name ?? string.Empty);
+            options.Add(new HomePathOption(path, text));
+            AppendHomePathOptions(node.Children, text, options);
         }
     }
 }

@@ -4,7 +4,9 @@ namespace BaseCore.Biz.Application.Controller
     /// 平台角色权限管理
     /// </summary>
     [ApiDescriptionSettings("平台服务", Tag = "平台角色权限", Description = "平台角色菜单授权")]
-    public class PlatRolePermissionController(IPlatRolePermissionService PlatRolePermissionService) : IDynamicApiController
+    public class PlatRolePermissionController(
+        IPlatRolePermissionService PlatRolePermissionService,
+        ILoginPermissionCache LoginPermissionCache) : IDynamicApiController
     {
         [HttpPost]
         public async Task<bool> Add(PlatRolePermissionSaveDto data)
@@ -70,7 +72,15 @@ namespace BaseCore.Biz.Application.Controller
         [HttpPost]
         public async Task<bool> SaveAuthorizeMenus(RoleAuthorizeSaveDto data)
         {
-            return await PlatRolePermissionService.SaveRoleAuthorizeAsync(data);
+            var ok = await PlatRolePermissionService.SaveRoleAuthorizeAsync(data);
+
+            if (ok && data is not null && data.RoleId > 0)
+            {
+                // 平台权限码同样是登录时快照：保存后立即刷新该平台角色下用户的登录缓存
+                await LoginPermissionCache.RefreshByPlatRoleAsync(data.RoleId);
+            }
+
+            return ok;
         }
     }
 }

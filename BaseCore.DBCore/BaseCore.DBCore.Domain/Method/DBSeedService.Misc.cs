@@ -157,6 +157,14 @@ namespace BaseCore.DBCore.Domain
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
+            // 平台自己也要一条：平台管理端「接口令牌」页的「生成编码」是在 PLATFORM 租户下取号的，
+            // 平台不是 SYS_TENANT 里的一行，不补就会一直退回「tk + 日期 + 随机尾」，
+            // 「日志管理 → 流水号日志」（只看 PLATFORM 行）也永远看不到记录。
+            if (!tenantCodes.Contains(BrandingScope.PlatformTenantCode, StringComparer.OrdinalIgnoreCase))
+            {
+                tenantCodes.Add(BrandingScope.PlatformTenantCode);
+            }
+
             var added = 0;
             foreach (var tenantCode in tenantCodes)
             {

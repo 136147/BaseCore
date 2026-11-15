@@ -1,0 +1,226 @@
+@* ===== 弹窗专用网格（框架网格在「弹窗里」的形态）=====
+   弹窗里要显示表格时统一用这个组件，不要每个弹窗各写一套 <table> + 滚动容器 + 分页条：
+   原来「定时任务执行日志」就是 560px 白卡里塞一张 8 列裸表，地址被挤成一条竖排单字、
+   没有分页、每次要美化又得改一次样式。
+
+   这里固定了弹窗网格该有的一切：宽面板 + 固定表头 + 内部滚动（面板定高，只有表格滚）、
+   每页条数下拉、上一页 / 下一页、共 N 条、行内可展开详情（由 Body 模板自己出次级行）。
+   页面只需要给：可见性、标题、表头（Header）、行（Body）、总数与当前页。 *@
+@if (Visible)
+{
+    <div class="bc-modal-mask" @onclick="OnMaskClickAsync">
+        <div class="bc-modal bc-modal-grid"
+             style="max-width:@Width;height:@Height;"
+             data-bc-modal-grid
+             @onclick:stopPropagation="true">
+            <div class="bc-modal-head bc-grid-head">
+                <div class="bc-grid-title-wrap">
+                    <h3>@Title</h3>
+                    @if (!string.IsNullOrWhiteSpace(Subtitle))
+                    {
+                        <span class="bc-grid-subtitle" title="@Subtitle">@Subtitle</span>
+                    }
+                </div>
+                <button type="button" class="bc-modal-x" aria-label="关闭" data-bc-modal-grid-close
+                        @onclick="OnCloseAsync">×</button>
+            </div>
+
+            <div class="bc-grid-toolbar">
+                <div class="bc-grid-toolbar-left">
+                    @Toolbar
+                    @if (ShowTotal)
+                    {
+                        <span class="bc-muted">共 <b class="bc-grid-total" data-bc-modal-grid-total>@Total</b> 条</span>
+                    }
+                </div>
+                <div class="bc-grid-toolbar-right">
+                    @ToolbarRight
+                    @if (ShowPager && AllowPageSize)
+                    {
+                        <label class="bc-page-size">
+                            <span class="bc-muted">每页</span>
+                            <select class="form-select form-select-sm"
+                                    value="@PageSize"
+                                    data-bc-modal-grid-page-size
+                                    @onchange="OnPageSizeChangedAsync">
+                                @foreach (var size in PageSizeValues)
+                                {
+                                    <option value="@size">@size</option>
+                                }
+                            </select>
+                        </label>
+                    }
+                    @if (AllowRefresh)
+                    {
+                        <button type="button" class="btn btn-sm btn-outline-secondary"
+                                data-bc-modal-grid-refresh
+                                disabled="@Loading"
+                                @onclick="OnRefreshAsync">刷新</button>
+                    }
+                </div>
+            </div>
+
+            <div class="bc-modal-body bc-grid-body">
+                @if (Loading && IsEmpty)
+                {
+                    <div class="bc-grid-placeholder">@LoadingText</div>
+                }
+                else if (IsEmpty)
+                {
+                    <div class="bc-grid-placeholder">@EmptyText</div>
+                }
+                else
+                {
+                    <div class="bc-grid-scroll">
+                        <table class="bc-table bc-modal-grid-table @TableClass" data-bc-modal-grid-table>
+                            <thead>
+                                <tr>@Header</tr>
+                            </thead>
+                            <tbody>
+                                @Body
+                            </tbody>
+                        </table>
+                    </div>
+                }
+            </div>
+
+            <div class="bc-modal-foot bc-grid-foot">
+                <div class="bc-pager">
+                    @if (ShowPager)
+                    {
+                        <button type="button" class="btn btn-sm btn-outline-secondary"
+                                data-bc-modal-grid-prev
+                                disabled="@(Loading || PageIndex <= 1)"
+                                @onclick="PrevPageAsync">上一页</button>
+                        <span class="bc-muted" data-bc-modal-grid-page-info>第 @PageIndex / @PageCount 页</span>
+                        <button type="button" class="btn btn-sm btn-outline-secondary"
+                                data-bc-modal-grid-next
+                                disabled="@(Loading || PageIndex >= PageCount)"
+                                @onclick="NextPageAsync">下一页</button>
+                    }
+                    else
+                    {
+                        <span class="bc-muted">共 @Total 条</span>
+                    }
+                    @PagerExtra
+                </div>
+                <div class="bc-grid-foot-actions">
+                    @FooterActions
+                    <button type="button" class="btn btn-primary" @onclick="OnCloseAsync">关闭</button>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    /// <summary>是否显示（父组件用它代替 <c>@if</c> 包一层，淡出残影才不会被父组件直接摘掉）</summary>
+    [Parameter] public bool Visible { get; set; }
+
+    /// <summary>标题（左上角主标题，如「执行日志」）</summary>
+    [Parameter] public string Title { get; set; } = string.Empty;
+
+    /// <summary>副标题（跟在标题右边，通常是当前对象的名称，长了自动省略）</summary>
+    [Parameter] public string? Subtitle { get; set; }
+
+    /// <summary>面板最大宽度，默认 1080px（列多时别缩回 560px，否则每列只能竖排单字）</summary>
+    [Parameter] public string Width { get; set; } = "1080px";
+
+    /// <summary>面板高度，默认定高到 86vh / 760px 取小值：表格内部滚，面板不跳</summary>
+    [Parameter] public string Height { get; set; } = "min(86vh, 760px)";
+
+    /// <summary>加载中（只在还没有任何数据时显示加载文案，刷新时不闪）</summary>
+    [Parameter] public bool Loading { get; set; }
+
+    /// <summary>加载中的占位文案</summary>
+    [Parameter] public string LoadingText { get; set; } = "正在加载…";
+
+    /// <summary>空数据文案</summary>
+    [Parameter] public string EmptyText { get; set; } = "暂无数据。";
+
+    /// <summary>总条数（决定「共 N 条」、空状态与总页数）</summary>
+    [Parameter] public int Total { get; set; }
+
+    /// <summary>当前页号（从 1 开始）</summary>
+    [Parameter] public int PageIndex { get; set; } = 1;
+
+    /// <summary>每页条数</summary>
+    [Parameter] public int PageSize { get; set; } = 15;
+
+    /// <summary>每页条数可选项</summary>
+    [Parameter] public int[] PageSizeValues { get; set; } = [10, 15, 30, 100, 200];
+
+    /// <summary>是否显示底部分页条（默认显示；「查看全部」这类一次性列表可关掉）</summary>
+    [Parameter] public bool ShowPager { get; set; } = true;
+
+    /// <summary>是否允许改每页条数</summary>
+    [Parameter] public bool AllowPageSize { get; set; } = true;
+
+    /// <summary>是否显示「刷新」按钮</summary>
+    [Parameter] public bool AllowRefresh { get; set; } = true;
+
+    /// <summary>是否显示「共 N 条」</summary>
+    [Parameter] public bool ShowTotal { get; set; } = true;
+
+    /// <summary>点遮罩是否关闭（默认关闭；表单类弹窗应传 false，避免填一半点空白就丢内容）</summary>
+    [Parameter] public bool CloseOnMaskClick { get; set; } = true;
+
+    /// <summary>表格附加 class</summary>
+    [Parameter] public string? TableClass { get; set; }
+
+    /// <summary>表头行内容（<c>&lt;th&gt;</c> 列表）</summary>
+    [Parameter] public RenderFragment? Header { get; set; }
+
+    /// <summary>表体行内容（<c>&lt;tr&gt;</c> 列表；展开详情行也放这里，组件不限制层级）</summary>
+    [Parameter] public RenderFragment? Body { get; set; }
+
+    /// <summary>工具栏左侧追加内容（如筛选提示）</summary>
+    [Parameter] public RenderFragment? Toolbar { get; set; }
+
+    /// <summary>工具栏右侧、每页条数左侧追加内容</summary>
+    [Parameter] public RenderFragment? ToolbarRight { get; set; }
+
+    /// <summary>底部分页条右侧追加内容（分页条与「关闭」之间）</summary>
+    [Parameter] public RenderFragment? PagerExtra { get; set; }
+
+    /// <summary>底部「关闭」左侧追加按钮</summary>
+    [Parameter] public RenderFragment? FooterActions { get; set; }
+
+    /// <summary>翻页 / 改每页条数（父组件按请求重新取数）</summary>
+    [Parameter] public EventCallback<ModalGridPageRequest> OnPageChange { get; set; }
+
+    /// <summary>点「刷新」</summary>
+    [Parameter] public EventCallback OnRefresh { get; set; }
+
+    /// <summary>关闭（× / 点遮罩 / 底部关闭按钮）</summary>
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    private int PageCount => Math.Max(1, (int)Math.Ceiling(Total / (double)Math.Max(1, PageSize)));
+
+    private bool IsEmpty => Total <= 0;
+
+    private Task OnCloseAsync() => OnClose.InvokeAsync();
+
+    private Task OnMaskClickAsync() => CloseOnMaskClick ? OnClose.InvokeAsync() : Task.CompletedTask;
+
+    private Task OnRefreshAsync() => OnRefresh.InvokeAsync();
+
+    private Task PrevPageAsync()
+        => PageIndex <= 1 ? Task.CompletedTask : OnPageChange.InvokeAsync(new ModalGridPageRequest(PageIndex - 1, PageSize));
+
+    private Task NextPageAsync()
+        => PageIndex >= PageCount ? Task.CompletedTask : OnPageChange.InvokeAsync(new ModalGridPageRequest(PageIndex + 1, PageSize));
+
+    private async Task OnPageSizeChangedAsync(ChangeEventArgs args)
+    {
+        // 下拉是 <select>，value 回来是字符串；解析失败就用原值，别把每页条数改坏
+        var size = int.TryParse(args.Value?.ToString(), out var parsed) && parsed > 0 ? parsed : PageSize;
+        if (size == PageSize)
+        {
+            return;
+        }
+
+        // 改每页条数后回到第 1 页：停在第 5 页再切 100 条/页，多半是空页
+        await OnPageChange.InvokeAsync(new ModalGridPageRequest(1, size));
+    }
+}

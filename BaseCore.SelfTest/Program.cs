@@ -39,6 +39,8 @@ internal static class Program
         Run("条件类型映射", ConditionTypeMapping);
         Run("接口权限码约定", PermissionCodeMapping);
         Run("接口权限码覆盖率（Strict 就绪）", PermissionCodeCoverage);
+        Run("接口权限码都有菜单按钮承载", PermissionCodesHaveMenuButtons);
+        Run("装饰性状态接口带备选权限码", DecorativeStatusAcceptsEntryCode);
         Run("入口锚点（S3-6 关键入口存在性）", EntryPointAnchors);
         Run("DTO 契约", DtoContracts);
         Run("租户写入保护", TenantWriteProtection);
@@ -225,10 +227,11 @@ internal static class Program
         // 模块在宿主装配时通过 PermissionMapRegistry 注册的权限码：自检进程没有宿主，
         // 这里显式执行一次登记，覆盖率检查才能按运行期口径计算。
         BaseCore.Messaging.MessagingServiceCollectionExtensions.RegisterPermissionCodes();
+        BaseCore.Messaging.Domain.MessageCenterServiceCollectionExtensions.RegisterPermissionCodes();
 
         var assemblies = new[]
         {
-            typeof(BaseCore.Base.Application.Controller.UiController).Assembly,
+            typeof(BaseCore.Base.Application.Controller.AuthController).Assembly,
             typeof(BaseCore.Files.Application.FileController).Assembly,
             typeof(BaseCore.Biz.Application.Controller.PlatMenuController).Assembly,
             typeof(BaseCore.Messaging.Application.Controller.MqOutboxController).Assembly,
@@ -288,6 +291,233 @@ internal static class Program
             exempt is > 0 and < 40, $"实际 {exempt} 个");
         Check("所有控制器动作都能推导出权限码（推导不出的登记到 JwtHandler.CustomActionPermissions）",
             unresolved.Count == 0, string.Join(", ", unresolved.OrderBy(x => x, StringComparer.Ordinal)));
+    }
+
+    /// <summary>
+    /// 装饰性的「状态 / 开关」接口必须挂备选权限码：只认一个精确码，就会变成「页面一打开就 403」。
+    /// </summary>
+    /// <remarks>
+    /// <para>真实反例（2026-11-14，TEST 账号）：<c>UiRecycle/Status</c> 只认 <c>ui_recycle:status</c>，
+    /// 而垃圾站入口是按 <c>ui_recycle:list</c> 显隐的（<c>EntityCrud._canRecycle</c>）。角色勾了「查询」没勾「状态」时，
+    /// 网格首帧照样去问开关，于是弹出「未授权访问接口 ui_recycle:status，请联系管理员授权」——用户看到的是页面坏了，
+    /// 而不是「少勾了一个界面上根本没出现的按钮」。这类接口的判定必须和入口同一口径，
+    /// <c>CustomActionPermissions</c> 的值本来就支持「多码任一命中」，所以这里断言它确实带了入口码。</para>
+    /// </remarks>
+    private static void DecorativeStatusAcceptsEntryCode()
+    {
+        var root = FindRepositoryRoot();
+        if (root is null)
+        {
+            Check("定位到仓库根目录（BaseCore.slnx）", false, "自检进程找不到仓库根，无法做源码扫描");
+            return;
+        }
+
+        var jwtPath = Path.Combine(root, "BaseCore.Core", "Middle", "JwtHandler.cs");
+        if (!File.Exists(jwtPath))
+        {
+            Check("JwtHandler.CustomActionPermissions 源码可读", false, jwtPath);
+            return;
+        }
+
+        var jwt = File.ReadAllText(jwtPath);
+        var match = Regex.Match(jwt, "\\[\"UiRecycle\\.Status\"\\]\\s*=\\s*\\[([^\\]]*)\\]");
+        if (!match.Success)
+        {
+            Check("JwtHandler 里能找到 UiRecycle.Status 的权限码映射", false, "正则没匹配到，映射写法可能已变");
+            return;
+        }
+
+        var codes = Regex.Matches(match.Groups[1].Value, "\"([a-z][a-z0-9_]*:[a-z][a-z0-9_]*)\"")
+            .Select(x => x.Groups[1].Value)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        Check("UiRecycle.Status 的映射可解析（自证扫描有效）", codes.Count > 0, $"实际解析出 {codes.Count} 个码");
+        Check("UiRecycle.Status 接受入口码 ui_recycle:list（否则有查询权限的普通角色一进网格就弹 403）",
+            codes.Contains("ui_recycle:list"), string.Join(", ", codes.OrderBy(x => x, StringComparer.Ordinal)));
+        Check("UiRecycle.Status 接受配置页开关码 ui_recycle:setenabled",
+            codes.Contains("ui_recycle:setenabled"), string.Join(", ", codes.OrderBy(x => x, StringComparer.Ordinal)));
+    }
+
+    /// <summary>
+    /// 接口授权不许硬编码成「只有超管能用」：<c>JwtHandler.CustomActionPermissions</c> 与各模块
+    /// <c>PermissionMapRegistry.Register(...)</c> 里出现的权限码，必须在菜单种子里有按钮承载
+    /// （菜单管理里看得见、角色授权里勾得到）；否则普通角色永远拿不到，只能靠超管直通。
+    /// 页面之外的动作（打印服务 / 外部发信）没有按钮，列入下面的白名单并写明理由。
+    /// </summary>
+    private static void PermissionCodesHaveMenuButtons()
+    {        var root = FindRepositoryRoot();
+        if (root is null)
+        {
+            Check("定位到仓库根目录（BaseCore.slnx）", false, "自检进程找不到仓库根，无法做源码扫描");
+            return;
+        }
+
+        var interfaceCodes = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        // 1) JwtHandler.CustomActionPermissions 的值
+        var jwtPath = Path.Combine(root, "BaseCore.Core", "Middle", "JwtHandler.cs");
+        if (!File.Exists(jwtPath))
+        {
+            Check("JwtHandler.CustomActionPermissions 源码可读", false, jwtPath);
+            return;
+        }
+
+        var jwt = File.ReadAllText(jwtPath);
+        foreach (Match map in Regex.Matches(jwt, "\\[\"[A-Za-z0-9_]+\\.[A-Za-z0-9_]+\"\\]\\s*=\\s*\\[([^\\]]*)\\]"))
+        {
+            foreach (Match code in Regex.Matches(map.Groups[1].Value, "\"([a-z][a-z0-9_]*:[a-z][a-z0-9_]*)\""))
+            {
+                interfaceCodes.Add(code.Groups[1].Value);
+            }
+        }
+
+        // 2) 各业务模块通过 PermissionMapRegistry 自行登记的权限码（模块自治，不写回 Core）
+        foreach (var moduleDir in Directory.EnumerateDirectories(root, "BaseCore*"))
+        {
+            foreach (var file in EnumerateSourceFiles(moduleDir))
+            {
+                var text = File.ReadAllText(file);
+                if (!text.Contains("PermissionMapRegistry.Register", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                // 逐行扫，跳过注释行：PermissionMapRegistry 的 XML 文档里有示例写法，
+                // 整段正则会把示例码（如 wms_stock:upd）也算成「接口用到的码」。
+                foreach (var line in text.Split('\n'))
+                {
+                    var trimmed = line.TrimStart();
+                    if (trimmed.StartsWith("//", StringComparison.Ordinal) || trimmed.StartsWith("*", StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    foreach (Match m in Regex.Matches(trimmed,
+                                 "PermissionMapRegistry\\.Register\\(\\s*\"[^\"]*\"\\s*,\\s*\"([a-z][a-z0-9_]*:[a-z][a-z0-9_]*)\""))
+                    {
+                        interfaceCodes.Add(m.Groups[1].Value);
+                    }
+                }
+            }
+        }
+
+        // 3) 菜单种子里真正落库的按钮权限码
+        var seeded = CollectSeededButtonCodes(root);
+        if (seeded.Count == 0)
+        {
+            Check("菜单种子按钮权限码可扫描", false, "没扫到任何按钮码，扫描规则可能已失效");
+            return;
+        }
+
+        // 页面之外、没有菜单按钮的权限码白名单（每条都写明「为什么不需要按钮」）：
+        // - print_job:* / print_log:add / print_barcode:list：打印服务页面用；映射里都挂了备选码
+        //   sys_print_template:list，能看模板的人就能打，不需要额外的菜单按钮；
+        // - open_message:*：外部系统调用走接口令牌（X-Api-Token），令牌路径在
+        //   JwtHandler.TryAuthorizeApiTokenAsync 已放行，不经过权限码校验；
+        // - mq_outbox:*：消息发件箱运维接口（/api/MqOutbox/*），只有超管/接口令牌在用，没有菜单页。
+        var outsidePage = new[]
+        {
+            "print_job:", "print_barcode:list", "print_log:add", "open_message:", "mq_outbox:",
+        };
+
+        var missing = interfaceCodes
+            .Where(code => !seeded.Contains(code))
+            .Where(code => !outsidePage.Any(prefix => prefix.EndsWith(":", StringComparison.Ordinal)
+                ? code.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+                : string.Equals(code, prefix, StringComparison.OrdinalIgnoreCase)))
+            .ToList();
+
+        // 自证：扫描真的跑过（两个集合都不为空），否则「missing 为空」可能是假绿
+        Check("接口权限码扫描到足够样本", interfaceCodes.Count > 30, $"扫描到 {interfaceCodes.Count} 个权限码");
+        Check("菜单按钮权限码扫描到足够样本", seeded.Count > 100, $"扫描到 {seeded.Count} 个按钮码");
+        Check("接口权限码都有菜单按钮承载（页面之外的码已列入白名单）",
+            missing.Count == 0, string.Join(", ", missing));
+    }
+
+    /// <summary>只扫源码：跳过 bin/obj（里面有旧副本，会让缺口检查失真）。</summary>
+    private static IEnumerable<string> EnumerateSourceFiles(string root)
+    {
+        foreach (var file in Directory.EnumerateFiles(root, "*.cs", SearchOption.AllDirectories))
+        {
+            if (file.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
+                || file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            yield return file;
+        }
+    }
+
+    /// <summary>
+    /// 从菜单种子源码里收集按钮权限码：权限码补齐清单（<c>new("父", "前缀", "后缀", "名称")</c>）、
+    /// <c>CreateButtons</c>/<c>CreatePlatButtons</c>（中文动作映射成后缀）、显式 <c>PermissionCode</c>、
+    /// 以及消息中心那种 <c>SysMenuEnum.Button, 序号, "code"</c> 的写法。
+    /// </summary>
+    private static SortedSet<string> CollectSeededButtonCodes(string root)
+    {
+        var codes = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seedDir = Path.Combine(root, "BaseCore.DBCore", "BaseCore.DBCore.Domain", "Method");
+        if (!Directory.Exists(seedDir))
+        {
+            return codes;
+        }
+
+        var actionSuffix = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["查询"] = "list",
+            ["新增"] = "add",
+            ["修改"] = "upd",
+            ["删除"] = "del",
+            ["上传"] = "upload",
+            ["审核"] = "audit",
+            ["驳回"] = "reject",
+            ["禁用"] = "disable",
+            ["启用"] = "enable",
+            ["有效期"] = "expire",
+            ["分配角色"] = "assign_role",
+        };
+
+        foreach (var file in Directory.EnumerateFiles(seedDir, "*.cs", SearchOption.TopDirectoryOnly))
+        {
+            var text = File.ReadAllText(file);
+
+            // 权限码补齐清单：new("父菜单", "前缀", "后缀", "名称")
+            foreach (Match m in Regex.Matches(text, "new\\(\"[a-zA-Z0-9_]+\",\\s*\"([a-z0-9_]+)\",\\s*\"([a-z0-9_]+)\""))
+            {
+                codes.Add($"{m.Groups[1].Value}:{m.Groups[2].Value}");
+            }
+
+            // CreateButtons / CreatePlatButtons：前缀 + 中文动作
+            foreach (Match m in Regex.Matches(text, "Create(?:Plat)?Buttons\\(\\s*\\d+,\\s*\"([a-z0-9_]+)\",\\s*new\\[\\]\\s*\\{([^}]*)\\}"))
+            {
+                var prefix = m.Groups[1].Value;
+                foreach (var raw in m.Groups[2].Value.Split(','))
+                {
+                    var action = raw.Trim().Trim('"');
+                    if (action.Length == 0)
+                    {
+                        continue;
+                    }
+
+                    codes.Add($"{prefix}:{(actionSuffix.TryGetValue(action, out var suffix) ? suffix : action)}");
+                }
+            }
+
+            // 显式 PermissionCode = "xxx:yyy"
+            foreach (Match m in Regex.Matches(text, "PermissionCode\\s*=\\s*\"([a-z][a-z0-9_]*:[a-z][a-z0-9_]*)\""))
+            {
+                codes.Add(m.Groups[1].Value);
+            }
+
+            // 消息中心的写法：SysMenuEnum.Button, 序号, "xxx:yyy"
+            foreach (Match m in Regex.Matches(text, "SysMenuEnum\\.Button,\\s*\\d+,\\s*\"([a-z][a-z0-9_]*:[a-z][a-z0-9_]*)\""))
+            {
+                codes.Add(m.Groups[1].Value);
+            }
+        }
+
+        return codes;
     }
 
     /// <summary>
@@ -602,33 +832,62 @@ internal static class Program
             return;
         }
 
+        // 签名锚点：ValidateSearchFields<TQuery>(BaseSearch search, JoinQueryOptions? joinOptions = null)。
+        // 早先版本按「一个参数」反射调用，方法加了联表参数后这里抛 TargetParameterCountException，
+        // 整个用例直接红掉而不是给出「哪个用例失败」。签名单列成断言，改签名时先在这里失败。
+        var parameters = validate.GetParameters();
+        Check("ValidateSearchFields 签名符合预期（BaseSearch + JoinQueryOptions?）",
+            parameters.Length == 2
+            && parameters[0].ParameterType == typeof(BaseSearch)
+            && parameters[1].ParameterType == typeof(JoinQueryOptions),
+            string.Join(", ", parameters.Select(x => x.ParameterType.Name)));
+
+        if (parameters.Length != 2)
+        {
+            return;
+        }
+
         var closed = validate.MakeGenericMethod(typeof(ISugarQueryable<SysUser>));
 
-        static bool Throws(MethodInfo method, BaseSearch search)
+        var executed = 0;
+        var rejected = 0;
+        var allowed = 0;
+
+        // 第二个参数为 null = 单表动态查询（联表别名校验走另一条分支）
+        bool Throws(BaseSearch search)
         {
+            executed++;
             try
             {
-                method.Invoke(null, [search]);
+                closed.Invoke(null, [search, null]);
+                allowed++;
                 return false;
             }
             catch (TargetInvocationException)
             {
+                rejected++;
                 return true;
             }
         }
 
         Check("按 Password 过滤被拒绝（避免用查询条件探测/比对密码）",
-            Throws(closed, Search(new FiledParam { FiledName = "Password", FiledValue = "x" })));
+            Throws(Search(new FiledParam { FiledName = "Password", FiledValue = "x" })));
         Check("按 Salt 过滤被拒绝",
-            Throws(closed, Search(new FiledParam { FiledName = "Salt", FiledValue = "x" })));
+            Throws(Search(new FiledParam { FiledName = "Salt", FiledValue = "x" })));
         Check("按 IsDeleted 过滤被拒绝（软删除状态不允许由请求体指定）",
-            Throws(closed, Search(new FiledParam { FiledName = "IsDeleted", FiledValue = "true" })));
+            Throws(Search(new FiledParam { FiledName = "IsDeleted", FiledValue = "true" })));
         Check("实体上不存在的列被拒绝",
-            Throws(closed, Search(new FiledParam { FiledName = "NoSuchColumn", FiledValue = "x" })));
+            Throws(Search(new FiledParam { FiledName = "NoSuchColumn", FiledValue = "x" })));
         Check("正常业务列（UserName）可以通过校验",
-            !Throws(closed, Search(new FiledParam { FiledName = "UserName", FiledValue = "admin" })));
+            !Throws(Search(new FiledParam { FiledName = "UserName", FiledValue = "admin" })));
         Check("表别名条件（u.UserName）被拒绝：动态查询没有别名，放行会在 SQL 层 500",
-            Throws(closed, Search(new FiledParam { TableAs = "u", FiledName = "UserName", FiledValue = "admin" })));
+            Throws(Search(new FiledParam { TableAs = "u", FiledName = "UserName", FiledValue = "admin" })));
+
+        // 自证：上面的 Check 只有在真的调用过校验方法时才有意义。
+        // 名字对不上 / 泛型参数变了 / 提前 return，都会让 6 条断言「静默全过」——这里把执行面钉死。
+        Check("白名单断言真的执行了（6 次调用、5 拒 1 放行）",
+            executed == 6 && rejected == 5 && allowed == 1,
+            $"执行 {executed} 次，拒绝 {rejected}，放行 {allowed}");
     }
 
     #endregion
@@ -845,12 +1104,14 @@ internal static class Program
             .Select(Path.GetFileName)
             .OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
             .ToArray();
-        // 2026-11：定时任务调度独立成 BaseCore.JobHost（自带前后端，可独立部署），
-        // 与主宿主 BaseCore 一起是仅有的两个 Web 宿主；模块 .Application 仍然一律是类库。
-        Check("解决方案里只有 BaseCore 与 BaseCore.JobHost 两个 Web 宿主（模块 .Application 都是类库）",
-            webHosts.Length == 2
+        // 2026-11：定时任务调度独立成 BaseCore.JobHost、打印服务独立成 BaseCore.PrintHost
+        // （都自带前后端、可独立部署），与主宿主 BaseCore 一起是仅有的三个 Web 宿主；
+        // 模块 .Application 仍然一律是类库。
+        Check("解决方案里只有 BaseCore / BaseCore.JobHost / BaseCore.PrintHost 三个 Web 宿主（模块 .Application 都是类库）",
+            webHosts.Length == 3
             && string.Equals(webHosts[0], "BaseCore.csproj", StringComparison.OrdinalIgnoreCase)
-            && string.Equals(webHosts[1], "BaseCore.JobHost.csproj", StringComparison.OrdinalIgnoreCase),
+            && string.Equals(webHosts[1], "BaseCore.JobHost.csproj", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(webHosts[2], "BaseCore.PrintHost.csproj", StringComparison.OrdinalIgnoreCase),
             string.Join(", ", webHosts));
     }
 
@@ -890,7 +1151,7 @@ internal static class Program
             platMyMenus?.ReturnType == typeof(Task<List<MenuTreeOut>>));
 
         // 3. 界面配置接口：匿名 + POST（登录页就要取标题）
-        var uiController = typeof(BaseCore.Base.Application.Controller.UiController);
+        var uiController = typeof(BaseCore.Biz.Application.Controller.UiController);
         var profile = uiController.GetMethod("Profile");
         Check("UiController.Profile 返回 UiProfileOut", profile?.ReturnType == typeof(UiProfileOut));
         Check("UiController.Profile 标注 [HttpPost]",
@@ -967,13 +1228,17 @@ internal static class Program
 
         // 节点数随种子扩张而变：改 InitSysMenu/InitPlatMenu 的导航节点后，要同步这里的期望值
         //（2026-11：业务主数据（Biz*）整体下线；新增「运维管理」分组：系统 定时任务 / 任务执行日志 / 在线用户，
-        //  平台 定时任务 / 任务执行日志 / 在线用户，数据库连接从平台「基础数据」挪到运维管理）
+        //  平台 定时任务 / 任务执行日志 / 在线用户，数据库连接从平台「基础数据」挪到运维管理；
+        //  同月系统侧再补「打印服务」页签，打印服务二期又补「打印模板」「打印日志」两个后台页签
+        //   → 25 = 4 目录 + 21 页面，合计 42）
         Check($"系统菜单节点 {sysDirs + sysTabs} 个（{sysDirs} 个目录 + {sysTabs} 个页面）",
-            sysNodes == 22 && sysDirs == 4 && sysTabs == 18, $"节点 {sysNodes} / 目录 {sysDirs} / 页面 {sysTabs}");
+            sysNodes == 24 && sysDirs == 4 && sysTabs == 20, $"节点 {sysNodes} / 目录 {sysDirs} / 页面 {sysTabs}");
+        // 2026-11：平台管理新增「联表查询演示」页签（plat_join_demo，/plat/join-demo）→ 18；
+        // 同月运维管理新增「文件管理」页签（plat_ops_file，/plat/file）→ 19 = 3 目录 + 16 页面
         Check($"平台菜单节点 {platDirs + platTabs} 个（{platDirs} 个目录 + {platTabs} 个页面）",
-            platNodes == 17 && platDirs == 3 && platTabs == 14, $"节点 {platNodes} / 目录 {platDirs} / 页面 {platTabs}");
+            platNodes == 19 && platDirs == 3 && platTabs == 16, $"节点 {platNodes} / 目录 {platDirs} / 页面 {platTabs}");
         Check($"菜单节点合计 {sysNodes + platNodes} 个（{sysDirs + platDirs} 个目录 + {sysTabs + platTabs} 个页面）",
-            sysNodes + platNodes == 39, (sysNodes + platNodes).ToString());
+            sysNodes + platNodes == 43, (sysNodes + platNodes).ToString());
         Check("系统菜单种子不含按钮节点（按钮统一由 CreateButtons 生成）",
             !sysBody.Contains("Type = SysMenuEnum.Button", StringComparison.Ordinal));
 
@@ -984,7 +1249,7 @@ internal static class Program
             .Select(m => m.Groups["code"].Value)
             .Distinct(StringComparer.Ordinal)
             .ToList();
-        var allowedInlinePlatButtons = new HashSet<string>(StringComparer.Ordinal) { "plat_api_token_regen" };
+        var allowedInlinePlatButtons = new HashSet<string>(StringComparer.Ordinal) { "plat_api_token_regenerate" };
         Check("平台菜单种子的内联按钮仅限已登记清单",
             inlinePlatButtonCodes.All(allowedInlinePlatButtons.Contains),
             string.Join(", ", inlinePlatButtonCodes));
@@ -1165,7 +1430,7 @@ internal static class Program
 
         var assemblies = new[]
         {
-            typeof(BaseCore.Base.Application.Controller.UiController).Assembly,
+            typeof(BaseCore.Base.Application.Controller.AuthController).Assembly,
             typeof(BaseCore.Files.Application.FileController).Assembly,
             typeof(BaseCore.Biz.Application.Controller.PlatMenuController).Assembly,
             typeof(BaseCore.Messaging.Application.Controller.MqOutboxController).Assembly,
@@ -1266,7 +1531,7 @@ internal static class Program
     {
         var assemblies = new[]
         {
-            typeof(BaseCore.Base.Application.Controller.UiController).Assembly,
+            typeof(BaseCore.Base.Application.Controller.AuthController).Assembly,
             typeof(BaseCore.Files.Application.FileController).Assembly,
             typeof(BaseCore.Biz.Application.Controller.PlatMenuController).Assembly,
             typeof(BaseCore.Messaging.Application.Controller.MqOutboxController).Assembly,

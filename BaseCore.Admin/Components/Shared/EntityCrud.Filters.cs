@@ -18,6 +18,12 @@ namespace BaseCore.Admin.Components.Shared;
 
 public partial class EntityCrud
 {
+    /// <summary>列设置「编号规则」下拉的候选：编码 → 名称（首次打开列设置时从 SysNumberRule/List 拉取）</summary>
+    private readonly List<KeyValuePair<string, string>> _numberRules = [];
+
+    /// <summary>编号规则候选是否已拉取过（失败时复位，下次打开列设置再试）</summary>
+    private bool _numberRulesLoaded;
+
     /// <summary>
     /// 模糊查询框绑定的列：页面声明的 <see cref="SearchField"/>；
     /// 没声明就退回第一个可见文本列——需求要求“所有网格都默认带一个模糊查询框”，
@@ -262,8 +268,17 @@ public partial class EntityCrud
         "password" => "密码",
         "textarea" => "长文本",
         "select" => "下拉",
+        "custom" => "自定义",
         _ => "文本"
     };
+
+    /// <summary>
+    /// 这一列是不是「派生列」（kind=custom，数据来自接口里的非实体字段）：
+    /// 只显示 <c>CellTemplates</c> 的内容，不能当查询条件、也不能排序——动态条件只认实体上真实存在的列，
+    /// 发了派生字段服务端会 400「不支持的查询字段」。
+    /// </summary>
+    private bool IsCustomColumn(string name)
+        => string.Equals(FieldOf(name)?.Kind, "custom", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>查询格用哪种控件：下拉 / 日期 / 数字输入 / 文本输入</summary>
     private string FilterModeOf(UiFieldDefinition field)
@@ -324,9 +339,18 @@ public partial class EntityCrud
             : new List<KeyValuePair<string, string>>();
     }
 
+    /// <summary>
+    /// 派生列是否被页面显式声明为「可查询」（见 <see cref="FilterableCustomColumns"/>）：
+    /// 声明了的列，查询行照常出输入框，服务端负责把名字翻成子查询。
+    /// </summary>
+    private bool IsFilterableCustomColumn(string name)
+        => FilterableCustomColumns is not null
+           && FilterableCustomColumns.Any(x => string.Equals(x, name, StringComparison.OrdinalIgnoreCase));
+
     /// <summary>这一列是否在查询行里出查询框（列设置里的「查询」开关，默认开）</summary>
     private bool IsColumnFilterEnabled(string name)
-        => _columnPrefs.FirstOrDefault(p => string.Equals(p.Field, name, StringComparison.OrdinalIgnoreCase))?.Filter ?? true;
+        => (!IsCustomColumn(name) || IsFilterableCustomColumn(name))
+           && (_columnPrefs.FirstOrDefault(p => string.Equals(p.Field, name, StringComparison.OrdinalIgnoreCase))?.Filter ?? true);
 
     /// <summary>切换某一列的查询框开关（只影响查询行，不影响列显隐）</summary>
     private async Task SetColumnFilterEnabledAsync(string name, bool enabled)
@@ -349,18 +373,35 @@ public partial class EntityCrud
         StateHasChanged();
     }
 
-    /// <summary>这一列是不是时间列（date/datetime），只有它们能配“按日期/按日期范围”</summary>
-    /// <summary>是不是「日期 + 时间」列——只有这类列才有自定义显示格式</summary>
-    private static bool IsDateTimeColumn(UiFieldDefinition field)
-        => string.Equals(field.Kind, "datetime", StringComparison.OrdinalIgnoreCase);
+    /// <summary>这一列是不是时间列（date/datetime），只有它们能配“按日期/按日期范围”和显示格式</summary>
+    private static bool IsDateColumn(UiFieldDefinition field)
+        => string.Equals(field.Kind, "date", StringComparison.OrdinalIgnoreCase)
+           || string.Equals(field.Kind, "datetime", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>用户给这一列设的日期时间格式（空 = 用系统默认 <see cref="UiFieldCatalog.DefaultDateTimeFormat"/>）</summary>
+    /// <summary>这一列是不是文本列：编号规则只允许绑到文本列（数字/日期/开关列塞流水号没有意义）</summary>
+    private static bool IsTextColumn(UiFieldDefinition? field)
+        => string.Equals(field?.Kind, "text", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>按字段名找定义（列设置里的只读/可编辑判定用）</summary>
+    private UiFieldDefinition? FieldOf(string name)
+        => _allFields.FirstOrDefault(f => string.Equals(f.Name, name, StringComparison.OrdinalIgnoreCase))
+           ?? _fieldCatalog.FirstOrDefault(f => string.Equals(f.Name, name, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>用户给这一列设的日期/时间格式（空 = 用系统默认：date 为 yyyy-MM-dd，datetime 为 yyyy-MM-dd HH:mm:ss）</summary>
     private string? DateFormatOf(string name)
         => _columnPrefs.FirstOrDefault(p => string.Equals(p.Field, name, StringComparison.OrdinalIgnoreCase))?.DateFormat?.Trim();
 
-    /// <summary>设置某列的日期时间显示格式（留空恢复默认）；格式串非法时提示并且不保存</summary>
+    /// <summary>设置某列的日期/时间显示格式（留空恢复默认）；格式串非法时提示并且不保存</summary>
     private async Task SetColumnDateFormatAsync(string name, object? value)
     {
+        // 时间格式是列的统一展示口径，只有管理员能改（非管理员在列设置里只看到只读的生效格式）
+        if (!_isGridAdmin)
+        {
+            Toast.Danger("只有管理员可以修改列的时间格式。");
+            StateHasChanged();
+            return;
+        }
+
         SyncColumnPrefs();
         var pref = _columnPrefs.FirstOrDefault(p => string.Equals(p.Field, name, StringComparison.OrdinalIgnoreCase));
         if (pref is null)
@@ -371,7 +412,7 @@ public partial class EntityCrud
         var format = value?.ToString()?.Trim();
         if (!string.IsNullOrWhiteSpace(format) && !IsValidDateFormat(format))
         {
-            Toast.Danger($"「{format}」不是合法的日期时间格式，常见写法点右侧 ! 查看。");
+            Toast.Danger($"「{format}」不是合法的日期格式，常见写法点右侧 ! 查看。");
             StateHasChanged();
             return;
         }
@@ -427,39 +468,155 @@ public partial class EntityCrud
         }
     }
 
-    /// <summary>日期时间格式的说明与示例（挂在输入框与 ! 按钮的 title 上）</summary>
+    /// <summary>日期/时间格式的说明与示例（挂在输入框与 ! 按钮的 title 上）</summary>
     private string DateFormatHelpText(string name)
     {
         var effective = EffectiveDateFormatOf(name);
         var sample = TryFormatDateNow(effective, out var text) ? text : "格式不合法";
-        return $"日期时间显示格式：{effective}\n当前效果：{sample}\n例：yyyy-MM-dd HH:mm:ss → 2026-11-06 21:17:35；yyyy/MM/dd HH:mm → 2026/11/06 21:17；MM-dd HH:mm:ss → 11-06 21:17:35；yyyy年MM月dd日 → 2026年11月06日\n留空 = 默认 {UiFieldCatalog.DefaultDateTimeFormat}";
+        _ = EffectiveDateFormatOf(name, out var isDateOnly);
+        var fallback = isDateOnly ? UiFieldCatalog.DefaultDateFormat : UiFieldCatalog.DefaultDateTimeFormat;
+        return $"日期显示格式：{effective}\n当前效果：{sample}\n例：yyyy-MM-dd → 2026-11-06；yyyy/MM/dd → 2026/11/06；yyyy-MM-dd HH:mm:ss → 2026-11-06 21:17:35；MM-dd HH:mm → 11-06 21:17\n留空 = 默认 {fallback}";
     }
 
-    /// <summary>当前生效的时间格式（用户没设过就用默认）</summary>
+    /// <summary>当前生效的日期/时间格式（用户没设过就用该列类型的默认值）</summary>
     private string EffectiveDateFormatOf(string name)
+        => EffectiveDateFormatOf(name, out _);
+
+    /// <summary>当前生效的格式；<paramref name="isDateOnly"/> 表明这一列是纯日期列（默认 yyyy-MM-dd）</summary>
+    private string EffectiveDateFormatOf(string name, out bool isDateOnly)
     {
+        var field = _allFields.FirstOrDefault(f => string.Equals(f.Name, name, StringComparison.OrdinalIgnoreCase))
+                    ?? _fieldCatalog.FirstOrDefault(f => string.Equals(f.Name, name, StringComparison.OrdinalIgnoreCase));
+        isDateOnly = string.Equals(field?.Kind, "date", StringComparison.OrdinalIgnoreCase);
+
         var current = DateFormatOf(name);
-        return string.IsNullOrWhiteSpace(current) ? UiFieldCatalog.DefaultDateTimeFormat : current!;
+        if (!string.IsNullOrWhiteSpace(current))
+        {
+            return current!;
+        }
+
+        return isDateOnly ? UiFieldCatalog.DefaultDateFormat : UiFieldCatalog.DefaultDateTimeFormat;
     }
 
     /// <summary>格式示例（整块列设置只放一个 !，这里同时给 title 和点开的提示用）</summary>
     private const string DateFormatExamplesTitle =
-        "时间格式示例：yyyy-MM-dd HH:mm:ss → 2026-11-06 21:17:35；yyyy/MM/dd HH:mm → 2026/11/06 21:17；MM-dd HH:mm:ss → 11-06 21:17:35；yyyy年MM月dd日 → 2026年11月06日。留空 = 默认 yyyy-MM-dd HH:mm:ss";
+        "日期格式示例：yyyy-MM-dd → 2026-11-06；yyyy/MM/dd → 2026/11/06；yyyy-MM-dd HH:mm:ss → 2026-11-06 21:17:35；MM-dd HH:mm → 11-06 21:17。留空 = 默认（日期列 yyyy-MM-dd，日期时间列 yyyy-MM-dd HH:mm:ss）";
 
     /// <summary>点表头的「!」：列出常用写法与它们在同一时刻的效果（不再每行一个按钮）</summary>
     private void ShowDateFormatExamples()
     {
-        Toast.Success("时间格式写法（同一时刻 2026-11-06 21:17:35）：" +
+        Toast.Success("日期格式写法（同一时刻 2026-11-06 21:17:35）：" +
+                      "yyyy-MM-dd → 2026-11-06；" +
+                      "yyyy/MM/dd → 2026/11/06；" +
                       "yyyy-MM-dd HH:mm:ss → 2026-11-06 21:17:35；" +
-                      "yyyy/MM/dd HH:mm → 2026/11/06 21:17；" +
-                      "MM-dd HH:mm:ss → 11-06 21:17:35；" +
-                      "yyyy年MM月dd日 → 2026年11月06日；" +
-                      $"留空 = 默认 {UiFieldCatalog.DefaultDateTimeFormat}。");
+                      "MM-dd HH:mm → 11-06 21:17；" +
+                      $"留空 = 默认（日期列 {UiFieldCatalog.DefaultDateFormat}，日期时间列 {UiFieldCatalog.DefaultDateTimeFormat}）。");
     }
 
-    private static bool IsDateColumn(UiFieldDefinition field)
+    /// <summary>日期格式输入框的占位提示：按列类型给出各自的默认格式</summary>
+    private static string DateFormatPlaceholderOf(UiFieldDefinition field)
         => string.Equals(field.Kind, "date", StringComparison.OrdinalIgnoreCase)
-           || string.Equals(field.Kind, "datetime", StringComparison.OrdinalIgnoreCase);
+            ? UiFieldCatalog.DefaultDateFormat
+            : UiFieldCatalog.DefaultDateTimeFormat;
+
+    /// <summary>这一列绑定的流水号规则编码（空 = 不自动取号）</summary>
+    private string? NumberRuleOf(string name)
+        => _columnPrefs.FirstOrDefault(p => string.Equals(p.Field, name, StringComparison.OrdinalIgnoreCase))?.NumberRule?.Trim();
+
+    /// <summary>「编号规则」下拉的选项；已绑定但不在前 200 条里的规则也补一项，避免下拉显示成“未绑定”</summary>
+    private IEnumerable<KeyValuePair<string, string>> NumberRuleChoicesOf(string name)
+    {
+        var current = NumberRuleOf(name);
+        foreach (var item in _numberRules)
+        {
+            yield return item;
+        }
+
+        if (!string.IsNullOrWhiteSpace(current)
+            && !_numberRules.Any(x => string.Equals(x.Key, current, StringComparison.OrdinalIgnoreCase)))
+        {
+            yield return new KeyValuePair<string, string>(current!, current + "（未在列表中）");
+        }
+    }
+
+    /// <summary>设置某列绑定的流水号规则（留空 = 解绑）；下拉选的是规则编码</summary>
+    private async Task SetColumnNumberRuleAsync(string name, string? code)
+    {
+        // 编号规则决定新增时自动取号，属于管理员配置；非文本列塞流水号没有意义
+        if (!_isGridAdmin)
+        {
+            Toast.Danger("只有管理员可以配置列的编号规则。");
+            StateHasChanged();
+            return;
+        }
+
+        if (!IsTextColumn(FieldOf(name)))
+        {
+            Toast.Danger("只有文本类型的列可以绑定编号规则。");
+            StateHasChanged();
+            return;
+        }
+
+        SyncColumnPrefs();
+        var pref = _columnPrefs.FirstOrDefault(p => string.Equals(p.Field, name, StringComparison.OrdinalIgnoreCase));
+        if (pref is null)
+        {
+            return;
+        }
+
+        pref.NumberRule = string.IsNullOrWhiteSpace(code) ? null : code!.Trim().ToUpperInvariant();
+        await SavePrefsAsync();
+        StateHasChanged();
+    }
+
+    /// <summary>列设置里「编号规则」下拉的候选（首次打开列设置时拉一次）</summary>
+    private async Task EnsureNumberRulesAsync()
+    {
+        if (_numberRulesLoaded)
+        {
+            return;
+        }
+
+        _numberRulesLoaded = true;
+        try
+        {
+            var body = new Dictionary<string, object?>
+            {
+                ["pageIndex"] = 1,
+                ["pageSize"] = 200,
+                ["queryParams"] = new Dictionary<string, object?> { ["filedParams"] = Array.Empty<object>() }
+            };
+            var result = await Api.PostAsync<UiPagedResult<Dictionary<string, JsonElement>>>("/api/SysNumberRule/List", body);
+            if (!result.Succeeded || result.Data?.Datas is null)
+            {
+                _numberRulesLoaded = false;
+                return;
+            }
+
+            _numberRules.Clear();
+            foreach (var item in result.Data.Datas)
+            {
+                if (!TryGet(item, "code", out var codeValue))
+                {
+                    continue;
+                }
+
+                var code = UiFieldCatalog.RawOf(codeValue);
+                if (string.IsNullOrWhiteSpace(code))
+                {
+                    continue;
+                }
+
+                var title = TryGet(item, "name", out var nameValue) ? UiFieldCatalog.RawOf(nameValue) : null;
+                _numberRules.Add(new KeyValuePair<string, string>(code!, string.IsNullOrWhiteSpace(title) ? code! : title!));
+            }
+        }
+        catch (Exception)
+        {
+            // 规则列表拉不到就只显示“不绑定”，不影响列设置本身
+            _numberRulesLoaded = false;
+        }
+    }
 
     /// <summary>时间列的查询方式：<c>date</c>=按单个日期（默认），<c>range</c>=按日期范围</summary>
     private string DateModeOf(string name)
@@ -531,6 +688,71 @@ public partial class EntityCrud
         _pageIndex = 1;
         await LoadAsync();
         StateHasChanged();
+    }
+
+    /// <summary>
+    /// 外部带进来的定位参数（消息通知、书签、其它页面跳转）：<c>?userCode=xxx&amp;status=1</c>。
+    /// 参数名按「列字段名」匹配，命中就写进表头查询行并重新查一次；不认识的名字直接忽略，
+    /// 不把无关键混进后端过滤条件。链接里的 <c>{字段}</c> 消息模板占位符由服务端渲染后替换成实际值。
+    /// </summary>
+    private Task<bool> ApplyDeepLinkFiltersAsync()
+    {
+        if (_allFields.Count == 0)
+        {
+            return Task.FromResult(false);
+        }
+
+        var query = new Uri(Navigation.Uri).Query;
+        if (string.IsNullOrWhiteSpace(query) || query.Length <= 1)
+        {
+            return Task.FromResult(false);
+        }
+
+        var applied = false;
+        foreach (var pair in query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var parts = pair.Split('=', 2);
+            var key = Uri.UnescapeDataString(parts[0].Replace("+", " ")).Trim();
+            var value = parts.Length > 1 ? Uri.UnescapeDataString(parts[1].Replace("+", " ")).Trim() : string.Empty;
+            if (string.IsNullOrWhiteSpace(key) || string.IsNullOrWhiteSpace(value))
+            {
+                continue;
+            }
+
+            // 定位关键字：有些页面（租户审核等）只认 InitialKeyword，这里一并兼容
+            if (string.Equals(key, "keyword", StringComparison.OrdinalIgnoreCase))
+            {
+                _keyword = value;
+                applied = true;
+                continue;
+            }
+
+            var field = _allFields.FirstOrDefault(x => string.Equals(x.Name, key, StringComparison.OrdinalIgnoreCase));
+            if (field is null)
+            {
+                continue;
+            }
+
+            // 命中「模糊查询框绑定的列」（页面 SearchField / 第一个文本列）时填进模糊框，
+            // 而不是塞进表头查询行——两者后端都会拼 like，但用户看到的是模糊框里的值。
+            if (string.Equals(field.Name, FuzzyFieldName, StringComparison.OrdinalIgnoreCase))
+            {
+                _keyword = value;
+                applied = true;
+                continue;
+            }
+
+            _columnFilters[field.Name] = value;
+            applied = true;
+        }
+
+        if (applied)
+        {
+            _pageIndex = 1;
+            _restoredFromTabCache = false;
+        }
+
+        return Task.FromResult(applied);
     }
 
     /// <summary>日期范围查询：结束日期变化，清空即取消该侧限制，然后从第一页重查</summary>
@@ -668,12 +890,7 @@ public partial class EntityCrud
                 if (DateTime.TryParse(startText, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var startDay)
                     && DateTime.TryParse(endText, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var endDay))
                 {
-                    filters.Add(new Dictionary<string, object?>
-                    {
-                        ["filedName"] = name,
-                        ["filedValue"] = $"{startDay:yyyy-MM-dd HH:mm:ss}|{endDay.AddDays(1):yyyy-MM-dd HH:mm:ss}",
-                        ["conditionalType"] = 17
-                    });
+                    AddFieldParam(filters, name, $"{startDay:yyyy-MM-dd HH:mm:ss}|{endDay.AddDays(1):yyyy-MM-dd HH:mm:ss}", 17);
                 }
 
                 continue;
@@ -688,32 +905,17 @@ public partial class EntityCrud
             {
                 case "number":
                 case "select":
-                    filters.Add(new Dictionary<string, object?>
-                    {
-                        ["filedName"] = name,
-                        ["filedValue"] = text,
-                        ["conditionalType"] = 0
-                    });
+                    AddFieldParam(filters, name, text, 0);
                     break;
                 case "date":
                     if (DateTime.TryParse(text, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var day))
                     {
                         // 单日筛选 = [当天 00:00:00, 次日 00:00:00)
-                        filters.Add(new Dictionary<string, object?>
-                        {
-                            ["filedName"] = name,
-                            ["filedValue"] = $"{day:yyyy-MM-dd HH:mm:ss}|{day.AddDays(1):yyyy-MM-dd HH:mm:ss}",
-                            ["conditionalType"] = 17
-                        });
+                        AddFieldParam(filters, name, $"{day:yyyy-MM-dd HH:mm:ss}|{day.AddDays(1):yyyy-MM-dd HH:mm:ss}", 17);
                     }
                     break;
                 default:
-                    filters.Add(new Dictionary<string, object?>
-                    {
-                        ["filedName"] = name,
-                        ["filedValue"] = text,
-                        ["conditionalType"] = 1
-                    });
+                    AddFieldParam(filters, name, text, 1);
                     break;
             }
         }
@@ -725,12 +927,7 @@ public partial class EntityCrud
 
         var start = _createdFrom ?? "1900-01-01";
         var end = _createdTo ?? "2999-12-31";
-        filters.Add(new Dictionary<string, object?>
-        {
-            ["filedName"] = "createdTime",
-            ["filedValue"] = $"{start} 00:00:00|{end} 23:59:59",
-            ["conditionalType"] = 17
-        });
+        AddFieldParam(filters, "createdTime", $"{start} 00:00:00|{end} 23:59:59", 17);
     }
 
     /// <summary>拉某个数据字典类型的候选项（字典项 Value 当值、Name 当文本）；命中会话缓存时不发请求</summary>

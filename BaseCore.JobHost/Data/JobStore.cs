@@ -295,7 +295,7 @@ public sealed class JobStore
         CancellationToken cancellationToken = default)
     {
         pageIndex = pageIndex < 1 ? 1 : pageIndex;
-        pageSize = pageSize is < 1 or > 200 ? 20 : pageSize;
+        pageSize = pageSize is < 1 or > 200 ? 15 : pageSize;
         var text = (keyword ?? string.Empty).Trim();
 
         var query = Db.Queryable<SysJob>()
@@ -499,6 +499,14 @@ public sealed class JobStore
             }
         }
 
+        // 平台身份新增任务必须写明归属租户。不写的话 targetTenant 会落到平台自身的 PLATFORM，
+        // 而各租户的列表都按自己的租户过滤，这条任务从此谁都看不到（只有平台「全部租户」视角能看见），
+        // 等于把配置写丢了。编辑沿用的是原行的租户，不受这条限制。
+        if (platform && !isEdit && string.IsNullOrWhiteSpace((request.TenantId ?? string.Empty).Trim()))
+        {
+            return (false, "平台身份新增任务时必须填写租户编码：留空会记到平台自身（PLATFORM），各租户都看不到。");
+        }
+
         if (string.IsNullOrWhiteSpace(targetTenant))
         {
             return (false, "租户编码不能为空！");
@@ -677,19 +685,33 @@ public sealed class JobStore
         }
     }
 
-    /// <summary>执行前置「执行中」，顺带记下开始时间（失败只记日志，不影响执行）。</summary>
-    public async Task MarkRunningAsync(decimal id, DateTime startedAt, CancellationToken cancellationToken = default)
+    /// <summary>
+    /// 抢占「执行中」：只有当前不是执行中（<c>RUNNINGSTATUS = 0</c>）才算抢到，顺带记下开始时间。
+    /// </summary>
+    /// <remarks>
+    /// 这条带条件的 UPDATE 就是并发闸门：定时触发与「立即执行」可能同时落到同一个任务上，
+    /// 抢不到说明上一次还没跑完，调用方必须跳过本次（界面显示「执行中」）。
+    /// 进程被强杀残留的 1 由 <see cref="ResetRunningAsync"/> 在调度服务启动时复位。
+    /// </remarks>
+    /// <param name="id">任务主键</param>
+    /// <param name="startedAt">本次开始时间</param>
+    /// <param name="cancellationToken">取消令牌</param>
+    /// <returns>抢到返回 true；正在执行中、任务不存在或写库失败返回 false（失败即不执行）。</returns>
+    public async Task<bool> TryMarkRunningAsync(decimal id, DateTime startedAt, CancellationToken cancellationToken = default)
     {
         try
         {
-            await Db.Updateable<SysJob>()
+            var rows = await Db.Updateable<SysJob>()
                 .SetColumns(x => new SysJob { RuntimeStatus = 1, RunningSince = startedAt })
-                .Where(x => x.Id == id && !x.IsDeleted)
+                .Where(x => x.Id == id && !x.IsDeleted && x.RuntimeStatus == 0)
                 .ExecuteCommandAsync(cancellationToken);
+
+            return rows > 0;
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "写入「执行中」状态失败：{JobId}", id);
+            return false;
         }
     }
 

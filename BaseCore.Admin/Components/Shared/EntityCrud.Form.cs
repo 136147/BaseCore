@@ -32,6 +32,12 @@ public partial class EntityCrud
     private void SetValue(string name, string? value) => FormValues[name] = string.IsNullOrWhiteSpace(value) ? null : value;
 
     /// <summary>
+    /// 手机号 / 邮箱列的即时校验错误（边输入边算，不用等点保存）：留空返回 null，格式不对返回给用户看的文案。
+    /// </summary>
+    private string? FieldError(UiFieldDefinition field)
+        => UiFormValidation.Validate(field.Name, field.Title, ValueOf(field.Name));
+
+    /// <summary>
     /// 日期/时间控件的显示值：行数据里是 ISO 串（2026-11-03T00:00:00），
     /// 但 <c>input type="date"</c> 只认真 <c>yyyy-MM-dd</c>、<c>datetime-local</c> 只认 <c>yyyy-MM-ddTHH:mm</c>，
     /// 直接塞 ISO 串会被浏览器判成空值（这就是以前“有效期改不了/显示为空”的原因之一）。
@@ -109,7 +115,7 @@ public partial class EntityCrud
             _formFields.Add(new UiFieldDefinition
             {
                 Name = field.Key,
-                Title = UiFieldCatalog.TitleOf(field.Key),
+                Title = MetaTitleOf(field.Key),
                 Kind = UiFieldCatalog.GuessKind(field.Value),
                 Options = UiFieldCatalog.ParseOptions(LabelOf(field.Key))
             });
@@ -121,19 +127,60 @@ public partial class EntityCrud
     /// <summary>
     /// 编辑弹窗里应该显示的字段：标了「仅编辑」（字段规格第 7 段写 edit）的字段在新增时不出现，
     /// 例如新增用户不填密码——密码由后端取「系统配置 / 平台配置」里的默认密码。
+    /// 标了显示条件（第 9 段 <c>show:type=2</c>）的字段再按当前表单值过滤，例如「记录操作日志」只在按钮类型下出现。
     /// </summary>
     private IEnumerable<UiFieldDefinition> VisibleFormFields(IEnumerable<UiFieldDefinition> fields)
     {
-        return _editingId is null ? fields.Where(x => !x.EditOnly) : fields;
+        var editable = _editingId is null ? fields.Where(x => !x.EditOnly) : fields;
+        return editable.Where(x => UiFieldCatalog.IsVisibleFor(x, FormValueOf));
     }
 
-    private async Task OpenFormAsync(Dictionary<string, JsonElement>? row)
+    /// <summary>
+    /// 取表单当前值（供条件显示判断）。
+    /// </summary>
+    private string? FormValueOf(string name) => ValueOf(name);
+
+    /// <summary>
+    /// 顶部「新增」按钮：页面给了 <see cref="OnAddClick"/> 就交给页面（如打印模板跳设计器），
+    /// 否则走内置的新增表单弹窗。文案见 <see cref="AddText"/>。
+    /// </summary>
+    private async Task OnAddButtonClickAsync()
+    {
+        if (OnAddClick.HasDelegate)
+        {
+            await OnAddClick.InvokeAsync();
+            return;
+        }
+
+        await OpenFormAsync(null);
+    }
+
+    /// <summary>
+    /// 以某一行为模板打开「新增」弹窗（操作列的「复制」用）。
+    /// </summary>
+    /// <remarks>
+    /// 主键不继承（保存走的是「新增」接口，带上主键就变成覆盖源记录），可见字段按源行预填，
+    /// 页面在 <paramref name="adjust"/> 里改编码、名称这类「不能和源记录一模一样」的字段。
+    /// 列表里被打码的字段（如授权令牌）必须留空：掩码不是真实值，直接提交会把「******」存进库，
+    /// 真实值由后端按提交的 copyFromId 从源记录继承。
+    /// </remarks>
+    /// <param name="row">源行（列表接口返回的那一条）</param>
+    /// <param name="adjust">预填之后的页面级调整（新编码、名称加「-副本」等）</param>
+    public async Task OpenCopyFormAsync(Dictionary<string, JsonElement> row, Action<Dictionary<string, string?>>? adjust = null)
+    {
+        await OpenFormAsync(row, asCopy: true);
+        adjust?.Invoke(FormValues);
+    }
+
+    private async Task OpenFormAsync(Dictionary<string, JsonElement>? row, bool asCopy = false)
     {
         FormValues.Clear();
         _multiTouched.Clear();
         _multiValues.Clear();
         _error = null;
-        _editingId = row is null ? null : IdOf(row);
+        _editingId = row is null || asCopy ? null : IdOf(row);
+        // 来源主键要按数字带给后端（decimal?），不是行字符串
+        _copyFromId = row is not null && asCopy && decimal.TryParse(IdOf(row), out var copyId) ? copyId : null;
         _formOpen = true;
 
         // 每次打开新增/编辑弹窗都回到默认「交互关闭」勾选状态
@@ -180,6 +227,44 @@ public partial class EntityCrud
             FormValues[field.Name] = DefaultSwitchOn(field.Name) ? "true" : "false";
         }
 
+        // 「列设置 → 编号规则」绑定的列：新增时自动取一个号填进去（编辑时保留原值，不消耗号码）。
+        // 只填还空着的字段：页面用 FixedFilters 预置的上级/分类值不能被覆盖。
+        // 只认文本列：列设置里也只允许给文本列绑规则，老偏好里残留的非文本绑定在这里兜住。
+        if (row is null)
+        {
+            foreach (var field in fields.Where(x => string.Equals(x.Kind, "text", StringComparison.OrdinalIgnoreCase)))
+            {
+                var ruleCode = NumberRuleOf(field.Name);
+                if (string.IsNullOrWhiteSpace(ruleCode) || !string.IsNullOrWhiteSpace(ValueOf(field.Name)))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    var generated = await Api.PostAsync<NumberSequenceOutDto>("/api/SysNumberRule/Generate", new Dictionary<string, object?>
+                    {
+                        ["code"] = ruleCode,
+                        ["count"] = 1
+                    });
+                    var number = generated.Data?.Numbers?.FirstOrDefault() ?? generated.Data?.StartNumber;
+                    if (generated.Succeeded && !string.IsNullOrWhiteSpace(number))
+                    {
+                        SetValue(field.Name, number);
+                    }
+                    else
+                    {
+                        Toast.Danger($"「{field.Title}」自动取号失败：{generated.Message ?? "流水号规则未返回号码"}");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    // 取号失败不阻塞新增：字段留空，用户自己填（必填时保存会提示）
+                    Toast.Danger($"「{field.Title}」自动取号失败：{ex.Message}");
+                }
+            }
+        }
+
         foreach (var field in fields.Where(x => x.Source is not null && (x.Kind == "multiselect" || x.Kind == "select")))
         {
             await EnsureMultiOptionsAsync(field);
@@ -206,6 +291,13 @@ public partial class EntityCrud
                 }
 
                 _multiValues[pair.Key] = new HashSet<string>(pair.Value, StringComparer.OrdinalIgnoreCase);
+
+                // 复制时把源记录的关联也带过去：平时「没动过 = 不提交」，复制新增若同样不提交，
+                // 新记录的角色/权限这类关联就全丢了（用户以为复制成功了，实际是个空壳）。
+                if (asCopy)
+                {
+                    _multiTouched.Add(pair.Key);
+                }
             }
         }
     }
@@ -316,8 +408,15 @@ public partial class EntityCrud
     {
         _formOpen = false;
         _editingId = null;
+        _copyFromId = null;
         _error = null;
     }
+
+    /// <summary>该字段是否「留空 = 保持原值」（见 KeepEmptyFields；密码列始终如此）</summary>
+    private bool KeepsEmptyField(string name)
+        => IsPasswordField(name)
+           || (KeepEmptyFields is { Length: > 0 } names
+               && Array.Exists(names, item => string.Equals(item, name, StringComparison.OrdinalIgnoreCase)));
 
     private async Task SaveAsync()
     {
@@ -342,9 +441,30 @@ public partial class EntityCrud
             return;
         }
 
+        // 邮箱 / 手机号这类列再走一遍格式校验：留空表示不填（这些列允许为空），填了才检查格式。
+        // 规则按列名识别（见 UiFormValidation.RuleOf），所以各页面不用逐页写校验代码。
+        var invalid = fields
+            .Where(field => field.Kind is "text" or "textarea")
+            .Select(field =>
+            {
+                FormValues.TryGetValue(field.Name, out var text);
+                return UiFormValidation.Validate(field.Name, field.Title, text);
+            })
+            .Where(message => message is not null)
+            .Select(message => message!)
+            .ToList();
+        if (invalid.Count > 0)
+        {
+            _error = string.Join("；", invalid);
+            return;
+        }
+
         _saving = true;
 
         var payload = new Dictionary<string, object?>();
+        // 真正提交了值的列名：后端据此把「显式传上来的空串 / 0 / false」原样写库（见 __fields 查询参数），
+        // 否则补丁更新会把它们当默认值跳过——「清空手机号」「数据范围选回随角色(0)」都保存不进去。
+        var submitted = new List<string>();
         foreach (var field in fields)
         {
             FormValues.TryGetValue(field.Name, out var text);
@@ -360,25 +480,49 @@ public partial class EntityCrud
                     ? values.Select(v => decimal.TryParse(v, out var number) ? (object)number : v).ToList()
                     : new List<object>();
                 payload[field.Name] = picked;
+                submitted.Add(field.Name);
                 continue;
             }
 
             var value = UiFieldCatalog.ToJsonValue(text, field.Kind);
             if (value is null && !field.Required)
             {
+                // 文本字段「清空」要真的落库：更新是补丁语义，null 会被跳过、只有空串才会写库。
+                // 密码/凭据这类「留空 = 沿用原值」的字段保持不提交（见 KeepEmptyFields）。
+                if (field.Kind is "text" or "textarea" && !KeepsEmptyField(field.Name))
+                {
+                    payload[field.Name] = string.Empty;
+                    submitted.Add(field.Name);
+                }
+
                 continue;
             }
 
             payload[field.Name] = value;
+            submitted.Add(field.Name);
         }
 
         var isEdit = !string.IsNullOrWhiteSpace(_editingId);
+        // 先记下这次改的是哪一行：下面「交互关闭」会把 _editingId 清空，刷新完就不知道该选回谁了
+        var editedId = _editingId;
         if (isEdit)
         {
             payload[IdField] = decimal.TryParse(_editingId, out var id) ? id : _editingId;
         }
+        else if (_copyFromId is > 0)
+        {
+            // 「复制」新增：把来源主键带给后端，它据此继承列表里不显示的字段（如接口令牌明文）
+            payload["copyFromId"] = _copyFromId.Value;
+        }
 
         var path = $"/api/{Controller}/{(isEdit ? UpdateAction : AddAction)}";
+        if (isEdit && submitted.Count > 0)
+        {
+            // 把「表单里真正提交了值的列」告诉后端：更新是补丁语义，空串和 0/false 会被当默认值跳过，
+            // 后端对这批列按提交值再写一次，这样任何网格页的「清空文本」「下拉选回默认项」都能落库。
+            path += "?__fields=" + Uri.EscapeDataString(string.Join(',', submitted));
+        }
+
         try
         {
             var result = await Api.PostAsync<bool>(path, payload);
@@ -402,6 +546,12 @@ public partial class EntityCrud
                 // 新增的行按默认排序（主键倒序）落在第一页：停在原地会让人以为“没加成功”
                 _pageIndex = 1;
             }
+
+            // 刷新完要选中哪一行，在刷新前定下来：
+            //  · 编辑 → 选回刚才改的那一行（弹窗一关，用户要能一眼看到自己动的是哪条）；
+            //  · 新增 → 清掉旧选中，让刷新后的「接选中」逻辑落到第一页第一行（主键倒序 = 新行）。
+            // 两个分支都由 LoadAsync 里的 RestoreSelectionAsync 收口，这里不重复写选中代码。
+            _selectedRowKey = isEdit ? editedId : null;
 
             // 等 200ms 再刷新：服务端刚提交的事务/缓存失效要先落地，否则查回来还是旧数据
             await DelayRefreshAsync();
@@ -480,6 +630,13 @@ public partial class EntityCrud
                 _pageIndex--;
             }
 
+            // 删掉的正是当前选中行：选中一起作废，交给刷新后的「接选中」逻辑重新落点
+            // （还在的行就选它、第一页选第一行、一行都不剩就通知父组件清空子表）
+            if (string.Equals(_selectedRowKey, id, StringComparison.OrdinalIgnoreCase))
+            {
+                _selectedRowKey = null;
+            }
+
             // 删完等 200ms 再刷新：删除事务提交、缓存失效都需要一点时间
             await DelayRefreshAsync();
             await LoadAsync();
@@ -530,6 +687,18 @@ public partial class EntityCrud
         _detailRow = row;
         _detailOpen = true;
 
+        // 字典列（动作 / 结果 / 渠道…）的中文文案来自 _dictOptions；页面首帧的批量预取可能还没回来，
+        // 这时直接按原值算，详情里就会出现 preview 这种英文码，和列表上的「预览」对不上。
+        // 先把本页所有 dict: 编码补进缓存，再算行文本。
+        foreach (var field in _allFields.Where(x => !string.IsNullOrWhiteSpace(x.DictType)))
+        {
+            await EnsureDictOptionsAsync(field.DictType);
+        }
+
+        // 先按现有数据算一遍行，弹窗立刻可见；人名翻译完再重算一次（创建人/修改人从 ID 换成姓名）
+        BuildDetailItems();
+        StateHasChanged();
+
         var ids = new List<decimal>();
         foreach (var pair in new[] { ("createdBy", "createdId"), ("updatedBy", "updatedId") })
         {
@@ -553,6 +722,7 @@ public partial class EntityCrud
         StateHasChanged();
         await EnsureUserNamesAsync(ids);
         _detailNamesLoading = false;
+        BuildDetailItems();
         StateHasChanged();
     }
 
@@ -560,6 +730,213 @@ public partial class EntityCrud
     {
         _detailOpen = false;
         _detailRow = null;
+        _detailItems = new List<DetailItem>();
+    }
+
+    /// <summary>详情弹窗里的一行：字段名（<c>data-detail</c>）、标题、展示文本、是否按长文本渲染</summary>
+    private sealed record DetailItem(string Key, string Label, string Text, bool Long);
+
+    /// <summary>详情弹窗的行（打开时算好，渲染直接复用）</summary>
+    private List<DetailItem> _detailItems = new();
+
+    /// <summary>这几列不放进「基本信息」：创建/修改的时间与人员统一放最后，按审计字段的格式渲染</summary>
+    private static readonly HashSet<string> DetailAuditColumns = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "createdTime", "updatedTime", "createdBy", "updatedBy", "createdId", "updatedId"
+    };
+
+    /// <summary>接口里带出来、但对排查没用的内部列：详情里不摊（否则每行都是 att1/num1/rowIndex 这类噪声）</summary>
+    private static readonly HashSet<string> DetailSkipColumns = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "isDeleted", "rowIndex", "salt", "version", "children",
+        "att1", "att2", "att3", "num1", "num2", "num3", "date1", "date2", "date3"
+    };
+
+    /// <summary>JSON 还原时保留中文（默认编码器会把中文重新转成 \uXXXX，长报文就没法看了）</summary>
+    private static readonly JsonSerializerOptions DetailJsonOptions = new()
+    {
+        WriteIndented = true,
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
+
+    /// <summary>超过这个长度、或带换行的值按长文本渲染（等宽 + 定高滚动 + 复制）</summary>
+    private const int DetailLongTextThreshold = 120;
+
+    /// <summary>
+    /// 组装详情弹窗的内容：页面声明的列（含列设置里被隐藏的）按列顺序在前，
+    /// 接口额外返回、表格里没声明的字段（如打印参数 JSON、完整地址、堆栈）排在后面，
+    /// 最后是审计字段。长文本一律定高滚动——日志里的报文/参数动辄几千字符，直接铺开会把弹窗顶穿。
+    /// </summary>
+    private void BuildDetailItems()
+    {
+        _detailItems = new List<DetailItem>();
+        var row = _detailRow;
+        if (row is null)
+        {
+            return;
+        }
+
+        var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var field in _allFields)
+        {
+            if (!used.Add(field.Name) || DetailAuditColumns.Contains(field.Name) || HiddenInDetail(field.Name))
+            {
+                continue;
+            }
+
+            // Cell 与列表单元格同一套格式化：字典列出中文、日期列按列设置、页面自定义格式也都生效
+            AddDetailItem(field.Name, TitleOf(field), Cell(row, field));
+        }
+
+        // 表格没声明的字段：日志页刻意不把 params / 报文 / 完整地址摊进列，详情里必须能看到。
+        // 字典序不重排，保持接口返回顺序（JsonElement 字典按 JSON 属性顺序），排查时和接口响应对得上。
+        //
+        // 公共内部列（id / mstId / tenantId / orgId / 审计与 att/num/date 扩展列）一律不摊：
+        // 它们是雪花主键和租户编码，对看详情的使用者没有意义（参数/报文/堆栈照旧显示，
+        // 那些列不在 InternalColumns 里）。页面想把业务列（如平台页的「归属」）显示出来，
+        // 只要在列规格里声明它——声明过的列走上面那段循环，不受这里影响。
+        foreach (var pair in row)
+        {
+            if (DetailAuditColumns.Contains(pair.Key) || DetailSkipColumns.Contains(pair.Key)
+                || HiddenInDetail(pair.Key) || UiFieldCatalog.IsInternal(pair.Key))
+            {
+                continue;
+            }
+
+            var text = TextOfValue(pair.Value);
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                continue;
+            }
+
+            // actionText / resultText / statusText 这种「服务端算好的文案列」：页面的原始列
+            // （action/result/status）已经在上面显示过，详情里再来一遍只是重复。
+            // 两种判据都认：原始列名在已展示集合里；或者这行文案与已展示的某个值一模一样
+            //（打印日志的 resultText 对应的是 success 列，基名对不上，只能比文本）。
+            if (pair.Key.EndsWith("Text", StringComparison.OrdinalIgnoreCase) && pair.Key.Length > 4)
+            {
+                var baseName = pair.Key[..^4];
+                if (used.Contains(baseName)
+                    || _detailItems.Any(x => string.Equals(x.Text, text, StringComparison.Ordinal)))
+                {
+                    continue;
+                }
+            }
+
+            if (!used.Add(pair.Key))
+            {
+                continue;
+            }
+
+            AddDetailItem(pair.Key, MetaTitleOf(pair.Key), text);
+        }
+
+        AddAuditDetailItem("createdTime", TitleOfName("createdTime", "创建时间"), FormatTime(row, "createdTime"));
+        AddAuditPersonDetailItem("createdBy", TitleOfName("createdBy", "创建人"), FormatPerson(row, "createdBy", "createdId"));
+        AddAuditPersonDetailItem("updatedBy", TitleOfName("updatedBy", "修改人"), FormatPerson(row, "updatedBy", "updatedId"));
+        AddAuditDetailItem("updatedTime", TitleOfName("updatedTime", "修改时间"), FormatTime(row, "updatedTime"));
+    }
+
+    /// <summary>页面声明过这一列就用页面标题（可能是用户在列设置里改过的），否则用内置中文名</summary>
+    private string TitleOfName(string name, string fallback)
+    {
+        var field = _allFields.FirstOrDefault(x => string.Equals(x.Name, name, StringComparison.OrdinalIgnoreCase));
+        return field is not null ? TitleOf(field) : fallback;
+    }
+
+    /// <summary>页面用 <see cref="DetailHidden"/> 点名「详情里不要」的字段（业务重复列，不是内部列）</summary>
+    private bool HiddenInDetail(string name)
+        => DetailHidden.Any(x => string.Equals(x, name, StringComparison.OrdinalIgnoreCase));
+
+    private void AddAuditDetailItem(string key, string label, string text)
+    {
+        if (string.IsNullOrWhiteSpace(text) || text == "—")
+        {
+            return;
+        }
+
+        AddDetailItem(key, label, text);
+    }
+
+    /// <summary>
+    /// 创建人 / 修改人这两行**始终出现**：解析不到名字（历史数据只留了主键、账号已被删）时显示「—」，
+    /// 而不是整行消失。同一个弹窗里有的行有审计人、有的行没有，看起来就像功能缺失。
+    /// </summary>
+    private void AddAuditPersonDetailItem(string key, string label, string text)
+        => AddDetailItem(key, label, string.IsNullOrWhiteSpace(text) ? "—" : text);
+
+    private void AddDetailItem(string key, string label, string text)
+    {
+        // 布尔列在接口里就是 true/false（JsonElement 的 ToString() 给出 True/False），
+        // 表格里靠字典显示成中文，详情没有字典可用，这里统一成 是/否——
+        // 否则「是否启用」「渠道位标记」这类字段在详情里全是英文 True/False。
+        var readable = text switch
+        {
+            "True" or "true" => "是",
+            "False" or "false" => "否",
+            _ => text
+        };
+
+        var value = string.IsNullOrEmpty(readable) ? "—" : PrettyJson(readable);
+        var isLong = value.Length > DetailLongTextThreshold || value.Contains('\n', StringComparison.Ordinal);
+        _detailItems.Add(new DetailItem(key, label, value, isLong));
+    }
+
+    /// <summary>
+    /// JSON 字符串还原成缩进文本：打印参数、消息参数这类字段库里存的是 <c>{"\u6807\u9898":…}</c>，
+    /// 直接显示就是一串转义；解析后重新序列化既解开 \uXXXX，也换行缩进，长参数才看得出结构。
+    /// 不是合法 JSON 一律原样返回（解析失败不能吞掉内容）。
+    /// </summary>
+    private static string PrettyJson(string text)
+    {
+        var trimmed = text.Trim();
+        if (trimmed.Length < 2 || (trimmed[0] != '{' && trimmed[0] != '['))
+        {
+            return text;
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(trimmed);
+            return JsonSerializer.Serialize(doc.RootElement, DetailJsonOptions);
+        }
+        catch (JsonException)
+        {
+            return text;
+        }
+    }
+
+    /// <summary>把 JsonElement 还原成可读文本：字符串原样（JSON 文本保留换行）、对象/数组取原始 JSON</summary>
+    private static string TextOfValue(JsonElement value)
+        => value.ValueKind switch
+        {
+            JsonValueKind.Null or JsonValueKind.Undefined => string.Empty,
+            JsonValueKind.String => value.GetString() ?? string.Empty,
+            JsonValueKind.Object or JsonValueKind.Array => value.GetRawText(),
+            _ => value.ToString()
+        };
+
+    /// <summary>
+    /// 复制长文本：走 layout.js 的 <c>bcDetail.copy</c>（Clipboard API，失败退回隐藏 textarea）。
+    /// 非 https / 浏览器禁写剪贴板时明确提示手选，不要静默失败。
+    /// </summary>
+    private async Task CopyDetailAsync(string text)
+    {
+        try
+        {
+            if (await JS.InvokeAsync<bool>("bcDetail.copy", text))
+            {
+                Toast.Success("已复制。");
+                return;
+            }
+        }
+        catch (Exception)
+        {
+            // JS 还没加载 / 组件已销毁：走下面的提示
+        }
+
+        Toast.Danger("浏览器不允许自动复制，请手动选中内容后复制。");
     }
 
     /// <summary>

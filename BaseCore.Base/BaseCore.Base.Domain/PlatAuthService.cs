@@ -17,6 +17,7 @@ namespace BaseCore.Base.Domain
         ISysOnlineService SysOnlineService,
         IPlatRoleUserService PlatRoleUserService,
         IPlatRolePermissionService PlatRolePermissionService,
+        IPlatMenuService PlatMenuService,
         LoginCacheService LoginCacheService) : IPlatAuthService, ITransient
     {
         /// <summary>
@@ -62,6 +63,9 @@ namespace BaseCore.Base.Domain
                 .ToList();
             var menuIds = string.Join(TokenEnum.SplitStr, permissions.Select(x => x.MenuId));
 
+            // 被「是否可见」关掉的平台按钮：超管的按钮显隐不看权限码，靠这份黑名单压掉
+            var hiddenPermissionCodes = await PlatMenuService.GetHiddenPermissionCodesAsync();
+
             // 平台令牌超时取「平台配置」里的 sys.jwtExpiredMinutes（TenantId=PLATFORM 行），
             // 没配置或配置非法时回落到 jwt.json 的 JWTSettings:ExpiredTime
             var expiredTime = RuntimeSettingHelper.ResolveJwtExpiredMinutes(PlatRolePermissionService.Db, RuntimeSettingHelper.PlatformScope);
@@ -88,6 +92,7 @@ namespace BaseCore.Base.Domain
             result.ExpiredTime = expiredTime;
             result.LoginTime = loginTime;
             result.PermissionCodes = permissionCodes;
+            result.HiddenPermissionCodes = hiddenPermissionCodes;
             result.DeviceType = deviceType;
             result.IsSuperAdmin = isSuperAdmin;
 
@@ -195,6 +200,12 @@ namespace BaseCore.Base.Domain
             }
 
             var user = res.User.EnsureNotNull();
+
+            // 服务账号（接口令牌/定时任务的机器身份）不允许登录界面
+            if (user.UserType == SysUserTypeEnum.Service)
+            {
+                throw Oops.Oh($"账户 {user.UserName} 是服务账号，只能通过接口令牌调用，不能登录后台！");
+            }
 
             // 只允许平台管理员或超级管理员登录
             if (user.UserType == SysUserTypeEnum.TenantUser)

@@ -1,4 +1,5 @@
 @page "/admin/file/preview/{Id}"
+@page "/admin/plat/file/preview/{Id}"
 @inject UiApiClient Api
 @inject UiPermissionService Permissions
 @inject NavigationManager Navigation
@@ -474,7 +475,16 @@
             forceLoad: true);
     }
 
-    private void BackToList() => Navigation.NavigateTo("/admin/file");
+    /// <summary>
+    /// 「返回列表」的落点：平台身份从 /admin/plat/file 进来，租户身份从 /admin/file 进来。
+    /// 区域守卫不允许平台身份回 /admin/file（会 302 到 /admin/denied），所以按当前地址判断。
+    /// </summary>
+    private string ListPath => Navigation.ToAbsoluteUri(Navigation.Uri).AbsolutePath
+        .StartsWith("/admin/plat/", StringComparison.OrdinalIgnoreCase)
+        ? "/admin/plat/file"
+        : "/admin/file";
+
+    private void BackToList() => Navigation.NavigateTo(ListPath);
 
     /// <summary>preview.js 的返回结构（bcFilePreview.show）。</summary>
     private sealed class PreviewOutcome

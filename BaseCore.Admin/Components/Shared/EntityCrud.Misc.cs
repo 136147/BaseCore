@@ -18,21 +18,99 @@ namespace BaseCore.Admin.Components.Shared;
 
 public partial class EntityCrud
 {
-    /// <summary>行点击：把整行交给父组件（主子结构靠它刷新子表），有回调才响应</summary>
+    /// <summary>
+    /// 行点击：先把选中记在网格自己这儿，再交给父组件（主子结构靠它刷新子表）。
+    /// </summary>
+    /// <remarks>
+    /// 即使没有 <see cref="RowSelected"/> 回调也要记：普通列表页同样需要「点了哪一行」的高亮，
+    /// 而主子结构靠这份记录在切页签回来时恢复主键（父组件那时候是全新的）。
+    /// 记完立刻写进页签现场，用户点完行直接切页签也不会丢。
+    /// </remarks>
     private async Task SelectRowAsync(Dictionary<string, JsonElement> row)
     {
-        if (!RowSelected.HasDelegate)
+        _selectedRowKey = IdOf(row);
+        PersistTabSelection();
+
+        if (RowSelected.HasDelegate)
+        {
+            await RowSelected.InvokeAsync(row);
+            return;
+        }
+
+        StateHasChanged();
+    }
+
+    /// <summary>
+    /// 把「当前选中行」补写进已经存在的页签现场。
+    /// </summary>
+    /// <remarks>
+    /// 现场不存在时什么都不做：这里只改选中，不能凭空造一份「行数据为空」的现场，
+    /// 否则切回来会把整张表刷成空的。
+    /// </remarks>
+    private void PersistTabSelection()
+    {
+        if (string.IsNullOrWhiteSpace(_queryStateKey) || !GridTabCache.TryGet(_queryStateKey, out var state))
         {
             return;
         }
 
-        await RowSelected.InvokeAsync(row);
+        state.SelectedRowKey = _selectedRowKey;
+        GridTabCache.Set(_queryStateKey, state);
+    }
+
+    /// <summary>
+    /// 行数据换了之后把选中行接上：优先恢复上次选中的那一行，接不上才回落到第一行 / 清空。
+    /// </summary>
+    /// <remarks>
+    /// 三处都要调：<see cref="TryRestoreRowsAsync"/>（会话缓存还原）、<see cref="ApplyTabState"/>
+    /// （页签现场还原）和 <see cref="LoadAsync"/>（真查了一次接口）。
+    /// 前两条路径原本完全绕过自动选中——这正是「切页签回来主表选中消失、子表不刷新」的根因。
+    /// </remarks>
+    private async Task RestoreSelectionAsync()
+    {
+        var key = _selectedRowKey;
+
+        // ① 上次选中的行还在：把整行再回调一次。父组件据此恢复自己的主键，子表跟着重查，
+        //    主表高亮则由 SelectedRowKey / _selectedRowKey 直接给出，不需要额外动作。
+        if (!string.IsNullOrWhiteSpace(key))
+        {
+            var hit = _rows.FirstOrDefault(row => string.Equals(IdOf(row), key, StringComparison.OrdinalIgnoreCase));
+            if (hit is not null)
+            {
+                if (RowSelected.HasDelegate)
+                {
+                    await InvokeAsync(() => RowSelected.InvokeAsync(hit));
+                }
+
+                return;
+            }
+
+            // 行没了（被删掉、或新条件把它筛出去了）：选中一起作废，别让高亮指向一条不存在的记录
+            _selectedRowKey = null;
+            PersistTabSelection();
+        }
+
+        // ② 没有选中行：主子结构按约定选中第一行，下半部分立刻有数据
+        if (SelectFirstRowOnLoad && _rows.Count > 0 && RowSelected.HasDelegate)
+        {
+            var first = _rows[0];
+            _selectedRowKey = IdOf(first);
+            PersistTabSelection();
+            await InvokeAsync(() => RowSelected.InvokeAsync(first));
+            return;
+        }
+
+        // ③ 一行都没有了：让父组件把子表清空，别继续挂在一个已经不存在的父级上
+        if (_rows.Count == 0 && SelectionCleared.HasDelegate)
+        {
+            await InvokeAsync(SelectionCleared.InvokeAsync);
+        }
     }
 
     /// <summary>当前生效的每页条数：用户选过就用用户的，否则用页面参数</summary>
     private int EffectivePageSize => _userPageSize is > 0 ? _userPageSize!.Value : PageSize;
 
-    /// <summary>下拉里要展示的每页条数（页面默认值不在 10/20/50/100 里时也补进去）</summary>
+    /// <summary>下拉里要展示的每页条数（页面默认值不在 10/15/30/100/200 里时也补进去）</summary>
     private IEnumerable<int> PageSizeOptions()
         => PageSizeChoices.Contains(PageSize) ? PageSizeChoices : PageSizeChoices.Append(PageSize).OrderBy(x => x);
 
@@ -68,8 +146,14 @@ public partial class EntityCrud
 
         var session = await SessionAccessor.GetAsync();
         var isSuper = session?.IsSuperAdmin == true;
+        // 「是否可见」关掉的按钮对超管同样不显示：超管平时不看权限码，但关掉按钮是「功能关掉」而不是「没授权」
+        var hidden = new HashSet<string>(session?.HiddenPermissionCodes ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
         bool Has(string action)
-            => isSuper || (session?.PermissionCodes?.Any(code => string.Equals(code, PermissionPrefix + ":" + action, StringComparison.OrdinalIgnoreCase)) ?? false);
+        {
+            var code = PermissionPrefix + ":" + action;
+            return !hidden.Contains(code)
+                   && (isSuper || (session?.PermissionCodes?.Any(x => string.Equals(x, code, StringComparison.OrdinalIgnoreCase)) ?? false));
+        }
 
         _canCreate = AllowCreate ?? Has("add");
         _canEdit = AllowEdit ?? Has("upd");
@@ -150,6 +234,9 @@ public partial class EntityCrud
             // 留一行日志便于排查「切页签为什么还查了一次」：有这行说明走的是缓存，没有就是没命中
             System.Console.WriteLine($"[EntityCrud] 页签现场命中 {_queryStateKey}");
             ApplyTabState(tabState);
+            // 行是整份还原的、不经过 LoadAsync：选中行必须在这里补回来，
+            // 否则主表没有高亮行，子表拿不到父键（这就是「切页签后主表选中消失」）。
+            await RestoreSelectionAsync();
             return;
         }
 
@@ -289,6 +376,8 @@ public partial class EntityCrud
         ApplyFilterValues(_columnFilterTo, state.ColumnFilterTo);
         _createdFrom = state.CreatedFrom;
         _createdTo = state.CreatedTo;
+        // 选中行也是现场的一部分：恢复后由 RestoreSelectionAsync 决定接哪一行
+        _selectedRowKey = state.SelectedRowKey;
 
         _rows.Clear();
         _rows.AddRange(state.Rows);
@@ -336,6 +425,8 @@ public partial class EntityCrud
             CreatedTo = _createdTo,
             TotalCount = _totalCount,
             TotalPages = _totalPages,
+            // 选中行一起存：切页签回来主表高亮与子表明细都要靠它恢复（见 RestoreSelectionAsync）
+            SelectedRowKey = _selectedRowKey,
             // 克隆一份：JsonElement 可能挂在接口层那个 JsonDocument 上，原样留着等切页签时再读会踩「文档已释放」
             Rows = _rows
                 .Select(row => row.ToDictionary(pair => pair.Key, pair => pair.Value.Clone(), StringComparer.OrdinalIgnoreCase))
@@ -605,6 +696,8 @@ public partial class EntityCrud
             _rowsFromCache = true;
             // 行是从会话缓存直接渲染回来的：对界面来说「数据已到」，操作列可以一起出现
             _firstQueryDone = true;
+            // 缓存还原不经过 LoadAsync，选中行要在这里补回来（主子结构切页签/刷新后子表才不空）
+            await RestoreSelectionAsync();
             return true;
         }
         catch (Exception ex)
@@ -718,20 +811,11 @@ public partial class EntityCrud
 
         var filters = new List<object>();
 
-        // 排序参数放在最前面：ToOrderByModels 会按 filedParams 的顺序拼 ORDER BY，
-        // 空值的 Like 参数不会进入 where（后端会跳过），只贡献排序。
-        if (AllowSort && !string.IsNullOrWhiteSpace(_sortField))
-        {
-            filters.Add(new Dictionary<string, object?>
-            {
-                ["filedName"] = _sortField,
-                ["filedValue"] = string.Empty,
-                ["conditionalType"] = 1,
-                ["isDesc"] = _sortDesc
-            });
-        }
+        // 排序不再塞进 filedParams：以前是"字段名 + 空值 + Like"的一条伪参数，
+        // 查询行有值再点同名列排序时，请求体里就会出现两条同名列（一条管排序、一条管条件），
+        // 既看不出哪条生效，联表按列名映射时也无从区分。现在走独立字段（见下面的 queryParams）。
 
-        // 固定过滤条件（等值 / 集合）：放在排序参数后面，避免它抢占 ORDER BY 的第一顺位。
+        // 固定过滤条件（等值 / 集合）
         if (FixedFilters is not null)
         {
             foreach (var filter in FixedFilters)
@@ -753,36 +837,43 @@ public partial class EntityCrud
                 continue;
             }
 
-            filters.Add(new Dictionary<string, object?>
-            {
-                ["filedName"] = filter.Key,
-                ["filedValue"] = filter.Value,
-                ["conditionalType"] = 0,
-                ["isDesc"] = false
-            });
+            AddFieldParam(filters, filter.Key, filter.Value!, 0);
         }
 
-        // 模糊查询跟着模糊框绑定的列走（页面没写 SearchField 时是第一个文本列，见 FuzzyFieldName）
+        // 模糊查询跟着模糊框绑定的列走（页面没写 SearchField 时是第一个文本列，见 FuzzyFieldName）。
+        // 带 isKeyword 标记：联表页面的列名会被翻成真实列名（u.UserName / t.Name…），
+        // 这时只能靠标记告诉服务端「这条是跨列 OR」，否则会被当成单列条件（见 UiJoinDemoController）。
         if (!string.IsNullOrWhiteSpace(FuzzyFieldName) && !string.IsNullOrWhiteSpace(_keyword))
         {
-            filters.Add(new Dictionary<string, object?>
-            {
-                ["filedName"] = FuzzyFieldName,
-                ["filedValue"] = _keyword,
-                ["conditionalType"] = 1,
-                ["isDesc"] = false
-            });
+            AddFieldParam(filters, FuzzyFieldName!, _keyword!, 1, isKeyword: true);
         }
 
         // 表头查询行 + 创建时间范围（条件类型按字段类型选，见 AppendQueryRowFilters）
         AppendQueryRowFilters(filters);
+
+        var queryParams = new Dictionary<string, object?>
+        {
+            ["filedParams"] = filters
+        };
+
+        // 排序走独立字段：联表列由 QueryColumns 翻译成「表别名 + 真实列名」（tenantName → t.Name）
+        if (AllowSort && !string.IsNullOrWhiteSpace(_sortField))
+        {
+            var (sortField, sortTableAs) = QueryFieldOf(_sortField!);
+            queryParams["sortField"] = sortField;
+            queryParams["sortDesc"] = _sortDesc;
+            if (sortTableAs is not null)
+            {
+                queryParams["sortTableAs"] = sortTableAs;
+            }
+        }
 
         var body = new Dictionary<string, object?>
         {
             ["pageIndex"] = _pageIndex,
             ["pageSize"] = EffectivePageSize,
             ["all"] = false,
-            ["queryParams"] = new Dictionary<string, object?> { ["filedParams"] = filters }
+            ["queryParams"] = queryParams
         };
 
         UiApiResult<UiPagedResult<Dictionary<string, JsonElement>>>? result = null;
@@ -824,15 +915,9 @@ public partial class EntityCrud
             // 注意：操作反馈现在一律走 Toast（见 ImportAsync / SaveAsync / DeleteAsync），
             // 这里不碰任何提示状态：加载成功后重渲染会把旧提示留在屏幕上，反而是好事。
 
-            // 主子结构：首次加载完成后自动选中第一行，子表立刻按它的主键过滤出数据。
-            // 只自动选一次——用户之后手动清空/换行都尊重用户的选择。
-            if (SelectFirstRowOnLoad && !_autoSelectedOnce && _rows.Count > 0
-                && string.IsNullOrWhiteSpace(SelectedRowKey) && RowSelected.HasDelegate)
-            {
-                _autoSelectedOnce = true;
-                var first = _rows[0];
-                await InvokeAsync(() => RowSelected.InvokeAsync(first));
-            }
+            // 主子结构：把选中行接上——上次选中那一行还在就继续选它（切页签/刷新页面后
+            // 下半部分的明细跟着回来），行没了才回落到第一行。规则集中在 RestoreSelectionAsync 里。
+            await RestoreSelectionAsync();
         }
         else
         {
@@ -889,10 +974,61 @@ public partial class EntityCrud
         };
     }
 
+    /// <summary>
+    /// 把页面列名翻译成一条 filedParam：联表查询的列由 <see cref="QueryColumns"/> 映射成
+    /// 「表别名 + 真实列名」（页面上叫 <c>tenantName</c>，SQL 里是 <c>t.Name</c>）。
+    /// </summary>
+    /// <remarks>
+    /// 维护过映射的列才带 <c>tableAs</c>；单表（没配 QueryColumns）行为与以前完全一样——只发
+    /// <c>filedName</c>。带别名的条件在服务端必须经过「别名白名单 + 列可写」校验才会落进 SQL。
+    /// </remarks>
+    private void AddFieldParam(List<object> filters, string name, string value, int conditionalType, bool isKeyword = false)
+    {
+        var (field, tableAs) = QueryFieldOf(name);
+
+        var param = new Dictionary<string, object?>
+        {
+            ["filedName"] = field,
+            ["filedValue"] = value,
+            ["conditionalType"] = conditionalType
+        };
+
+        if (tableAs is not null)
+        {
+            param["tableAs"] = tableAs;
+        }
+
+        // 快捷模糊框专用标记：它要的是「跨列 OR」，和表头查询行的「这一列等于/包含」不是一回事。
+        // 标记必须跟着参数走：列名被 QueryColumns 翻成真实列名后（userName → u.UserName），
+        // 服务端已经没法从名字上认出它是模糊框，只能靠这个标记区分（见 UiJoinDemoController）。
+        if (isKeyword)
+        {
+            param["isKeyword"] = true;
+        }
+
+        filters.Add(param);
+    }
+
     private bool _transferBusy;
 
-    /// <summary>自动选中首行只做一次（之后的选中/清空由用户决定）</summary>
-    private bool _autoSelectedOnce;
+    /// <summary>
+    /// 网格自己记住的选中行主键。
+    /// </summary>
+    /// <remarks>
+    /// 为什么网格要自己记一份：选中行原来是「父组件传什么就高亮什么」，父组件（MasterDetailPanel）
+    /// 的主键存在自己的字段里，切页签时组件被销毁、主键跟着没了，于是切回来主表没有任何高亮行，
+    /// 子表也就拿不到父键、一条明细都不显示。
+    /// 现在点行先记在自己这儿并写进页签现场，回来时先按它恢复高亮，再把整行回调给父组件——
+    /// 父组件的主键顺便一起恢复（见 <see cref="RestoreSelectionAsync"/>）。
+    /// </remarks>
+    private string? _selectedRowKey;
+
+    /// <summary>
+    /// 当前生效的选中行主键：父组件回传优先（它才是主子结构的权威），否则用网格自己记的。
+    /// </summary>
+    /// <remarks>普通列表页不传 <see cref="SelectedRowKey"/>，光靠这一条也能有「点了哪一行」的反馈。</remarks>
+    private string? EffectiveSelectedKey
+        => string.IsNullOrWhiteSpace(SelectedRowKey) ? _selectedRowKey : SelectedRowKey;
 
     /// <summary>从「导入配置」里解析出来的主表配置编码（子表配置会自动上溯到父配置）</summary>
     private string? _resolvedTransferCode;
@@ -931,6 +1067,15 @@ public partial class EntityCrud
             return;
         }
 
+        // 「导入配置」列表是独立权限（sys_import_config:list），而且 UiApiClient 对失败调用会统一弹错。
+        // 没有这个权限的账号（例如只被授予平台租户管理 + 消息中心的角色）一打开任意网格就会看到一条
+        // 与自己无关的「未授权访问接口 sys_import_config:list」——所以先看权限，没权限就不发这次请求。
+        if (!await CanReadImportConfigAsync())
+        {
+            _transferVisible = false;
+            return;
+        }
+
         var result = await Api.PostAsync<List<ImportConfigView>>("/api/UiDataTransfer/Configs", new Dictionary<string, object?>());
         if (!result.Succeeded || result.Data is null)
         {
@@ -954,6 +1099,30 @@ public partial class EntityCrud
             _transferConfig = match;
             ApplyTransferFlags(match);
         }
+    }
+
+    /// <summary>
+    /// 当前会话能不能读「导入配置」列表（<c>sys_import_config:list</c>）。
+    /// </summary>
+    /// <remarks>
+    /// 导入/导出是全局能力：配置列表、模板、导出、导入分别挂在 <c>sys_import_config:*</c> 上，
+    /// 与页面自己的 <see cref="PermissionPrefix"/> 无关。没有 list 权限时连配置都拿不到，
+    /// 模板/导出/导入按钮也就没有意义，直接不探测、不显示。
+    /// </remarks>
+    private async Task<bool> CanReadImportConfigAsync()
+    {
+        var session = await SessionAccessor.GetAsync();
+        if (session is null)
+        {
+            return false;
+        }
+
+        if (session.IsSuperAdmin)
+        {
+            return true;
+        }
+
+        return session.PermissionCodes?.Any(x => string.Equals(x, "sys_import_config:list", StringComparison.OrdinalIgnoreCase)) ?? false;
     }
 
     /// <summary>
@@ -1047,11 +1216,27 @@ public partial class EntityCrud
     /// 关键字搜索、表头排序，以及当前网格的实体名（决定条件筛主表还是子表）。
     /// 不带这些条件的话，导出永远是整张表——还会把别的字典的数据混进来。
     /// </remarks>
-    private Task ExportAsync()
+    private async Task ExportAsync()
     {
         if (string.IsNullOrWhiteSpace(EffectiveTransferCode))
         {
-            return Task.CompletedTask;
+            return;
+        }
+
+        // 当前查询一条都没有时先问一句：导出的文件只剩表头（服务端已保证表头不丢），
+        // 但“空文件”本身通常是筛选条件写错了，别让用户点一下之后才发现打开是空表。
+        if (_totalCount <= 0 && _rows.Count == 0)
+        {
+            var accepted = await Confirm.AskAsync(new UiConfirmRequest
+            {
+                Title = "导出确认",
+                Message = "当前查询没有数据（0 条），导出的文件只有表头、没有数据行。仍然导出吗？",
+                ConfirmText = "仍然导出"
+            });
+            if (!accepted)
+            {
+                return;
+            }
         }
 
         var parts = new List<string>();
@@ -1096,7 +1281,6 @@ public partial class EntityCrud
         Navigation.NavigateTo(
             $"/admin/api/transfer/export?code={Uri.EscapeDataString(EffectiveTransferCode!)}&title={Uri.EscapeDataString(TransferFileTitle)}{scopePart}{filterPart}{sortPart}",
             forceLoad: true);
-        return Task.CompletedTask;
     }
 
     /// <summary>选文件并上传：上传与解析都在浏览器端 fetch 完成（服务端组件拿不到 multipart 流）</summary>
@@ -1278,6 +1462,12 @@ public partial class EntityCrud
     /// <summary>服务端开关（SYS_CONFIG: sys.recycle）是否打开：关闭时连按钮都不显示</summary>
     private bool _recycleEnabled;
 
+    /// <summary>
+    /// 垃圾站里显示的「模块名称」：用页面的 <see cref="Title"/>（菜单名），它比实体名更贴近用户看到的入口。
+    /// 页面没配 Title 时回落实体名，保证首列/导出不会空着。
+    /// </summary>
+    private string RecycleModuleName => string.IsNullOrWhiteSpace(Title) ? Entity ?? string.Empty : Title;
+
     private bool _recycleOpen;
     private bool _recycleLoading;
     private bool _recycleBusy;
@@ -1289,14 +1479,14 @@ public partial class EntityCrud
     private string _recycleKeyword = string.Empty;
     private List<UiRecycleRowDto> _recycleRows = [];
 
-    /// <summary>可选的每页条数（与服务端 MaxPageSize=50 对齐）</summary>
-    private static readonly int[] RecyclePageSizeOptions = [10, 20, 50];
+    /// <summary>可选的每页条数（与服务端 MaxPageSize=200 对齐）</summary>
+    private static readonly int[] RecyclePageSizeOptions = [10, 15, 30, 100, 200];
 
     /// <summary>当前页码（从 1 开始，服务端会夹到 1..总页数后回填）</summary>
     private int _recyclePageIndex = 1;
 
     /// <summary>每页条数</summary>
-    private int _recyclePageSize = 10;
+    private int _recyclePageSize = 15;
 
     /// <summary>当前筛选条件下的总条数</summary>
     private int _recycleTotal;
@@ -1320,7 +1510,7 @@ public partial class EntityCrud
     {
         if (!AllowRecycle || !_canRecycle)
         {
-            // 非超管连开关都不问：Status 接口对普通角色是 403，多打一次只会多一条失败日志
+            // 没看见入口就别问开关：入口按 ui_recycle:list 判定（超管直通），多打一次只会多一条失败日志
             _recycleEnabled = false;
             return;
         }
@@ -1370,6 +1560,9 @@ public partial class EntityCrud
             var result = await Api.PostAsync<UiRecycleListOutDto>("/api/UiRecycle/List", new Dictionary<string, object?>
             {
                 ["entity"] = Entity,
+                // 模块名称＝当前页面的菜单名，只有界面知道（同一个实体可能挂在多个菜单下），
+                // 传上去后端原样回填到每行的 ModuleName，弹窗首列和导出的「模块名称」都用它。
+                ["module"] = RecycleModuleName,
                 ["keyword"] = _recycleKeyword,
                 ["pageIndex"] = _recyclePageIndex,
                 ["pageSize"] = _recyclePageSize
@@ -1460,7 +1653,7 @@ public partial class EntityCrud
 
     private async Task OnRecyclePageSizeChangedAsync(ChangeEventArgs args)
     {
-        _recyclePageSize = int.TryParse(args.Value?.ToString(), out var size) && size > 0 ? size : 10;
+        _recyclePageSize = int.TryParse(args.Value?.ToString(), out var size) && size > 0 ? size : 15;
         _recyclePageIndex = 1;
         _recycleJumpText = "1";
         await LoadRecycleAsync();
@@ -1636,6 +1829,28 @@ public partial class EntityCrud
             _recycleBusy = false;
             _recycleBusyAction = string.Empty;
         }
+    }
+
+    /// <summary>
+    /// 导出垃圾站当前筛选结果（交给 /admin 的代理端点，服务端带会话令牌取回 xlsx 再吐给浏览器）。
+    /// </summary>
+    /// <remarks>
+    /// 不能直接指向 <c>/api/UiRecycle/Export</c>：/api 只认 Bearer 令牌，浏览器地址栏只有 Cookie，
+    /// 会 401。走 <c>/admin/api/recycle/export</c> 与导入导出（/admin/api/transfer/export）同一范式。
+    /// 导出的是「当前关键字 + 当前模块」的全部命中行（最多 2000 条扫描上限），不是当前这一页。
+    /// </remarks>
+    private Task ExportRecycleAsync()
+    {
+        var url = $"/admin/api/recycle/export?entity={Uri.EscapeDataString(Entity ?? string.Empty)}"
+                  + $"&module={Uri.EscapeDataString(RecycleModuleName)}";
+
+        if (!string.IsNullOrWhiteSpace(_recycleKeyword))
+        {
+            url += "&keyword=" + Uri.EscapeDataString(_recycleKeyword.Trim());
+        }
+
+        Navigation.NavigateTo(url, forceLoad: true);
+        return Task.CompletedTask;
     }
 
     #endregion

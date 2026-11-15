@@ -72,6 +72,10 @@ namespace BaseCore.DBCore.Domain
             var paramTypeCount = CopyParamTypes(db, TemplateTenantCode, code, operatorId);
             var paramCount = CopyParams(db, TemplateTenantCode, code, operatorId);
             var importCount = CopyImportConfigs(db, TemplateTenantCode, code, operatorId);
+            // 流水号规则：接口令牌「生成编码」用的 SYS_API_TOKEN 等规则按模板拷一份，序号从起始值重新开始
+            var numberRuleCount = CopyNumberRules(db, TemplateTenantCode, code, operatorId);
+            // 应用配置：菜单「所属应用」下拉依赖的应用清单（local / jobhost / printhost 等）
+            var appCount = CopyApps(db, TemplateTenantCode, code, operatorId);
             // 数据库连接：模板租户维护的清单（默认就有「local 本机数据库」）整份拷过去
             var dbConnectionCount = CopyDbConnections(db, TemplateTenantCode, code, operatorId);
 
@@ -80,7 +84,7 @@ namespace BaseCore.DBCore.Domain
             EnsureTenantAdmin(db, code, operatorId);
 
             LogSaveHelper.LogSysData(
-                $"租户 {code} 基础数据初始化完成：菜单 +{menuCount}、系统配置 +{configCount}、字典类型 +{paramTypeCount}、字典项 +{paramCount}、导入配置 +{importCount}、数据库连接 +{dbConnectionCount}、" +
+                $"租户 {code} 基础数据初始化完成：菜单 +{menuCount}、系统配置 +{configCount}、字典类型 +{paramTypeCount}、字典项 +{paramCount}、导入配置 +{importCount}、流水号规则 +{numberRuleCount}、应用配置 +{appCount}、数据库连接 +{dbConnectionCount}、" +
                 $"租户角色 +{roleStats.Roles}（授权 +{roleStats.Permissions}）；管理员账号 {code}{AdminAccountSuffix}（首次创建密码 {AdminDefaultPassword}）",
                 "TenantInit");
 

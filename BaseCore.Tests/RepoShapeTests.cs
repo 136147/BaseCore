@@ -42,7 +42,7 @@ public class RepoShapeTests
     }
 
     [Fact]
-    public void Only_basecore_and_jobhost_are_web_hosts()
+    public void Only_basecore_jobhost_and_printhost_are_web_hosts()
     {
         var projects = EnumerateOwnProjects().ToList();
 
@@ -52,10 +52,11 @@ public class RepoShapeTests
             .OrderBy(x => x, StringComparer.Ordinal)
             .ToList();
 
-        // 2026-11：定时任务调度独立成 BaseCore.JobHost（自带前后端，可独立部署），
-        // 它和主宿主 BaseCore 是仅有的两个 Web 宿主；模块 .Application 仍然一律是类库。
+        // 2026-11：定时任务调度独立成 BaseCore.JobHost、打印服务独立成 BaseCore.PrintHost
+        // （两者都自带前后端、可独立部署）；它们和主宿主 BaseCore 是仅有的三个 Web 宿主，
+        // 模块 .Application 仍然一律是类库。
         Assert.Equal(
-            new[] { "BaseCore.JobHost/BaseCore.JobHost.csproj", "BaseCore/BaseCore.csproj" },
+            new[] { "BaseCore.JobHost/BaseCore.JobHost.csproj", "BaseCore.PrintHost/BaseCore.PrintHost.csproj", "BaseCore/BaseCore.csproj" },
             webHosts);
     }
 

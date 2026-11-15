@@ -1,3 +1,4 @@
+using Furion.FriendlyException;
 using Quartz;
 using System;
 using System.Collections.Generic;
@@ -84,6 +85,38 @@ namespace BaseCore.Biz.Domain
         /// </summary>
         protected override async Task<(bool, string)> AddCheckBefore(SysJobSaveDto data)
         {
+            // 「复制」新增：列表里的授权凭据只有掩码（JobHost 页面同样这么做），新任务要沿用源任务的令牌
+            // 只能由服务端取明文。来源任务必须在本租户内——跨租户复制一律拒绝，不让人拿别人的令牌建任务。
+            if (data.CopyFromId is > 0)
+            {
+                var hasSource = await Db.Queryable<SysJob>()
+                    .NotDel()
+                    .WithTenant()
+                    .Where(x => x.Id == data.CopyFromId)
+                    .AnyAsync();
+
+                if (!hasSource)
+                {
+                    return (false, "复制来源任务不存在或无权访问！");
+                }
+
+                if (IsMaskedOrEmpty(data.AuthToken))
+                {
+                    var source = await Db.Queryable<SysJob>()
+                        .NotDel()
+                        .WithTenant()
+                        .Where(x => x.Id == data.CopyFromId)
+                        .Select(x => new SysJob { AuthToken = x.AuthToken, AuthHeaderName = x.AuthHeaderName })
+                        .FirstAsync();
+
+                    data.AuthToken = source?.AuthToken;
+                    if (string.IsNullOrWhiteSpace(data.AuthHeaderName))
+                    {
+                        data.AuthHeaderName = source?.AuthHeaderName;
+                    }
+                }
+            }
+
             var (ok, message) = ValidateFields(data);
             if (!ok)
             {
@@ -188,24 +221,42 @@ namespace BaseCore.Biz.Domain
         /// </remarks>
         public async Task<bool> TriggerAsync(decimal id)
         {
-            var exists = await Db.Queryable<SysJob>()
+            var job = await Db.Queryable<SysJob>()
                 .NotDel()
                 .Where(x => x.Id == id)
-                .AnyAsync();
+                .FirstAsync();
 
-            if (!exists)
+            if (job is null)
             {
                 return false;
             }
 
+            // 并发闸门：正在执行中的任务直接报错，别让用户以为点了没反应
+            if (job.RuntimeStatus == SysJobRuntimeStatus.Running)
+            {
+                throw Oops.Oh("任务正在执行中，请等本次执行结束后再触发！");
+            }
+
+            // 上一条「立即执行」还没被调度侧认领时再点，会把两次执行叠在一起
+            if (job.RunNowTime is not null)
+            {
+                throw Oops.Oh("该任务已有一条「立即执行」请求在排队，请稍后再试。");
+            }
+
             var now = DateTime.Now;
+            // 条件 UPDATE 兜底：刚查完就被别的实例触发/开始执行时，这里影响行数为 0
             var rows = await Db.Updateable<SysJob>()
                 .SetColumns(x => x.RunNowTime == now)
                 .SetColumns(x => x.UpdatedTime == now)
-                .Where(x => x.Id == id && !x.IsDeleted)
+                .Where(x => x.Id == id && !x.IsDeleted && x.RuntimeStatus == SysJobRuntimeStatus.Normal && x.RunNowTime == null)
                 .ExecuteCommandAsync();
 
-            return rows > 0;
+            if (rows == 0)
+            {
+                throw Oops.Oh("任务正在执行中或已有「立即执行」在排队，本次触发未提交。");
+            }
+
+            return true;
         }
 
         /// <summary>

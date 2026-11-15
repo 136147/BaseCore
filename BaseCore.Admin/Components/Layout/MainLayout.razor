@@ -6,6 +6,8 @@
 @inject UiTabService TabService
 @inject UiSessionEvents SessionEvents
 @inject UiApiClient Api
+@inject UiToastService Toast
+@inject UiConfirmService Confirm
 @inject NavigationManager Navigation
 @inject IJSRuntime JS
 
@@ -69,14 +71,40 @@
                 <span class="bc-tenant">@(Session?.TenantName ?? Session?.TenantId)</span>
             </div>
             <div class="bc-topbar-right">
+                <MessageCenterBell />
                 @if (Session?.IsSuperAdmin == true)
                 {
                     <span class="bc-badge-super">超管</span>
                 }
-                <span class="bc-user">@Session?.DisplayName<small class="bc-account">@Session?.Account</small></span>
-                <form method="post" action="/admin/api/logout" class="d-inline">
-                    <button type="submit" class="btn btn-sm btn-outline-secondary">退出</button>
-                </form>
+                @* 头像下拉：个人信息 / 退出登录。用原生 <details> 承接「点一下展开」——
+                   不需要 Blazor 状态，也不会因为点其它地方重渲染；layout.js 的 bcTopbar 负责点外部/按 Esc 收起。 *@
+                <details class="bc-user-menu">
+                    <summary class="bc-user" title="个人信息与退出">
+                        <span class="bc-user-avatar">
+                            <img src="@AvatarSrc" alt="@Session?.DisplayName" />
+                        </span>
+                        <span class="bc-user-text">
+                            <span class="bc-user-name">@Session?.DisplayName</span>
+                            <small class="bc-account">@Session?.Account</small>
+                        </span>
+                        <i class="fa-solid fa-angle-down bc-user-caret" aria-hidden="true"></i>
+                    </summary>
+                    <div class="bc-user-dropdown">
+                        <div class="bc-user-dropdown-head">
+                            <span class="bc-user-name">@Session?.DisplayName</span>
+                            <small class="bc-account">@Session?.Account</small>
+                        </div>
+                        <a class="bc-user-dropdown-item" href="@ProfilePath">
+                            <i class="fa-regular fa-id-card" aria-hidden="true"></i>
+                            <span>个人信息</span>
+                        </a>
+                        @* 退出登录是「不可撤销」的动作：先弹框架确认弹窗（UiConfirmHost），确认后才走 /admin/logout（GET 会清会话+设备 Cookie 再回登录页） *@
+                        <button type="button" class="bc-user-dropdown-item bc-user-dropdown-danger" disabled="@_logoutBusy" @onclick="LogoutAsync">
+                            <i class="fa-solid fa-arrow-right-from-bracket" aria-hidden="true"></i>
+                            <span>退出登录</span>
+                        </button>
+                    </div>
+                </details>
             </div>
         </header>
 
@@ -133,6 +161,9 @@
 
     /// <summary>会话失效弹窗是否打开</summary>
     private bool _expiredOpen;
+
+    /// <summary>退出登录按钮是否已点过（确认后整页跳转中，防连点重复提交）</summary>
+    private bool _logoutBusy;
 
     /// <summary>弹窗倒计时秒数</summary>
     private int _expiredSeconds = 5;
@@ -200,6 +231,22 @@
     /// <summary>首页路径：平台身份进平台首页，租户身份进租户首页</summary>
     private string HomePath => Session?.IsPlatformUser == true ? "/admin/plat/home" : "/admin/home";
 
+    /// <summary>
+    /// 没有头像时用的本地默认头像（RCL 静态资源）。之前是昵称首字兜底，
+    /// 但首字对不同账号长得太像，换成一张固定的品牌灰人像图更像「系统默认」。
+    /// </summary>
+    private const string DefaultAvatar = "/_content/BaseCore.Admin/img/avatar-default.svg";
+
+    /// <summary>顶栏圆头像的图片地址：用户设了就用用户的，否则用本地默认图</summary>
+    private string AvatarSrc =>
+        string.IsNullOrWhiteSpace(Session?.AvatarUrl) ? DefaultAvatar : Session!.AvatarUrl;
+
+    /// <summary>
+    /// 「个人信息」页地址：区域守卫要求平台身份只能进 /admin/plat/**、租户身份只能进其它 /admin/**，
+    /// 同一页面因此挂了两个路由，这里按会话身份选一个（选错会被弹到 /admin/denied）。
+    /// </summary>
+    private string ProfilePath => Session?.IsPlatformUser == true ? "/admin/plat/profile" : "/admin/profile";
+
     protected override async Task OnInitializedAsync()
     {
         // 订阅必须放在任何一次接口调用之前：下面的刷新菜单一旦拿到 401，
@@ -209,6 +256,7 @@
         TabService.Changed += OnTabsChanged;
         SessionEvents.Expired += OnSessionExpired;
         SessionEvents.MenusChanged += OnMenusChanged;
+        SessionEvents.ProfileChanged += OnProfileChanged;
         Navigation.LocationChanged += OnLocationChanged;
 
         Session = await SessionAccessor.GetAsync();
@@ -392,6 +440,16 @@
 
     private void OnTabsChanged() => _ = InvokeAsync(StateHasChanged);
 
+    /// <summary>
+    /// 「个人信息」保存后：重读一次会话（显示名/头像存在 Redis 里），顶栏立刻换掉，不用整页刷新
+    /// </summary>
+    private void OnProfileChanged()
+        => _ = InvokeAsync(async () =>
+        {
+            Session = await SessionAccessor.GetFreshAsync() ?? Session;
+            StateHasChanged();
+        });
+
     /// <summary>菜单结构变了（新增/改名/删除）：重拉导航树，左侧立刻跟着变</summary>
     private void OnMenusChanged()
         => _ = InvokeAsync(async () =>
@@ -422,11 +480,18 @@
         var result = await Api.PostAsync<List<MenuTreeOut>>(path);
         if (!result.Succeeded || result.Data is null)
         {
-            // 401/403：令牌被拒（过期、被踢、会话被清）。UiApiClient 一般已经通知过一次，
-            // 这里再兜一次——预渲染阶段没有订阅者时那次通知会被丢掉。
-            if (result.Code is 401 or 403)
+            // 只有 401 才是「令牌被拒 / 会话没了」，必须回登录页。
+            // 403 是「这个账号没有菜单接口的权限」，属于权限问题而不是会话问题：
+            // 之前把 403 也当失效处理，导致没有 plat_menu:list 的平台账号一登录就被弹
+            // 「登录状态已失效，请重新登录」并清掉会话——菜单接口现在是自服务，403 只可能
+            // 来自网关/代理层，保留旧菜单提示一句即可。
+            if (result.Code == 401)
             {
                 SessionEvents.NotifyExpired();
+            }
+            else if (result.Code == 403)
+            {
+                Toast.Danger(result.Message ?? "没有读取导航菜单的权限，请联系管理员授权。");
             }
 
             // 其它失败（网络抖动、接口 500）保留上一次的菜单，别把左侧清空
@@ -579,6 +644,35 @@
         }
     }
 
+    /// <summary>
+    /// 退出登录：先弹确认弹窗（同一个浏览器只保留一份登录身份，退错了得重新登录），
+    /// 确认后再整页导航到 <c>/admin/logout</c>。必须整页导航（forceLoad）：
+    /// 这个地址由服务端清 Redis 会话、清登录 Cookie 与设备 Cookie 后 302 回登录页，
+    /// 走 Blazor 客户端路由只会渲染出一个空白页，会话其实没退。
+    /// </summary>
+    private async Task LogoutAsync()
+    {
+        if (_logoutBusy)
+        {
+            return;
+        }
+
+        var confirmed = await Confirm.AskAsync(new UiConfirmRequest
+        {
+            Title = "退出登录",
+            Message = "退出后需要重新输入账号密码登录，确定要退出吗？",
+            ConfirmText = "退出登录",
+            CancelText = "取消"
+        });
+        if (!confirmed)
+        {
+            return;
+        }
+
+        _logoutBusy = true;
+        Navigation.NavigateTo("/admin/logout", forceLoad: true);
+    }
+
     private void RegisterCurrentTab()
     {
         var path = CurrentPath();
@@ -587,7 +681,11 @@
             return;
         }
 
-        TabService.Activate(path, TitleOf(path));
+        // 页签标题与服务端「业务模块」用同一个口径：优先取菜单里配置的名称，菜单里没有的页面走兜底表。
+        // 业务模块要随请求发给服务端（操作日志列），服务端没有菜单树，只有界面知道当前在哪个页面。
+        var title = TitleOf(path);
+        Api.BizModule = title;
+        TabService.Activate(path, title);
     }
 
     /// <summary>当前路径（绝对路径，去掉查询串与锚点）</summary>
@@ -637,8 +735,9 @@
         }
 
         // 带主键的页面（文件预览 /admin/file/preview/12）不在菜单里，精确匹配永远落空，
-        // 不按前缀兜底的话页签标题会变成路径串。
-        if (path.StartsWith("/admin/file/preview/", StringComparison.OrdinalIgnoreCase))
+        // 不按前缀兜底的话页签标题会变成路径串。平台侧同一页面在 /admin/plat/file/preview/{id}。
+        if (path.StartsWith("/admin/file/preview/", StringComparison.OrdinalIgnoreCase)
+            || path.StartsWith("/admin/plat/file/preview/", StringComparison.OrdinalIgnoreCase))
         {
             return "文件预览";
         }
@@ -705,9 +804,16 @@
         ["/admin/log"] = "日志管理",
         ["/admin/file"] = "文件管理",
         ["/admin/sys/tenant-config"] = "租户配置",
+        // 个人信息只在顶栏头像下拉里进（不占左侧菜单），页签标题靠这张表兜底；
+        // 平台身份走 /admin/plat/profile（区域守卫要求平台区在 /admin/plat 下），两个地址共用同一个页面
+        ["/admin/profile"] = "个人信息",
+        ["/admin/plat/profile"] = "个人信息",
         ["/admin/plat/tenant-audit"] = "租户审核",
         ["/admin/sys/operation-log"] = "操作日志",
-        ["/admin/plat/operation-log"] = "平台操作日志"
+        ["/admin/plat/operation-log"] = "平台操作日志",
+        // 我的消息只在顶栏铃铛里进（不占左侧菜单），页签标题得靠这张表兜底
+        ["/admin/message/inbox"] = "我的消息",
+        ["/admin/plat/message/inbox"] = "我的消息"
     };
 
     private static bool IsHexColor(string? color)
@@ -751,11 +857,32 @@
             GoLoginNow();
         });
 
-    /// <summary>整页跳登录页：forceLoad 会丢掉当前电路的会话缓存，避免半死不活地停在原地</summary>
+    /// <summary>
+    /// 整页跳登录页：forceLoad 会丢掉当前电路的会话缓存，避免半死不活地停在原地。
+    /// <para>
+    /// 落点必须是 <c>/admin/logout</c> 而不是 <c>/admin/login</c>：401 说明服务端会话已经不可用了，
+    /// 但浏览器里的登录 Cookie 可能还在（Redis 重启 / 会话被删 / 令牌过期都会这样）。直接去登录页时，
+    /// 登录页看到「已认证」就按「已登录还打开登录页」的规则把人送回后台，后台第一个接口再 401，
+    /// 于是一秒一轮地弹「登录状态已失效」。
+    /// </para>
+    /// <para>
+    /// <c>/admin/logout</c> 会先把残留会话与 Cookie 真正清掉，停在 <c>/admin/login?logout=1</c>——
+    /// 守卫对 <c>logout=1</c> 一律不做自动续登/直进，用户看到的就是登录表单。
+    /// </para>
+    /// </summary>
     private void GoLoginNow()
     {
         _expiredOpen = false;
-        Navigation.NavigateTo("/admin/login", forceLoad: true, replace: true);
+
+        // 平台区（/admin/plat/**）要回隐藏的平台登录页，租户区回 /admin/login。
+        // 此刻服务端会话已经不可用，登出接口读不到 claims 里的身份，所以这里按「当前页面在哪个区域」
+        // 显式带 ?plat=1；不带的话平台管理员会被送到租户登录页（用户报的就是这个）。
+        var isPlatformArea = new Uri(Navigation.Uri).AbsolutePath
+            .StartsWith("/admin/plat", StringComparison.OrdinalIgnoreCase);
+        Navigation.NavigateTo(
+            "/admin/logout?expired=1" + (isPlatformArea ? "&plat=1" : string.Empty),
+            forceLoad: true,
+            replace: true);
     }
 
     /// <summary>是否已经有「会话失效」提示在显示（JS 覆盖层或本组件的弹窗）</summary>
@@ -802,6 +929,7 @@
         TabService.Changed -= OnTabsChanged;
         SessionEvents.Expired -= OnSessionExpired;
         SessionEvents.MenusChanged -= OnMenusChanged;
+        SessionEvents.ProfileChanged -= OnProfileChanged;
         Navigation.LocationChanged -= OnLocationChanged;
     }
 }

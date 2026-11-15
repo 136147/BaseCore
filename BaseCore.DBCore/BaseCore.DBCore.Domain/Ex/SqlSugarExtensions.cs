@@ -10,6 +10,124 @@ using System.Text;
 namespace BaseCore
 {
     /// <summary>
+    /// 联表查询的动态条件选项：登记 JOIN 里各表的别名与实体类型。
+    /// </summary>
+    /// <remarks>
+    /// 单表列表不需要它（别名一律为空，行为与以前完全一致）。
+    /// 联表接口把别名登记一次之后，动态条件/排序才允许出现 <c>t.Name</c> 这种带表别名的列：
+    /// 1) 校验只放行登记过的别名，且列必须是该别名实体的可写列；
+    /// 2) 兜底排序（主键倒序）用 <see cref="PrimaryAlias"/> 限定，避免三张表都有 Id 时生成裸 "id" 报 42702；
+    /// 3) 最终进 SQL 的标识符一律由「登记过的别名 + 实体属性名」重拼，不回显请求体原文。
+    /// </remarks>
+    public sealed class JoinQueryOptions
+    {
+        /// <summary>别名 → 实体类型（忽略大小写）</summary>
+        public Dictionary<string, Type> Aliases { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>主表别名：兜底排序（Id 倒序）挂在这张表上，默认取第一个登记的别名</summary>
+        public string PrimaryAlias { get; private set; } = string.Empty;
+
+        /// <summary>按「别名, 实体类型」顺序登记，第一个是主表</summary>
+        public static JoinQueryOptions Create(params (string Alias, Type Entity)[] aliases)
+        {
+            var options = new JoinQueryOptions();
+            foreach (var (alias, entity) in aliases)
+            {
+                options.Add(alias, entity);
+            }
+
+            return options;
+        }
+
+        /// <summary>追加一张联表的别名</summary>
+        public JoinQueryOptions Add(string alias, Type entity)
+        {
+            var name = alias?.Trim();
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                throw new ArgumentException("表别名不能为空", nameof(alias));
+            }
+
+            Aliases[name!] = entity ?? throw new ArgumentNullException(nameof(entity));
+            if (string.IsNullOrEmpty(PrimaryAlias))
+            {
+                PrimaryAlias = name!;
+            }
+
+            return this;
+        }
+
+        /// <summary>指定主表别名（必须已登记）</summary>
+        public JoinQueryOptions Primary(string alias)
+        {
+            var name = alias?.Trim();
+            if (string.IsNullOrWhiteSpace(name) || !Aliases.ContainsKey(name!))
+            {
+                throw new ArgumentException($"未登记的表别名：{alias}", nameof(alias));
+            }
+
+            PrimaryAlias = name!;
+            return this;
+        }
+
+        /// <summary>
+        /// 直接从已经 Join 好的查询上读别名与实体，免掉每个接口手写 <see cref="Create"/> 登记一遍。
+        /// </summary>
+        /// <param name="query">已经 LeftJoin/InnerJoin 过的查询（加入顺序不限）</param>
+        /// <param name="primaryEntity">主表实体类型（<c>typeof(T)</c>），用于登记主表别名</param>
+        /// <remarks>
+        /// 别名不是猜的：SqlSugar 建 JOIN 时就把它们写进了 QueryBuilder——
+        /// 主表别名 = <c>QueryBuilder.TableShortName</c>（= 第一个 lambda 参数名，如 u），
+        /// 联表别名 = <c>QueryBuilder.JoinQueryInfos[i].ShortName</c>（= 该次 Join 的最后一个 lambda 参数名，如 t/o），
+        /// 实体类型也在 <c>JoinQueryInfo.EntityType</c> 上。所以只要写 .WhereJoin(data)，
+        /// 别名与主表就不用在业务代码里维护第二份——也就不会出现「lambda 里改名叫 x、白名单里还写 u」的错配。
+        /// <para>查询还没 Join（单表）时返回 null，调用方按单表行为走（裸列名、排序也不带别名）。</para>
+        /// </remarks>
+        public static JoinQueryOptions? FromQueryable<T>(ISugarQueryable<T> query, Type? primaryEntity = null)
+        {
+            var builder = query?.QueryBuilder;
+            if (builder is null)
+            {
+                return null;
+            }
+
+            var options = new JoinQueryOptions();
+
+            // 主表：字典先登记它，PrimaryAlias 自然就是它
+            var primaryAlias = NormalizeAlias(builder.TableShortName);
+            if (primaryEntity is not null && !string.IsNullOrWhiteSpace(primaryAlias))
+            {
+                options.Add(primaryAlias, primaryEntity);
+            }
+
+            // 联表：SqlSugar 建 JOIN 时就把「别名 → 实体」记在 JoinQueryInfos 里了
+            var joinInfos = builder.JoinQueryInfos;
+            if (joinInfos is not null)
+            {
+                foreach (var info in joinInfos)
+                {
+                    var alias = NormalizeAlias(info?.ShortName);
+                    if (string.IsNullOrWhiteSpace(alias) || info?.EntityType is null)
+                    {
+                        continue;
+                    }
+
+                    if (!options.Aliases.ContainsKey(alias))
+                    {
+                        options.Add(alias, info.EntityType);
+                    }
+                }
+            }
+
+            return options.Aliases.Count == 0 ? null : options;
+        }
+
+        /// <summary>PG 非自动转小写时别名会被加双引号（GetTranslationColumnName），比较前先去掉</summary>
+        private static string NormalizeAlias(string? alias)
+            => (alias ?? string.Empty).Trim().Trim('"');
+    }
+
+    /// <summary>
     /// SqlSugar扩展
     /// </summary>
     public static class SqlSugarExtensions
@@ -96,7 +214,7 @@ namespace BaseCore
         /// <param name="query"></param>
         /// <param name="search"></param>
         /// <returns></returns>
-        private static TQuery ApplySearchConditions<TQuery, TSearch>(TQuery query, TSearch search)
+        private static TQuery ApplySearchConditions<TQuery, TSearch>(TQuery query, TSearch search, JoinQueryOptions? joinOptions = null)
             where TSearch : BaseSearch
         {
             if (query == null)
@@ -107,10 +225,10 @@ namespace BaseCore
             if (search.All)
             {
                 // 全量查询（不分页的树/下拉）同样要有个稳定顺序，否则每次刷新行的先后都可能变
-                return ApplyOrderBy(query, BuildOrderByModels<TQuery>(search, ignoreOrderParams: true));
+                return ApplyOrderBy(query, BuildOrderByModels<TQuery>(search, ignoreOrderParams: true, joinOptions));
             }
 
-            ValidateSearchFields<TQuery>(search);
+            ValidateSearchFields<TQuery>(search, joinOptions);
 
             // 传实体类型：让条件值按列的真实类型转换（数字列不能拿字符串去比较）
             var conditions = search.ToConditionalModels(typeof(TQuery));
@@ -121,7 +239,7 @@ namespace BaseCore
                 query = dynQuery;
             }
 
-            return ApplyOrderBy(query, BuildOrderByModels<TQuery>(search, ignoreOrderParams: false));
+            return ApplyOrderBy(query, BuildOrderByModels<TQuery>(search, ignoreOrderParams: false, joinOptions));
         }
 
         /// <summary>
@@ -135,7 +253,7 @@ namespace BaseCore
         /// 2) 用户排序时把主键放到最后，保证同类值（同一状态、同一天）的行在分页之间顺序稳定，
         ///    否则 PostgreSQL 对 ORDER BY 里没出现的列不保证顺序，翻页会看到重复/丢行。
         /// </remarks>
-        private static List<OrderByModel> BuildOrderByModels<TQuery>(BaseSearch search, bool ignoreOrderParams)
+        private static List<OrderByModel> BuildOrderByModels<TQuery>(BaseSearch search, bool ignoreOrderParams, JoinQueryOptions? joinOptions = null)
         {
             var orderByModels = ignoreOrderParams ? new List<OrderByModel>() : search.ToOrderByModels();
 
@@ -144,7 +262,9 @@ namespace BaseCore
             {
                 orderByModels.Add(new OrderByModel
                 {
-                    FieldName = "Id",
+                    // 联表时必须限定主表别名：三张表都有 Id，裸 "id" 在 PostgreSQL 里报
+                    // “42702: column reference "id" is ambiguous”；单表没有别名，保持裸列名。
+                    FieldName = BaseSearchExtensions.QualifyColumn(joinOptions?.PrimaryAlias, "Id"),
                     OrderByType = OrderByType.Desc
                 });
             }
@@ -193,45 +313,96 @@ namespace BaseCore
         /// 校验客户端传入的动态查询字段：
         /// 1) 必须是实体上真实存在、可写的普通列（挡住导航属性/计算属性/表里没有的字段）；
         /// 2) 不允许 Password / Salt / IsDeleted 这类内部列参与过滤（防止按未暴露字段做探测）；
-        /// 3) 不接受表别名条件（tableAs）——动态查询没有别名，放行只会把 500 伪装成"查不到数据"。
+        /// 3) 单表查询不接受表别名（tableAs）——动态查询没有别名，放行只会把 500 伪装成"查不到数据"；
+        ///    联表查询（传了 <see cref="JoinQueryOptions"/>）只放行登记过的别名，且列必须是该别名实体的可写列；
+        /// 4) 独立排序字段（sortField）同样来自请求体，走同一套校验，否则 ORDER BY 就是注入点。
         /// </summary>
-        private static void ValidateSearchFields<TQuery>(BaseSearch search)
+        private static void ValidateSearchFields<TQuery>(BaseSearch search, JoinQueryOptions? joinOptions = null)
         {
-            var fields = search?.QueryParams?.FiledParams;
-            if (fields is not { Count: > 0 })
+            var queryParams = search?.QueryParams;
+            var fields = queryParams?.FiledParams;
+            if (fields is { Count: > 0 })
             {
-                return;
+                foreach (var field in fields)
+                {
+                    var filedName = field.FiledName?.Trim();
+                    if (string.IsNullOrWhiteSpace(filedName))
+                    {
+                        continue;
+                    }
+
+                    ValidateOneSearchField<TQuery>(filedName!, field.TableAs, joinOptions);
+                }
             }
 
-            var entityTypes = typeof(TQuery).IsGenericType
-                ? typeof(TQuery).GetGenericArguments()
-                : Type.EmptyTypes;
-
-            foreach (var field in fields)
+            var sortField = queryParams?.SortField?.Trim();
+            if (!string.IsNullOrWhiteSpace(sortField))
             {
-                var filedName = field.FiledName?.Trim();
-                if (string.IsNullOrWhiteSpace(filedName))
+                ValidateOneSearchField<TQuery>(sortField!, queryParams!.SortTableAs, joinOptions);
+            }
+        }
+
+        /// <summary>
+        /// 校验单个来源字段（条件或排序）
+        /// </summary>
+        private static void ValidateOneSearchField<TQuery>(string filedName, string? tableAs, JoinQueryOptions? joinOptions)
+        {
+            if (ForbiddenSearchFields.Contains(filedName))
+            {
+                throw Oops.Err(400, $"不支持按字段 {filedName} 查询");
+            }
+
+            if (joinOptions is null)
+            {
+                // 单表动态查询：没有别名概念，带别名一律拒绝（沿用原有提示，避免把 500 当成"查询没结果"）
+                if (!string.IsNullOrWhiteSpace(tableAs))
                 {
-                    continue;
+                    throw Oops.Err(400, $"查询不支持表别名条件：{tableAs}.{filedName}");
                 }
 
-                if (ForbiddenSearchFields.Contains(filedName))
-                {
-                    throw Oops.Err(400, $"不支持按字段 {filedName} 查询");
-                }
+                var singleTypes = typeof(TQuery).IsGenericType
+                    ? typeof(TQuery).GetGenericArguments()
+                    : Type.EmptyTypes;
 
-                // 表别名条件（tableAs）当前不可用：动态查询的 SqlSugar 条件模型里没有别名概念，
-                // 生成出来的 "u.UserName" 会直接落到 SQL 上，而现有查询都没 .AS("u")，
-                // 运行时必然 SQL 报错（表现为 500）。这里明确拒绝，避免把 500 当成"查询没结果"。
-                if (!string.IsNullOrWhiteSpace(field.TableAs))
-                {
-                    throw Oops.Err(400, $"查询不支持表别名条件：{field.TableAs}.{filedName}");
-                }
-
-                if (!entityTypes.Any(t => HasWritableColumn(t, filedName)))
+                if (!singleTypes.Any(t => HasWritableColumn(t, filedName)))
                 {
                     throw Oops.Err(400, $"不支持的查询字段：{filedName}");
                 }
+
+                return;
+            }
+
+            // 联表动态查询：别名必须是登记过的表，列必须是该表的可写列
+            if (!string.IsNullOrWhiteSpace(tableAs))
+            {
+                if (!joinOptions.Aliases.TryGetValue(tableAs.Trim(), out var aliasedType))
+                {
+                    // 带上本接口声明的别名清单：列设置里手填的「t.Name」写错一个字母时，用户要能自己看出来
+                    throw Oops.Err(400, $"未声明的表别名：{tableAs}（本接口声明：{string.Join("/", joinOptions.Aliases.Keys)}）");
+                }
+
+                if (!HasWritableColumn(aliasedType, filedName))
+                {
+                    throw Oops.Err(400, $"不支持的查询字段：{tableAs}.{filedName}（表 {tableAs} 里没有这个可写列）");
+                }
+
+                return;
+            }
+
+            // 没带别名：列在多张表里重名时必须显式指明，否则生成的裸列名会被数据库判为歧义（42702）
+            var owners = joinOptions.Aliases
+                .Where(a => HasWritableColumn(a.Value, filedName))
+                .Select(a => a.Key)
+                .ToList();
+
+            if (owners.Count == 0)
+            {
+                throw Oops.Err(400, $"不支持的查询字段：{filedName}（本接口声明的表：{string.Join("/", joinOptions.Aliases.Keys)}）");
+            }
+
+            if (owners.Count > 1)
+            {
+                throw Oops.Err(400, $"字段 {filedName} 在联表查询里属于多张表（{string.Join("/", owners)}），请用 tableAs 指明表别名");
             }
         }
 
@@ -286,7 +457,9 @@ namespace BaseCore
             TSearch search)
             where TSearch : BaseSearch, new()
         {
-            return ApplySearchConditions(query, search);
+            // 联表重载一律自动读别名：SqlSugar 建 JOIN 时已经把「别名 → 实体」写进 QueryBuilder，
+            // 业务代码不用再手写 JoinQueryOptions.Create(("u", typeof(...)), ...) 维护第二份别名表
+            return ApplySearchConditions(query, search, JoinQueryOptions.FromQueryable(query, typeof(T)));
         }
 
         /// <summary>
@@ -298,7 +471,7 @@ namespace BaseCore
             TSearch search)
             where TSearch : BaseSearch, new()
         {
-            return ApplySearchConditions(query, search);
+            return ApplySearchConditions(query, search, JoinQueryOptions.FromQueryable(query, typeof(T)));
         }
 
         /// <summary>
@@ -310,7 +483,7 @@ namespace BaseCore
             TSearch search)
             where TSearch : BaseSearch, new()
         {
-            return ApplySearchConditions(query, search);
+            return ApplySearchConditions(query, search, JoinQueryOptions.FromQueryable(query, typeof(T)));
         }
 
         /// <summary>
@@ -322,7 +495,7 @@ namespace BaseCore
             TSearch search)
             where TSearch : BaseSearch, new()
         {
-            return ApplySearchConditions(query, search);
+            return ApplySearchConditions(query, search, JoinQueryOptions.FromQueryable(query, typeof(T)));
         }
 
 
@@ -335,7 +508,7 @@ namespace BaseCore
             TSearch search)
             where TSearch : BaseSearch, new()
         {
-            return ApplySearchConditions(query, search);
+            return ApplySearchConditions(query, search, JoinQueryOptions.FromQueryable(query, typeof(T)));
         }
 
         /// <summary>
@@ -347,7 +520,7 @@ namespace BaseCore
             TSearch search)
             where TSearch : BaseSearch, new()
         {
-            return ApplySearchConditions(query, search);
+            return ApplySearchConditions(query, search, JoinQueryOptions.FromQueryable(query, typeof(T)));
         }
 
         /// <summary>
@@ -359,7 +532,7 @@ namespace BaseCore
             TSearch search)
             where TSearch : BaseSearch, new()
         {
-            return ApplySearchConditions(query, search);
+            return ApplySearchConditions(query, search, JoinQueryOptions.FromQueryable(query, typeof(T)));
         }
 
         /// <summary>
@@ -371,7 +544,7 @@ namespace BaseCore
             TSearch search)
             where TSearch : BaseSearch, new()
         {
-            return ApplySearchConditions(query, search);
+            return ApplySearchConditions(query, search, JoinQueryOptions.FromQueryable(query, typeof(T)));
         }
 
         /// <summary>
@@ -383,7 +556,7 @@ namespace BaseCore
             TSearch search)
             where TSearch : BaseSearch, new()
         {
-            return ApplySearchConditions(query, search);
+            return ApplySearchConditions(query, search, JoinQueryOptions.FromQueryable(query, typeof(T)));
         }
 
         /// <summary>
@@ -395,7 +568,7 @@ namespace BaseCore
             TSearch search)
             where TSearch : BaseSearch, new()
         {
-            return ApplySearchConditions(query, search);
+            return ApplySearchConditions(query, search, JoinQueryOptions.FromQueryable(query, typeof(T)));
         }
 
         /// <summary>
@@ -407,12 +580,37 @@ namespace BaseCore
             TSearch search)
             where TSearch : BaseSearch, new()
         {
-            return ApplySearchConditions(query, search);
+            return ApplySearchConditions(query, search, JoinQueryOptions.FromQueryable(query, typeof(T)));
         }
 
         #endregion
 
-        #endregion
+        /// <summary>
+        /// 联表动态条件（两表）：filedParams 可以用 tableAs 指定已声明的表别名，
+        /// 兜底排序（主键倒序）也用主表别名限定。
+        /// </summary>
+        public static ISugarQueryable<T, T2> Where<T, T2, TSearch>(
+            this ISugarQueryable<T, T2> query,
+            TSearch search,
+            JoinQueryOptions joinOptions)
+            where TSearch : BaseSearch, new()
+        {
+            return ApplySearchConditions(query, search, joinOptions);
+        }
 
+        /// <summary>
+        /// 联表动态条件（三表）：filedParams 可以用 tableAs 指定已声明的表别名，
+        /// 兜底排序（主键倒序）也用主表别名限定。
+        /// </summary>
+        public static ISugarQueryable<T, T2, T3> Where<T, T2, T3, TSearch>(
+            this ISugarQueryable<T, T2, T3> query,
+            TSearch search,
+            JoinQueryOptions joinOptions)
+            where TSearch : BaseSearch, new()
+        {
+            return ApplySearchConditions(query, search, joinOptions);
+        }
+
+        #endregion
     }
 }

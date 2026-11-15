@@ -7,7 +7,8 @@
     定时任务：只维护「接口级调度配置」（Quartz 由独立宿主 BaseCore.JobHost 或 AutoStart 时的宿主进程执行），
     页面本身不跑任何任务。方法名 SetStatus 不是约定动词，权限码在 JwtHandler.CustomActionPermissions 里显式登记。
 *@
-<EntityCrud Title="定时任务"
+<EntityCrud @ref="_crud"
+            Title="定时任务"
             Description="按 Cron 定时调用本系统的接口：填好任务编码、Cron 表达式、接口地址与参数即可，调度服务每隔一段时间拉一次配置。任务 URL 写相对路径（如 /api/SysUser/List）会按调度宿主的 ApiBaseUrl 拼成完整地址；参数在 POST/PUT 时作为 JSON 请求体，在 GET/DELETE 时作为查询串。启用/停用、最近结果与执行明细见操作列。"
             Controller="SysJob"
             Entity="SysJob"
@@ -16,8 +17,15 @@
             SearchPlaceholder="按任务编码模糊查询"
             Fields="@Columns"
             FormFields="@EditFields"
+            KeepEmptyFields="@KeepEmptyFieldList"
             RefreshKey="@_refreshKey">
     <RowActions Context="row">
+        @if (_canCopy)
+        {
+            <button type="button" class="btn btn-sm btn-outline-secondary"
+                    data-job-copy="@RowId(row)"
+                    @onclick="() => CopyAsync(row)">复制</button>
+        }
         @if (_canTrigger)
         {
             <button type="button" class="btn btn-sm btn-outline-primary"
@@ -37,74 +45,107 @@
     </RowActions>
 </EntityCrud>
 
-@if (_logsOpen)
-{
-    <div class="bc-modal-mask" @onclick="CloseLogs">
-        <div class="bc-modal" data-job-log-modal @onclick:stopPropagation="true">
-            <div class="bc-modal-head">
-                <h3>执行日志 · @_logJobName</h3>
-                <button type="button" class="btn btn-link" @onclick="CloseLogs">关闭</button>
-            </div>
-            <div class="bc-modal-body">
-                @if (_logsLoading)
-                {
-                    <p class="bc-muted">正在加载…</p>
-                }
-                else if (_logs.Count == 0)
-                {
-                    <p class="bc-muted">还没有执行记录。任务首次触发要等 Cron 到点，调度服务也需要先拉一次配置（默认 30 秒一轮）。</p>
-                }
-                else
-                {
-                    <div class="bc-table-wrap">
-                        <table class="bc-table" data-job-log-table>
-                            <thead>
-                                <tr>
-                                    <th>开始时间</th>
-                                    <th>结果</th>
-                                    <th>HTTP</th>
-                                    <th>耗时</th>
-                                    <th>触发</th>
-                                    <th>完整请求地址</th>
-                                    <th>传入参数</th>
-                                    <th>信息</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                @foreach (var log in _logs)
-                                {
-                                    <tr>
-                                        <td>@log.StartTime?.ToString("yyyy-MM-dd HH:mm:ss")</td>
-                                        <td>@(log.IsSuccess ? "成功" : "失败")</td>
-                                        <td>@log.StatusCode</td>
-                                        <td>@log.DurationMs ms</td>
-                                        <td>@log.TriggerType</td>
-                                        <td class="bc-job-url" title="@log.FullUrl">@(string.IsNullOrWhiteSpace(log.FullUrl) ? log.Url : log.FullUrl)</td>
-                                        <td class="bc-job-params" title="@log.RequestParams">@(string.IsNullOrWhiteSpace(log.RequestParams) ? "—" : log.RequestParams)</td>
-                                        <td title="@log.Message">@log.Message</td>
-                                    </tr>
-                                }
-                            </tbody>
-                        </table>
-                    </div>
-                }
-            </div>
-            <div class="bc-modal-foot">
-                <button type="button" class="btn btn-primary" @onclick="CloseLogs">关闭</button>
-            </div>
-        </div>
-    </div>
-}
+@* 执行日志：弹窗里显示网格，统一走 Shared/ModalGrid（固定表头 + 内部滚动 + 分页），
+   不要再在这里手写表格与分页，否则下个弹窗又要重复一遍样式。 *@
+<ModalGrid Visible="_logsOpen"
+           Title="执行日志"
+           Subtitle="@_logJobName"
+           Loading="_logsLoading"
+           LoadingText="正在加载执行日志…"
+           EmptyText="还没有执行记录。任务首次触发要等 Cron 到点，调度服务也需要先拉一次配置（默认 30 秒一轮）。"
+           Total="_logsTotal"
+           PageIndex="_logsPageIndex"
+           PageSize="_logsPageSize"
+           OnPageChange="OnLogsPageChangedAsync"
+           OnRefresh="LoadLogsAsync"
+           OnClose="CloseLogsAsync">
+    <Header>
+        <th class="bc-grid-col-time">开始时间</th>
+        <th class="bc-grid-col-state">结果</th>
+        <th class="bc-grid-col-trigger">触发</th>
+        <th class="bc-grid-col-duration">耗时</th>
+        <th class="bc-grid-col-http">HTTP</th>
+        <th>请求地址</th>
+        <th>结果信息</th>
+        <th class="bc-grid-col-more"></th>
+    </Header>
+    <Body>
+        @foreach (var log in _logs)
+        {
+            var expanded = _logsExpanded.Contains(log.Id);
+            <tr class="bc-grid-row @(expanded ? "is-open" : null)"
+                @key="log.Id"
+                @onclick="() => ToggleLogDetail(log.Id)">
+                <td class="bc-grid-time">@LogTime(log)</td>
+                <td><span class="bc-grid-state @(log.IsSuccess ? "is-ok" : "is-bad")">@(log.IsSuccess ? "成功" : "失败")</span></td>
+                <td class="bc-grid-trigger">@TriggerLabel(log.TriggerType)</td>
+                <td class="bc-grid-duration">@LogDuration(log.DurationMs)</td>
+                <td class="bc-grid-http @(log.StatusCode <= 0 ? "is-empty" : (log.StatusCode >= 400 ? "is-bad" : null))">@(log.StatusCode > 0 ? log.StatusCode.ToString() : "—")</td>
+                <td class="bc-grid-url" title="@LogAddress(log)">@LogAddress(log)</td>
+                <td class="bc-grid-message" title="@log.Message">@(string.IsNullOrWhiteSpace(log.Message) ? "—" : log.Message)</td>
+                <td class="bc-grid-more"><span class="bc-grid-caret">@(expanded ? "▲" : "▼")</span></td>
+            </tr>
+            @if (expanded)
+            {
+                <tr class="bc-grid-detail-row" @key="@($"{log.Id}-d")">
+                    <td colspan="8">
+                        <div class="bc-grid-detail">
+                            <div class="bc-grid-detail-item">
+                                <span class="bc-grid-detail-label">结束时间</span>
+                                <span>@(log.EndTime?.ToString("yyyy-MM-dd HH:mm:ss") ?? "—")</span>
+                            </div>
+                            <div class="bc-grid-detail-item">
+                                <span class="bc-grid-detail-label">请求方式</span>
+                                <span>@(string.IsNullOrWhiteSpace(log.HttpMethod) ? "—" : log.HttpMethod)</span>
+                            </div>
+                            <div class="bc-grid-detail-item">
+                                <span class="bc-grid-detail-label">触发方式</span>
+                                <span>@TriggerLabel(log.TriggerType)</span>
+                            </div>
+                            <div class="bc-grid-detail-item">
+                                <span class="bc-grid-detail-label">任务编码 / 归属核心</span>
+                                <span>@(log.JobCode ?? "—") @(string.IsNullOrWhiteSpace(log.Core) ? string.Empty : $" · {log.Core}")</span>
+                            </div>
+                            <div class="bc-grid-detail-item bc-grid-detail-wide">
+                                <span class="bc-grid-detail-label">完整请求地址</span>
+                                <code class="bc-grid-code">@LogAddress(log)</code>
+                            </div>
+                            <div class="bc-grid-detail-item bc-grid-detail-wide">
+                                <span class="bc-grid-detail-label">传入参数</span>
+                                <pre class="bc-grid-pre">@(string.IsNullOrWhiteSpace(log.RequestParams) ? "—" : log.RequestParams)</pre>
+                            </div>
+                            <div class="bc-grid-detail-item bc-grid-detail-wide">
+                                <span class="bc-grid-detail-label">结果信息</span>
+                                <pre class="bc-grid-pre">@(string.IsNullOrWhiteSpace(log.Message) ? "—" : log.Message)</pre>
+                            </div>
+                        </div>
+                    </td>
+                </tr>
+            }
+        }
+    </Body>
+</ModalGrid>
 
 @code {
     private static readonly string[] Columns =
     {
         "code|任务编码", "name|任务名称", "core|归属核心", "jobGroup|任务分组",
-        "cron|Cron", "httpMethod|方法", "baseUrl|服务地址", "url|接口地址", "authTypeText|授权",
-        "isEnabled|启用|bool", "runtimeStatusText|状态",
-        "lastStatusText|最近结果", "lastRunTime|最近执行",
+        "cron|Cron", "httpMethod|方法", "baseUrl|服务地址", "url|接口地址",
+        // 授权方式 / 运行状态 / 最近结果在库里都是数字（int 常量），一律用数据字典：
+        // 列表显示中文、表头查询行是同一份下拉，服务端拿到的仍是数字，不必再拼 xxxText。
+        "authType|授权方式|select|||||dict:JOB_AUTH_TYPE",
+        // 启用状态走数据字典 ENABLE_STATUS（值 true/false 与库里的布尔列同口径），
+        // 这样列表、表单下拉、表头筛选是同一套取值，不会出现「下拉选停用、保存后还是启用」。
+        "isEnabled|启用状态|select|||||dict:ENABLE_STATUS",
+        "runtimeStatus|运行状态|select|||||dict:JOB_RUNTIME_STATUS",
+        "lastStatus|最近结果|select|||||dict:JOB_LAST_STATUS",
+        "lastRunTime|最近执行",
         "nextRunTime|下次执行", "runCount|执行次数",
-        "lastMessage|最近信息", "remark|说明"
+        "lastMessage|最近信息",
+        // 审计列：新建人/修改人由底座统一回填（BaseModel 的 CreatedName/UpdatedName），
+        // 用户要的就是「这个任务是建的、谁改的」能在列表里直接看到。
+        "createdName|创建人", "createdTime|创建时间", "updatedName|修改人", "updatedTime|修改时间",
+        "remark|说明"
     };
 
     private static readonly string[] EditFields =
@@ -123,26 +164,48 @@
         "headers|请求头|textarea",
         // 目标接口要授权时，令牌去「系统管理 → 接口令牌」签发（Scope 勾「定时任务 · 全部业务接口」或具体接口），
         // 把明文粘到「授权凭据」；列表回显成掩码，留空/掩码都表示沿用原值。
-        "authType|授权方式|select|0=无,1=Bearer 令牌,2=自定义请求头,3=Basic 认证",
+        // 下拉候选来自数据字典 JOB_AUTH_TYPE：页面不再写死「0=无,1=Bearer…」，
+        // 否则字典加了取值这里看不到，改一处漏一处。
+        "authType|授权方式|select|||||dict:JOB_AUTH_TYPE",
         "authToken|授权凭据|text",
         "authHeaderName|授权头名称|text",
         "timeoutSeconds|超时（秒）|number",
         "retryCount|失败重试次数|number",
+        "isEnabled|启用状态|select|||||dict:ENABLE_STATUS",
         "remark|说明|textarea"
     };
 
+    /// <summary>
+    /// 「留空 = 沿用原值」的字段：授权凭据在列表/详情里只有掩码，编辑弹窗留空（或仍是掩码）
+    /// 表示沿用库里的明文，不能当「清空」提交，否则一编辑就会把已配的令牌清掉。
+    /// </summary>
+    private static readonly string[] KeepEmptyFieldList = { "authToken" };
+
     private bool _canSetStatus;
     private bool _canTrigger;
+    private bool _canCopy;
     private string _refreshKey = "0";
     private bool _logsOpen;
     private bool _logsLoading;
     private string _logJobName = string.Empty;
+    private decimal _logJobId;
+    private int _logsPageIndex = 1;
+    private int _logsPageSize = 15;
+    private int _logsTotal;
     private readonly List<SysJobLogOutDto> _logs = [];
+
+    /// <summary>已展开执行详情的日志行（点主行切换，详细地址/参数放次级行里，不挤主表）</summary>
+    private readonly HashSet<decimal> _logsExpanded = [];
+
+    /// <summary>网格组件引用：点「复制」要以源任务为模板打开它自己的「新增」弹窗</summary>
+    private EntityCrud? _crud;
 
     protected override async Task OnInitializedAsync()
     {
         _canSetStatus = await Permissions.CanAsync("sys_job", "setstatus");
         _canTrigger = await Permissions.CanAsync("sys_job", "upd") || await Permissions.CanAsync("sys_job", "add");
+        // 复制走的是「新增」，没有 sys_job:add 的人复制出来也保存不了
+        _canCopy = await Permissions.CanAsync("sys_job", "add");
     }
 
     private static decimal RowId(Dictionary<string, JsonElement> row)
@@ -182,8 +245,9 @@
             return;
         }
 
-        // 只写库里的「手动触发时间」，调度服务几秒内认领并执行（认领后才变成「执行中」）
-        var result = await Api.PostAsync<bool>("/api/SysJob/Trigger", new { id });
+        // 走「运行时」控制器而不是直接改库：后端会带着当前登录令牌转调定时任务服务，
+        // 立即执行/启停立刻生效；调度服务不可用时自动回落到写库（几秒内由调度侧认领）。
+        var result = await Api.PostAsync<bool>("/api/UiJobRuntime/Run", new { id });
         if (!result.Succeeded || !result.Data)
         {
             Toast.Danger(result.Message ?? "提交立即执行失败。");
@@ -206,7 +270,7 @@
             return;
         }
 
-        var result = await Api.PostAsync<bool>("/api/SysJob/SetStatus", new { id, enabled = !IsEnabled(row) });
+        var result = await Api.PostAsync<bool>("/api/UiJobRuntime/Toggle", new { id, enabled = !IsEnabled(row) });
         if (result.Succeeded)
         {
             Toast.Success("任务状态已更新");
@@ -219,28 +283,125 @@
         }
     }
 
+    /// <summary>
+    /// 复制任务：不是服务端克隆一行，而是以源任务为模板打开「新增」弹窗，用户改完再保存
+    /// （和 JobHost 页面 /jobs 的「复制」同一套交互，避免两条路径的复制规则不一致）。
+    /// </summary>
+    private async Task CopyAsync(Dictionary<string, JsonElement> row)
+    {
+        if (_crud is null)
+        {
+            return;
+        }
+
+        var code = ReadText(row, "code");
+        await _crud.OpenCopyFormAsync(row, values =>
+        {
+            values["code"] = SuggestCopyCode(code);
+            values["name"] = SuggestCopyName(ReadText(row, "name"), code);
+
+            // 列表里的令牌只有掩码 ******，掩码提交上去会被当成新凭据存库；
+            // 留空 = 保存时由后端按 copyFromId 沿用源任务的明文。
+            values["authToken"] = null;
+        });
+
+        Toast.Success("已带入源任务配置，改完点「保存」即新增一条任务（授权凭据沿用源任务）。");
+    }
+
+    private static string ReadText(Dictionary<string, JsonElement> row, string name)
+    {
+        if (!row.TryGetValue(name, out var value))
+        {
+            return string.Empty;
+        }
+
+        return value.ValueKind switch
+        {
+            JsonValueKind.String => value.GetString() ?? string.Empty,
+            JsonValueKind.Null or JsonValueKind.Undefined => string.Empty,
+            _ => value.ToString(),
+        };
+    }
+
+    /// <summary>
+    /// 复制用的任务编码：源编码前 15 位 + '-' + 4 位随机（合计最多 20 字符，编码列就是 20）。
+    /// 租户内编码唯一，撞了服务端会提示「任务编码 xxx 已存在」，换个尾号即可。
+    /// </summary>
+    private static string SuggestCopyCode(string? code)
+    {
+        var basis = new string((code ?? "JOB").Where(c => !char.IsWhiteSpace(c)).ToArray());
+        if (basis.Length == 0)
+        {
+            basis = "JOB";
+        }
+
+        if (basis.Length > 15)
+        {
+            basis = basis[..15];
+        }
+
+        return $"{basis}-{Guid.NewGuid().ToString("N")[..4].ToUpperInvariant()}";
+    }
+
+    /// <summary>复制用的任务名称：源名称 + 「-副本」，按名称列 20 字符上限截断源名称</summary>
+    private static string SuggestCopyName(string? name, string? code)
+    {
+        const string suffix = "-副本";
+        var basis = string.IsNullOrWhiteSpace(name) ? code ?? string.Empty : name;
+        var max = 20 - suffix.Length;
+        if (basis.Length > max)
+        {
+            basis = basis[..max];
+        }
+
+        return basis + suffix;
+    }
+
     private async Task OpenLogsAsync(Dictionary<string, JsonElement> row)
     {
         _logJobName = row.TryGetValue("name", out var name) && name.ValueKind == JsonValueKind.String
             ? name.GetString() ?? string.Empty
             : string.Empty;
+        _logJobId = RowId(row);
         _logs.Clear();
+        _logsExpanded.Clear();
+        _logsPageIndex = 1;
         _logsOpen = true;
-        _logsLoading = true;
 
+        await LoadLogsAsync();
+    }
+
+    /// <summary>按当前页号/每页条数取一页执行明细（打开弹窗、翻页、改每页条数、刷新都走这里）</summary>
+    private async Task LoadLogsAsync()
+    {
+        if (_logsLoading)
+        {
+            return;
+        }
+
+        _logsLoading = true;
         try
         {
             var result = await Api.PostAsync<UiPagedResult<SysJobLogOutDto>>("/api/SysJobLog/List", new
             {
-                jobId = RowId(row),
-                pageIndex = 1,
-                pageSize = 50,
-                all = true,
+                jobId = _logJobId,
+                pageIndex = _logsPageIndex,
+                pageSize = _logsPageSize,
             });
 
             if (result.Succeeded && result.Data is not null)
             {
+                _logsTotal = result.Data.TotalCount;
+                _logs.Clear();
                 _logs.AddRange(result.Data.Datas ?? []);
+
+                // 删过日志 / 条数变少时，当前页可能已经越界，退到最后一页再取一次
+                if (_logs.Count == 0 && _logsTotal > 0 && _logsPageIndex > 1)
+                {
+                    _logsPageIndex = Math.Max(1, (int)Math.Ceiling(_logsTotal / (double)_logsPageSize));
+                    _logsLoading = false;
+                    await LoadLogsAsync();
+                }
             }
             else
             {
@@ -253,5 +414,52 @@
         }
     }
 
-    private void CloseLogs() => _logsOpen = false;
+    private async Task OnLogsPageChangedAsync(ModalGridPageRequest request)
+    {
+        _logsPageIndex = Math.Max(1, request.PageIndex);
+        _logsPageSize = request.PageSize <= 0 ? _logsPageSize : request.PageSize;
+        _logsExpanded.Clear();
+        await LoadLogsAsync();
+    }
+
+    /// <summary>展开/收起某条日志的详情（完整地址、参数、结果信息放这里，主表只留摘要）。</summary>
+    private void ToggleLogDetail(decimal id)
+    {
+        if (!_logsExpanded.Remove(id))
+        {
+            _logsExpanded.Add(id);
+        }
+    }
+
+    private static string LogTime(SysJobLogOutDto log)
+        => (log.StartTime ?? log.CreatedTime)?.ToString("yyyy-MM-dd HH:mm:ss") ?? "—";
+
+    /// <summary>实际请求地址：优先调度侧回填的 FullUrl（含主机与查询串），没有才退回配置里的 Url。</summary>
+    private static string LogAddress(SysJobLogOutDto log)
+        => string.IsNullOrWhiteSpace(log.FullUrl)
+            ? (string.IsNullOrWhiteSpace(log.Url) ? "—" : log.Url!)
+            : log.FullUrl!;
+
+    /// <summary>耗时按量级换单位：1 秒以内直接毫秒，大了给秒/分，免得一列里全是 6 位毫秒数。</summary>
+    private static string LogDuration(long durationMs) => durationMs switch
+    {
+        <= 0 => "—",
+        < 1000 => $"{durationMs} ms",
+        < 60_000 => $"{durationMs / 1000d:0.0} s",
+        _ => $"{durationMs / 60_000d:0.0} min"
+    };
+
+    private static string TriggerLabel(string? triggerType) => triggerType switch
+    {
+        "Cron" => "定时",
+        "Manual" => "手动",
+        "Retry" => "重试",
+        _ => string.IsNullOrWhiteSpace(triggerType) ? "—" : triggerType
+    };
+
+    private Task CloseLogsAsync()
+    {
+        _logsOpen = false;
+        return Task.CompletedTask;
+    }
 }

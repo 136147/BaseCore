@@ -38,7 +38,7 @@
     /// <summary>卡片说明</summary>
     [Parameter] public string Description { get; set; } = "维护可连接的数据库服务。连接字符串保存时自动加密，列表与编辑弹窗都不会回显（编辑时留空表示不修改）。";
 
-    /// <summary>权限前缀：租户/基础数据页用 sys_db_connection，平台页用 plat_db_connection</summary>
+    /// <summary>权限前缀：租户/基础数据/平台页统一用控制器口径 sys_db_connection</summary>
     [Parameter] public string PermissionPrefix { get; set; } = "sys_db_connection";
 
     private bool _canTest;

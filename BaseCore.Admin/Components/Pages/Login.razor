@@ -1,4 +1,5 @@
 @page "/admin/login"
+@page "/admin/plat-login"
 @layout LoginLayout
 @attribute [AllowAnonymous]
 @inject NavigationManager Navigation
@@ -8,70 +9,89 @@
 @inject DeviceSessionResolver DeviceSessions
 @inject Microsoft.AspNetCore.Http.IHttpContextAccessor HttpAccessor
 
+@*
+    两条登录地址共用这一个组件，身份由地址决定（表单里只带固定值，页面不再提供身份切换）：
+    - /admin/login      → 租户用户登录（对外唯一入口，不出现任何平台管理痕迹）
+    - /admin/plat-login → 平台管理员登录（隐藏地址，只能直接输地址打开）
+*@
 <div class="bc-login-body">
+    @* 错误提示统一走弹窗：服务端 ?error= 先把文案放在这里，login-submit.js 载入后读出来弹框。
+       （以前是页面顶部一条内联 alert，用户可能滚过去看不到；改成弹窗后不用再在页面里占位。） *@
     @if (!string.IsNullOrWhiteSpace(Error))
     {
-        <div class="alert alert-danger py-2" data-login-error>@Error</div>
+        <div data-login-error-message hidden>@Error</div>
     }
-    @* JS 提交失败时往这里写提示：不重定向，页面不刷新，输入框内容都还在 *@
-    <div class="alert alert-danger py-2" data-login-error-ajax hidden></div>
 
     @* 这台设备上还挂着一个在线会话时的提示：能自动恢复的话通常轮不到看这一页，
-       带 ?switch=1 进来才会看到——解释"手上其实还登着"，并给一个换账号的出口。 *@
+       带 ?switch=1 进来才会看到——解释「手上其实还登着」，并给一个换账号的出口。 *@
     @if (_deviceSession is not null)
     {
-        <div class="alert alert-info py-2 d-flex flex-wrap gap-2 align-items-center" data-device-session>
-            <span>
-                当前设备已登录：<strong>@(_deviceSession.DisplayName ?? _deviceSession.Account)</strong>
-                （@(_deviceSession.IsPlatformUser ? "平台管理" : (_deviceSession.TenantName ?? _deviceSession.TenantId))）
+        <div class="bc-login-session" data-device-session>
+            <span class="bc-login-session-text">
+                当前已登录：<strong>@(_deviceSession.DisplayName ?? _deviceSession.Account)</strong>
+                @if (_deviceSession.IsPlatformUser)
+                {
+                    <text>（平台管理）</text>
+                }
+                else if (!string.IsNullOrWhiteSpace(_deviceSession.TenantName))
+                {
+                    <text>（@_deviceSession.TenantName）</text>
+                }
             </span>
-            <a class="btn btn-sm btn-primary" href="@_deviceSession.HomePath">继续进入</a>
-            <form method="post" action="/admin/api/logout" class="d-inline">
-                <button type="submit" class="btn btn-sm btn-outline-secondary">退出并切换账号</button>
-            </form>
+            <span class="bc-login-session-actions">
+                @* 带着外部应用编码进来时，「继续」也要回那个应用（走直进桥），而不是后台首页 *@
+                <a class="btn btn-sm btn-primary" href="@_entryPath">继续</a>
+                <form method="post" action="/admin/api/logout" class="d-inline">
+                    <button type="submit" class="btn btn-sm btn-outline-secondary">切换账号</button>
+                </form>
+            </span>
         </div>
     }
 
     <form method="post" action="/admin/api/login" data-login-form>
+        @* 登录身份由当前地址决定：隐藏域固定成对应值，服务端据此走租户登录或平台登录 *@
+        <input type="hidden" name="mode" value="@(_isPlatformPage ? PlatformMode : TenantMode)" />
+
         @* 机器指纹：device-fp.js 在页面加载后算出（同一台电脑上的 Chrome / Edge 值相同），
            随登录请求提交，服务端据此判定「同一台设备上是否已登录了别的账户」。
            脚本没跑（禁用 JS / 静态资源没加载）时这里是空值，服务端退回 Cookie 设备标识。 *@
         <input type="hidden" name="deviceFp" data-device-fp value="" />
 
-        <div class="mb-3">
-            <label class="form-label d-block">登录身份</label>
-            <div class="form-check form-check-inline">
-                <input class="form-check-input" type="radio" name="mode" id="modeTenant" value="tenant"
-                       checked="@(_mode != PlatformMode)" @onchange="() => SetModeAsync(TenantMode)" />
-                <label class="form-check-label" for="modeTenant">租户用户</label>
-            </div>
-            <div class="form-check form-check-inline">
-                <input class="form-check-input" type="radio" name="mode" id="modePlatform" value="platform"
-                       checked="@(_mode == PlatformMode)" @onchange="() => SetModeAsync(PlatformMode)" />
-                <label class="form-check-label" for="modePlatform">平台管理员</label>
-            </div>
-            <div class="form-text">平台身份只能进入平台管理区，租户身份只能进入系统管理区，两者不互通。</div>
-        </div>
+        @* 登录成功后要回到的页面：区域守卫送来时地址上带着 ?returnUrl=（例如外部应用
+           「免登录直进」桥 /admin/sso/extapp/auto?code=printhost&path=/print）。
+           必须原样装进表单随登录 POST 一起交给服务端——服务端只从表单里读，
+           否则登录成功就把人丢到后台首页，永远进不了打印服务/任务调度主页。 *@
+        @if (!string.IsNullOrWhiteSpace(_returnUrl))
+        {
+            <input type="hidden" name="returnUrl" value="@_returnUrl" />
+        }
 
-        @if (_mode == PlatformMode)
+        @* 外部服务（打印服务 5399 / 任务调度 5299）的登录页只把「应用编码」带过来：/admin/login?app=printhost。
+           服务端按应用配置（SYS_APP 的地址 + 主页路径）签票据跳过去，所以前端不需要知道任何 IP/端口。
+           必须原样装进表单，否则登录成功又会把人丢到后台首页。 *@
+        @if (!string.IsNullOrWhiteSpace(_appCode))
+        {
+            <input type="hidden" name="app" value="@_appCode" />
+        }
+
+        @if (_isPlatformPage)
         {
             @* 平台管理员不归属任何租户：不渲染租户输入框，后端按平台登录处理 *@
             <input type="hidden" name="tenantId" value="" />
-            <div class="form-text mb-3">平台管理员不需要租户编码，登录后进入平台管理区。</div>
         }
         else
         {
             <div class="mb-3">
-                <label class="form-label" for="tenantId">所属租户</label>
+                <label class="form-label" for="tenantId">租户</label>
                 @if (_allowTenantSwitch && _tenants.Count > 0)
                 {
-                    @* 选中租户后登录页品牌跟着切：租户配过“租户配置”就用租户品牌，否则用平台品牌 *@
+                    @* 选中租户后登录页品牌跟着切：租户配过「租户配置」就用租户品牌，否则用平台品牌 *@
                     <select class="form-control" id="tenantId" name="tenantId" value="@_tenantId" @onchange="OnTenantChangedAsync">
                         @foreach (var tenant in _tenants)
                         {
                             @* 必须显式标 selected：<select> 上的 value 属性浏览器不认，不标就永远默认第一个选项，
                                表单直接提交（未走 Blazor 交互）时就会把租户传成别的租户，
-                               服务端按那个租户解析验证码开关，很容易出现“明明关掉了验证码却还要求输入”的情况。 *@
+                               服务端按那个租户解析验证码开关，很容易出现「明明关掉了验证码却还要求输入」的情况。 *@
                             <option value="@tenant.Code" selected="@string.Equals(tenant.Code, _tenantId, StringComparison.OrdinalIgnoreCase)">@(string.IsNullOrWhiteSpace(tenant.Name) ? tenant.Code : $"{tenant.Name}（{tenant.Code}）")</option>
                         }
                     </select>
@@ -81,7 +101,6 @@
                     <input class="form-control" id="tenantId" name="tenantId" value="@_tenantId"
                            placeholder="租户编码，如 DEFAULT" autocomplete="off" />
                 }
-                <div class="form-text">租户用户只能登录自己的租户，登录后看到的是本租户的数据。</div>
             </div>
         }
 
@@ -97,7 +116,7 @@
 
         @if (_captchaResolved && _captchaEnabled)
         {
-            <div class="mb-4" data-captcha-block>
+            <div class="mb-3" data-captcha-block>
                 <label class="form-label" for="captcha">验证码</label>
                 <div class="bc-captcha-row">
                     <input class="form-control" id="captcha" name="captcha" autocomplete="off" required
@@ -107,23 +126,23 @@
                     <button type="button" class="btn btn-outline-secondary" @onclick="RefreshCaptchaAsync">换一张</button>
                 </div>
                 <input type="hidden" name="captchaId" value="@_captchaId" />
-                <div class="form-text">看不清就点图片或「换一张」；验证码 2 分钟内有效，校验一次即失效。</div>
             </div>
         }
 
         <button type="submit" class="btn btn-primary w-100">登录</button>
     </form>
-
-    <div class="bc-login-hint">
-        演示账号：租户 <code>tenantadmin / Tenant@2026</code>（租户编码 <code>DEFAULT</code>）；平台 <code>platadmin / Plat@2026</code>。
-    </div>
 </div>
 
 @code {
     private const string TenantMode = "tenant";
     private const string PlatformMode = "platform";
 
-    private string _mode = TenantMode;
+    /// <summary>
+    /// 当前打开的是不是平台管理登录页（<c>/admin/plat-login</c>）。
+    /// 两条地址共用本组件：平台页不渲染租户字段，也不接受任何身份切换。
+    /// </summary>
+    private bool _isPlatformPage;
+
     private string _account = string.Empty;
     private string _tenantId = "DEFAULT";
     private bool _allowTenantSwitch = true;
@@ -149,6 +168,28 @@
     private string? Error { get; set; }
 
     /// <summary>
+    /// 登录成功后要回跳的地址（守卫送人来登录页时带的 <c>returnUrl</c>）。
+    /// 只透传不解释：合法性由服务端登录端点按「站内 /admin/** 相对路径」重新校验。
+    /// </summary>
+    private string _returnUrl = string.Empty;
+
+    /// <summary>
+    /// 外部应用编码（<c>/admin/login?app=printhost</c> / <c>?app=jobhost</c>）。
+    /// </summary>
+    /// <remarks>
+    /// 打印服务、任务调度的登录页只带这个编码过来，不拼地址也不拼端口：登录成功后由服务端按
+    /// 应用配置（<c>SYS_APP</c> 的地址 + 主页路径）签票据跳过去。合法性由登录端点重新校验。
+    /// </remarks>
+    private string _appCode = string.Empty;
+
+    /// <summary>
+    /// 顶部「继续」的目标：带应用编码时回该应用（走直进桥），否则回设备会话自己的首页。
+    /// </summary>
+    private string _entryPath => string.IsNullOrWhiteSpace(_appCode)
+        ? (_deviceSession?.HomePath ?? (_isPlatformPage ? "/admin/plat/home" : "/admin/home"))
+        : "/admin/sso/extapp/auto?code=" + Uri.EscapeDataString(_appCode);
+
+    /// <summary>
     /// 这台设备上还挂着的在线会话（没有就是 null）。自动恢复打开时通常轮不到显示，
     /// 只有带 <c>?switch=1</c>（或会话刚失效被弹回来）时才会渲染成顶部提示条。
     /// </summary>
@@ -157,6 +198,11 @@
     protected override void OnInitialized()
     {
         var uri = new Uri(Navigation.Uri);
+
+        // 身份来自地址而不是表单：/admin/plat-login 是平台管理入口，其余都是租户入口
+        _isPlatformPage = uri.AbsolutePath.TrimEnd('/')
+            .EndsWith("/plat-login", StringComparison.OrdinalIgnoreCase);
+
         var query = uri.Query.TrimStart('?');
         foreach (var pair in query.Split('&', StringSplitOptions.RemoveEmptyEntries))
         {
@@ -172,13 +218,17 @@
             {
                 Error = value;
             }
-            else if (string.Equals(key, "mode", StringComparison.OrdinalIgnoreCase))
-            {
-                _mode = value;
-            }
             else if (string.Equals(key, "account", StringComparison.OrdinalIgnoreCase))
             {
                 _account = value;
+            }
+            else if (string.Equals(key, "returnUrl", StringComparison.OrdinalIgnoreCase))
+            {
+                _returnUrl = value;
+            }
+            else if (string.Equals(key, "app", StringComparison.OrdinalIgnoreCase))
+            {
+                _appCode = value;
             }
         }
     }
@@ -199,7 +249,13 @@
         }
 
         _loaded = true;
-        await LoadOptionsAsync();
+
+        // 平台页没有租户概念：不拉租户列表、不继承上次租户，品牌用平台配置（LoginLayout 已经取过）
+        if (!_isPlatformPage)
+        {
+            await LoadOptionsAsync();
+        }
+
         await ResolveCaptchaSettingAsync();
         StateHasChanged();
     }
@@ -228,12 +284,12 @@
     }
 
     /// <summary>
-    /// 按当前身份/租户解析“要不要验证码”：平台身份传空租户编码，租户身份传所选租户。
+    /// 按当前身份/租户解析“要不要验证码”：平台登录传空租户编码，租户登录传所选租户。
     /// 关掉开关的租户在登录页根本不该看到验证码输入框（后端也不会校验），否则用户会以为开关没生效。
     /// </summary>
     private async Task ResolveCaptchaSettingAsync()
     {
-        var tenantCode = _mode == PlatformMode ? null : _tenantId;
+        var tenantCode = _isPlatformPage ? null : _tenantId;
         try
         {
             var setting = await Api.PostAnonymousAsync<UiLoginSettingDto>(
@@ -285,16 +341,6 @@
         }
     }
 
-    /// <summary>切换登录身份：平台身份不需要租户，验证码开关也要按平台作用域重新解析</summary>
-    private async Task SetModeAsync(string mode)
-    {
-        _mode = mode;
-        Error = null;
-        await RefreshBrandAsync();
-        await RememberAsync();
-        await ResolveCaptchaSettingAsync();
-    }
-
     /// <summary>租户下拉变化：登录页立刻换成该租户的品牌，并按该租户的开关显隐验证码</summary>
     private async Task OnTenantChangedAsync(ChangeEventArgs args)
     {
@@ -305,14 +351,14 @@
     }
 
     /// <summary>
-    /// 记住上次选的身份与租户（localStorage），下次打开登录页直接回填，
-    /// 不用每次手工切“平台/租户 + 选租户”。
+    /// 记住上次选的租户（localStorage），下次打开登录页直接回填，不用每次重新选。
+    /// 只记租户页：平台登录地址是隐藏入口，没必要也没理由在本地留下痕迹。
     /// </summary>
     private async Task RememberAsync()
     {
         try
         {
-            await JS.InvokeVoidAsync("bcLogin.save", _mode, _mode == PlatformMode ? string.Empty : _tenantId);
+            await JS.InvokeVoidAsync("bcLogin.save", TenantMode, _tenantId);
         }
         catch (Exception)
         {
@@ -320,7 +366,7 @@
         }
     }
 
-    /// <summary>回填上次选的身份与租户；存的值不可用（租户已删/编码变了）时保持默认</summary>
+    /// <summary>回填上次选的租户；存的值不可用（租户已删/编码变了）时保持默认</summary>
     private async Task RestoreAsync()
     {
         try
@@ -332,36 +378,35 @@
             }
 
             var parts = saved.Split('|', 2);
-            var mode = parts[0];
-            if (string.Equals(mode, PlatformMode, StringComparison.OrdinalIgnoreCase))
+            if (parts.Length < 2 || !string.Equals(parts[0], TenantMode, StringComparison.OrdinalIgnoreCase))
             {
-                _mode = PlatformMode;
                 return;
             }
 
-            _mode = TenantMode;
-            if (parts.Length > 1 && !string.IsNullOrWhiteSpace(parts[1]))
+            var tenant = parts[1].Trim();
+            if (string.IsNullOrWhiteSpace(tenant))
             {
-                var tenant = parts[1].Trim();
-                // 有租户列表时只认列表里还存在的编码，避免回填一个已经删掉的租户
-                _tenantId = _tenants.Count == 0 || _tenants.Any(x => string.Equals(x.Code, tenant, StringComparison.OrdinalIgnoreCase))
-                    ? tenant
-                    : _tenantId;
+                return;
             }
+
+            // 有租户列表时只认列表里还存在的编码，避免回填一个已经删掉的租户
+            _tenantId = _tenants.Count == 0 || _tenants.Any(x => string.Equals(x.Code, tenant, StringComparison.OrdinalIgnoreCase))
+                ? tenant
+                : _tenantId;
         }
         catch (Exception)
         {
-            // 读不到就按默认身份走
+            // 读不到就按默认租户走
         }
     }
 
     /// <summary>
     /// 按当前身份/租户刷新品牌并广播：LoginLayout 订阅了 Brand.Changed，会立刻重渲染。
-    /// 平台身份取平台配置；租户身份取该租户的租户配置（没配过自动回落到平台配置）。
+    /// 平台页取平台配置；租户页取该租户的租户配置（没配过自动回落到平台配置）。
     /// </summary>
     private async Task RefreshBrandAsync()
     {
-        if (_mode == PlatformMode || string.IsNullOrWhiteSpace(_tenantId))
+        if (_isPlatformPage || string.IsNullOrWhiteSpace(_tenantId))
         {
             Brand.Invalidate();
             await Brand.GetAsync();
@@ -404,11 +449,11 @@
             // 登录页不因为取不到租户列表就打不开：退回手填编码
         }
 
-        // 记住上次选的身份/租户（localStorage 里读），再按当前身份刷新品牌
+        // 记住上次选的租户（localStorage 里读），再按当前租户刷新品牌
         await RestoreAsync();
 
         // 租户列表就绪后按当前选中的租户刷新品牌（登录页首屏显示的是平台品牌）
-        if (_mode != PlatformMode && !string.IsNullOrWhiteSpace(_tenantId))
+        if (!string.IsNullOrWhiteSpace(_tenantId))
         {
             await RefreshBrandAsync();
         }

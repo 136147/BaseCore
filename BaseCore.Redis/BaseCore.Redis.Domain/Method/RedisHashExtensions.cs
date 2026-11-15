@@ -220,6 +220,23 @@ namespace BaseCore
         }
 
         /// <summary>
+        /// 更新对象的单个「复杂类型」字段（集合 / 对象），按写入时的同一套 JSON 选项序列化
+        /// </summary>
+        /// <remarks>
+        /// <see cref="HashUpdateFieldAsync"/> 走的是 <c>ToString()</c>，<c>List&lt;string&gt;</c> 会变成
+        /// 「System.Collections.Generic.List`1[...]」，读回时反序列化直接失败。需要**只改一个字段、
+        /// 不动整条缓存**时（例如刷新登录缓存的权限码快照）必须用本方法：
+        /// 整条重写 <c>HashSetObjectAsync</c> 会顺带重置滑动过期时间、并用旧值覆盖并发更新的令牌/在线行。
+        /// </remarks>
+        public static async Task<bool> HashUpdateJsonFieldAsync(this IDatabase db, string key,
+            string fieldName, object? value)
+        {
+            var json = value is null ? string.Empty : JsonSerializer.Serialize(value, _jsonWriteOptions);
+
+            return await db.HashSetAsync(key, fieldName, json);
+        }
+
+        /// <summary>
         /// 获取对象的单个字段
         /// </summary>
         public static async Task<TField?> HashGetFieldAsync<TField>(this IDatabase db, string key, string fieldName)

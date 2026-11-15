@@ -83,6 +83,165 @@ namespace BaseCore.Admin.Extensions
             return trimmed;
         }
 
+        /// <summary>
+        /// 「免登录直进」桥的目标路径：只接受站内相对路径（必须以单个 <c>/</c> 开头）；没传返回 null。
+        /// </summary>
+        /// <remarks>
+        /// 这个端点会 302 到外部应用，所以路径参数必须自己收紧：拒绝 <c>//evil.com</c>、
+        /// <c>/\evil.com</c>、带 scheme 的绝对地址，否则就成了开放重定向。
+        /// 返回 null 表示「调用方没指定」，此时由应用配置里的主页路径（<c>SYS_APP.HOMEPATH</c>）决定落点。
+        /// </remarks>
+        private static string? NormalizeSsoTargetPath(string? path)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                return null;
+            }
+
+            var trimmed = path.Trim();
+            if (!trimmed.StartsWith('/') || trimmed.StartsWith("//", StringComparison.Ordinal) || trimmed.StartsWith("/\\", StringComparison.Ordinal))
+            {
+                return null;
+            }
+
+            return trimmed.Contains("://", StringComparison.Ordinal) ? null : trimmed;
+        }
+
+        /// <summary>
+        /// 把站点地址归一成可比较的形式（去空白、去尾部斜杠、小写）。
+        /// </summary>
+        /// <remarks>
+        /// 比较「票据绑定的 <c>TargetOrigin</c>」「应用配置里的地址」与「本次请求的站点」时必须同口径，
+        /// 否则 <c>http://127.0.0.1:5399/</c> 与 <c>http://127.0.0.1:5399</c> 会被当成两个站点。
+        /// </remarks>
+        private static string NormalizeOrigin(string? origin)
+        {
+            return (origin ?? string.Empty).Trim().TrimEnd('/').ToLowerInvariant();
+        }
+
+        /// <summary>
+        /// 签不出票据时的退路地址：按外部应用编码取它自己的站点地址（<c>PrintHost:PublicUrl</c> /
+        /// <c>JobHost:PublicUrl</c>），没配就用本机默认端口。
+        /// </summary>
+        /// <remarks>
+        /// 早先这里只读 <c>PrintHost:PublicUrl</c>：任务调度（jobhost）签票失败时会被送去打印服务的登录页，
+        /// 打印服务反过来又把人送回这座桥，看起来就是「点定时任务却打开打印服务」。
+        /// </remarks>
+        private static string ResolveSsoFallbackBase(IConfiguration configuration, string? appCode)
+        {
+            var isJobHost = string.Equals(appCode, "jobhost", StringComparison.OrdinalIgnoreCase);
+            var key = isJobHost ? "JobHost:PublicUrl" : "PrintHost:PublicUrl";
+            var fallback = isJobHost ? "http://127.0.0.1:5299" : "http://127.0.0.1:5399";
+            var configured = configuration[key];
+            var value = string.IsNullOrWhiteSpace(configured) ? fallback : configured.Trim();
+            return value.TrimEnd('/');
+        }
+
+        /// <summary>
+        /// 登录成功后要回跳的站内路径（区域守卫写进 <c>/admin/login?returnUrl=…</c> 的那个值）。
+        /// </summary>
+        /// <remarks>
+        /// <c>returnUrl</c> 来自浏览器（查询串 → 登录页隐藏域 → 登录表单），会直接决定 302 目标，
+        /// 所以只认后台前缀下的相对路径：拒绝 <c>//evil.com</c>、<c>/\evil.com</c>、带 scheme 的绝对地址，
+        /// 也拒绝登录页自身（否则登录成功又被打回表单，用户以为没登进去）。
+        /// </remarks>
+        private static string? NormalizeLoginReturnPath(string? returnUrl, string prefix)
+        {
+            if (string.IsNullOrWhiteSpace(returnUrl))
+            {
+                return null;
+            }
+
+            var trimmed = returnUrl.Trim();
+            if (trimmed[0] != '/'
+                || trimmed.StartsWith("//", StringComparison.Ordinal)
+                || trimmed.StartsWith("/\\", StringComparison.Ordinal))
+            {
+                return null;
+            }
+
+            if (trimmed.Contains("://", StringComparison.Ordinal)
+                || trimmed.Contains('\\')
+                || trimmed.Contains('\r')
+                || trimmed.Contains('\n'))
+            {
+                return null;
+            }
+
+            if (!trimmed.StartsWith(prefix + "/", StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+
+            if (trimmed.StartsWith(prefix + "/login", StringComparison.OrdinalIgnoreCase)
+                || trimmed.StartsWith(prefix + "/plat-login", StringComparison.OrdinalIgnoreCase)
+                || trimmed.StartsWith(prefix + "/api/login", StringComparison.OrdinalIgnoreCase)
+                || trimmed.StartsWith(prefix + "/api/logout", StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+
+            return trimmed;
+        }
+
+        /// <summary>
+        /// 登录页带过来的「应用编码」（<c>/admin/login?app=printhost</c>）：只接受 <see cref="SysApp.Code"/> 的合法字符集。
+        /// </summary>
+        /// <remarks>
+        /// 外部服务（打印服务 5399 / 任务调度 5299）的登录页只需要把应用编码带过来，
+        /// 登录成功后按应用配置（<c>SYS_APP</c> 的地址 + 主页路径）跳过去，所以这里必须收紧：
+        /// 只认小写字母、数字、下划线、中划线（与 <c>SysAppService</c> 的编码规则一致），
+        /// 其余一律当没传——否则拼进 URL 就成了任意的跳转参数。
+        /// </remarks>
+        private static string? NormalizeLoginAppCode(string? appCode)
+        {
+            if (string.IsNullOrWhiteSpace(appCode))
+            {
+                return null;
+            }
+
+            var trimmed = appCode.Trim().ToLowerInvariant();
+            if (trimmed.Length is 0 or > 20)
+            {
+                return null;
+            }
+
+            foreach (var ch in trimmed)
+            {
+                if (!char.IsAsciiLetterOrDigit(ch) && ch != '_' && ch != '-')
+                {
+                    return null;
+                }
+            }
+
+            return trimmed[0] == '-' || trimmed[0] == '_' ? null : trimmed;
+        }
+
+        /// <summary>
+        /// 本机回环主机名的另一写法（<c>127.0.0.1</c> ⇄ <c>localhost</c>），端口原样保留；其它主机返回 null。
+        /// </summary>
+        /// <remarks>
+        /// 只在「免登录直进」桥里用：浏览器 Cookie 按主机名隔离，人在 <c>localhost</c> 登录过，
+        /// 打印服务把浏览器送到 <c>127.0.0.1</c> 时那张 Cookie 带不过来，得换一个主机名再试一次。
+        /// </remarks>
+        private static string? AlternateLoopbackHost(HostString host)
+        {
+            var name = host.Host ?? string.Empty;
+            var alternate = name switch
+            {
+                "127.0.0.1" => "localhost",
+                "localhost" => "127.0.0.1",
+                _ => null
+            };
+
+            if (alternate is null)
+            {
+                return null;
+            }
+
+            return host.Port is > 0 ? $"{alternate}:{host.Port.Value}" : alternate;
+        }
+
         #endregion
     }
 }

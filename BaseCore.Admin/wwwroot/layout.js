@@ -157,7 +157,106 @@ window.bcInfo = {
     }
 };
 
-// 弹窗淡入淡出（配合 app.css 的 bc-mask-in / bc-panel-in / bc-mask-out / bc-panel-out）。
+// 顶栏消息铃铛（MessageCenterBell 的 .bc-msg-panel）的「点别处就收起来」。
+// 面板是一个普通浮层、没有遮罩：不监听 outside 时它只能再点一次铃铛才关，
+// 用户点页面其它地方会以为它已经收了（现象：点菜单/表格后浮层还压在内容上）。
+// 判定与 bcInfo 一致（document 捕获阶段 pointerdown + Esc），原因也一致：
+//   pointerdown 比 click 更早，且不会被面板里按钮的 click 处理挡住；
+//   落在 .bc-msg-bell 之内一律不管——铃铛按钮自己负责开/合，面板里的消息项、「全部已读」各管各的。
+window.bcBell = {
+    watch: function (el, dotNetRef) {
+        if (!el || !dotNetRef) {
+            return false;
+        }
+
+        window.bcBell.unwatch(el);
+
+        var close = function () {
+            window.bcBell.unwatch(el);
+            try {
+                dotNetRef.invokeMethodAsync('CloseFromOutside');
+            } catch (e) {
+                // 组件已释放（切页/登出）：忽略
+            }
+        };
+
+        var onPointerDown = function (ev) {
+            var target = ev.target;
+            if (target && el.contains(target)) {
+                return;
+            }
+            close();
+        };
+
+        var onKeyDown = function (ev) {
+            if (ev.key === 'Escape') {
+                close();
+            }
+        };
+
+        el.__bcBellPointerDismiss = onPointerDown;
+        el.__bcBellKeyDismiss = onKeyDown;
+        document.addEventListener('pointerdown', onPointerDown, true);
+        document.addEventListener('keydown', onKeyDown, true);
+        return true;
+    },
+
+    unwatch: function (el) {
+        if (!el) {
+            return false;
+        }
+        if (el.__bcBellPointerDismiss) {
+            document.removeEventListener('pointerdown', el.__bcBellPointerDismiss, true);
+            el.__bcBellPointerDismiss = null;
+        }
+        if (el.__bcBellKeyDismiss) {
+            document.removeEventListener('keydown', el.__bcBellKeyDismiss, true);
+            el.__bcBellKeyDismiss = null;
+        }
+        return true;
+    }
+};
+
+// 详情弹窗长文本的「复制」：Clipboard API 优先，非安全上下文（http + 非 localhost）
+// 或浏览器拒绝写剪贴板时退回隐藏 textarea + execCommand，两条路都失败返回 false，
+// 由 Blazor 侧提示用户手动选中复制——不要静默失败。
+window.bcDetail = {
+    copy: function (text) {
+        if (!text) {
+            return false;
+        }
+
+        function fallback(value) {
+            try {
+                var area = document.createElement('textarea');
+                area.value = value;
+                area.setAttribute('readonly', '');
+                area.style.position = 'fixed';
+                area.style.top = '-1000px';
+                area.style.opacity = '0';
+                document.body.appendChild(area);
+                area.select();
+                var ok = document.execCommand('copy');
+                document.body.removeChild(area);
+                return ok;
+            } catch (e) {
+                return false;
+            }
+        }
+
+        if (navigator.clipboard && window.isSecureContext) {
+            return navigator.clipboard.writeText(text).then(function () {
+                return true;
+            }).catch(function () {
+                return fallback(text);
+            });
+        }
+
+        return fallback(text);
+    }
+};
+
+
 // 为什么用 MutationObserver 克隆残影，而不是给每个组件加「正在关闭」状态：
 //   1) 全站弹窗都是 .bc-modal-mask + .bc-modal 这一套（确认框、提示框、行内弹窗、表单弹窗、
 //      生成流水号都算），逐个组件改造要动十几处 Razor 和它们各自的关闭路径；
@@ -582,6 +681,63 @@ window.bcGridCache = (function () {
             }
 
             return removed;
+        }
+    };
+})();
+
+// ---- 顶栏头像下拉 -----------------------------------------------------------
+// 展开/收起交给原生 <details>（不占 Blazor 状态，点别处也不会重渲染整个布局），
+// 这里只补浏览器默认没有的两条：点面板外部收起、按 Esc 收起；
+// 点下拉里的「个人信息 / 退出登录」后主动收起，整页导航回来时才不会还开着。
+window.bcTopbar = (function () {
+    var bound = false;
+
+    function closeAll(except) {
+        var menus = document.querySelectorAll('details.bc-user-menu[open]');
+        for (var i = 0; i < menus.length; i++) {
+            if (menus[i] !== except) {
+                menus[i].open = false;
+            }
+        }
+    }
+
+    function bind() {
+        if (bound) {
+            return;
+        }
+
+        bound = true;
+
+        document.addEventListener('click', function (e) {
+            var target = e.target;
+            if (!target || typeof target.closest !== 'function') {
+                closeAll(null);
+                return;
+            }
+
+            var menu = target.closest('details.bc-user-menu');
+            if (!menu) {
+                closeAll(null);
+                return;
+            }
+
+            if (target.closest('.bc-user-dropdown-item')) {
+                menu.open = false;
+            }
+        });
+
+        document.addEventListener('keydown', function (e) {
+            if (e.key === 'Escape') {
+                closeAll(null);
+            }
+        });
+    }
+
+    bind();
+
+    return {
+        close: function () {
+            closeAll(null);
         }
     };
 })();

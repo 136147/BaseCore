@@ -1,0 +1,47 @@
+@page "/admin/plat/join-demo"
+
+<PageTitle>联表查询演示</PageTitle>
+
+@*
+    需求 5：列设置能否配置「接口返回的联表字段」。
+    接口 UiJoinDemo/List 把 SYS_USER 与 SYS_TENANT / SYS_ORG 联起来，额外返回 tenantName / orgName；
+    这两列通过 JoinFields 声明：默认不占表格宽度，只在「列设置」里出现，勾选后与实体列一样能改列名、调宽、加表头查询。
+    这个页面是测试用样板，**不删**，留在「平台管理」下。
+*@
+<EntityCrud Title="平台管理 · 联表查询演示"
+            Description="演示「联表字段」怎么配置：接口把用户主表 LEFT JOIN 租户、组织，额外返回 tenantName / orgName。点「列设置」能看到这两列（默认不显示），勾选后即可显示、改列名、调宽、加表头查询条件——和普通实体列完全一样。"
+            Controller="UiJoinDemo"
+            Entity="SysUser"
+            PermissionPrefix="ui_join_demo"
+            SearchField="userName"
+            SearchPlaceholder="按用户名 / 编码 / 租户 / 组织模糊查询"
+            PageSize="20"
+            AllowCreate="false"
+            AllowEdit="false"
+            AllowDelete="false"
+            AllowRecycle="false"
+            Fields="@Columns"
+            JoinFields="@JoinColumns"
+            QueryColumns="@QueryColumnMap" />
+
+@code {
+    // 实体列：声明了就默认显示，类型/枚举选项由 Entity="SysUser" 的元数据自动补
+    private static readonly string[] Columns =
+    {
+        "userCode|用户编码", "userName|用户名", "nickName|昵称", "tenantId|租户编码",
+        "status|状态|select|||||dict:USER_STATUS", "createdTime|创建时间"
+    };
+
+    // 联表字段：接口 JOIN 出来的列，默认隐藏，在「列设置」里勾选后显示
+    private static readonly string[] JoinColumns =
+    {
+        "tenantName|租户名称（联表）", "orgName|组织名称（联表）"
+    };
+
+    // 查询列映射：左边是页面列名（必须与接口返回的 JSON 字段名一致，否则单元格取不到值），
+    // 右边是该列在 SQL 里的「表别名.列名」，服务端按这个拼条件与排序（别名必须是接口声明的 u/t/o）。
+    // 不配这一项时条件只发裸列名，三张表都有 name / id 时 PostgreSQL 会报“列引用不明确”。
+    private const string QueryColumnMap =
+        "userCode=u.UserCode,userName=u.UserName,nickName=u.NickName,tenantId=u.TenantId," +
+        "tenantName=t.Name,orgName=o.Name,status=u.Status,createdTime=u.CreatedTime";
+}

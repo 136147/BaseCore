@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Text;
+using Furion;
 using Furion.FriendlyException;
+using LogHelper;
 
 namespace BaseCore.Biz.Domain
 {
@@ -27,6 +29,34 @@ namespace BaseCore.Biz.Domain
         /// 一旦被写成 PLATFORM，按归属列查（登录、删除校验、租户列表）都会错判。
         /// </remarks>
         protected override bool AllowTenantColumnOnAdd => true;
+
+        /// <summary>
+        /// 租户通知一律投到平台身份（<c>PLATFORM</c>）
+        /// </summary>
+        /// <remarks>
+        /// 租户行的 <c>TenantId</c> 就是租户自己的编码（<c>TenantId = Code</c>），不是「归属」。
+        /// 审核/启停通知的订阅人全是平台管理员，订阅主表的 <c>TenantId</c> 是 <c>PLATFORM</c>；
+        /// 拿实体上的 <c>TenantId</c> 发通知会投到新租户名下，分发时「没有匹配的收件人」被直接丢弃。
+        /// </remarks>
+        protected override string? NotificationTenantId(BaseEntity? data) => DBSeedService.MessagePlatformTenant;
+
+        /// <summary>
+        /// 通知的动作码按<b>入口</b>区分：平台端租户列表是 <c>plat_tenant:add|upd|del</c>，
+        /// 租户资料页是 <c>sys_tenant:*</c>。
+        /// </summary>
+        /// <remarks>
+        /// 消息模板与订阅都按「菜单按钮权限码」绑定动作，而服务名推导只能得出 <c>sys_tenant:*</c>；
+        /// 平台管理员在「消息模板」里选的是 <c>plat_tenant:del</c> 这类平台菜单按钮，
+        /// 若仍按服务名发 <c>sys_tenant:del</c>，动作码对不上 → 模板匹配不到、订阅人收不到通知
+        /// （2026-11-14「平台租户列表删除租户不触发通知」就是这个原因）。
+        /// 启停/审核走 <see cref="ChangeTenantStatusAsync"/>，那里本来就显式发 <c>plat_tenant:{action}</c>。
+        /// </remarks>
+        protected override string NotificationActionCode(string action)
+        {
+            var controller = App.HttpContext?.Request.RouteValues["controller"]?.ToString();
+            var isPlatformEntry = string.Equals(controller, "PlatTenant", StringComparison.OrdinalIgnoreCase);
+            return $"{(isPlatformEntry ? "plat_tenant" : "sys_tenant")}:{action}";
+        }
 
         public SysTenantService()
         {
@@ -64,6 +94,15 @@ namespace BaseCore.Biz.Domain
 
             return (true, string.Empty);
         }
+
+        /// <summary>
+        /// 新增租户后的通知不再在这里写死：框架的 <c>BaseServiceT</c> 通用钩子会把
+        /// 「<c>sys_tenant:add</c>」动作与实体参数（{data}）直接投进消息中心发件箱。
+        /// 模板（<c>msg.tenant.audit</c>）在「消息模板」页绑这个按钮动作即可，
+        /// 订阅了该模板的平台用户会按各自渠道收到通知；业务代码不关心主题与模板编号。
+        /// </summary>
+        protected override Task<(bool, string)> AddCheckAfter(SysTenantSaveDto data)
+            => Task.FromResult((true, "检查通过"));
 
         /// <summary>
         /// 修改/审核租户前：
@@ -379,7 +418,54 @@ namespace BaseCore.Biz.Domain
                 await TenantInitService.InitializeAsync(DbNow, tenant.Code, UserContextService.UserId);
             }
 
+            // 状态流转也要能触发消息通知：动作码还原成按钮权限码
+            // （plat_tenant:audit / reject / disable / enable / expire），与界面上那颗按钮一一对应。
+            // 消息模板只要绑对应动作码就能监听租户审核/启停，业务代码里不用再维护主题常量。
+            var action = ResolveStatusAction(data.Action, tenant.Status, target);
+            tenant.Status = target;
+            tenant.StatusReason = reason;
+            tenant.IsPermanent = permanent;
+            if (updated.ExpireTime is not null)
+            {
+                tenant.ExpireTime = updated.ExpireTime;
+            }
+
+            // 显式按平台菜单的按钮权限码入队（plat_tenant:xxx）：服务名推导出来是 sys_tenant:xxx，
+            // 但平台身份在模板里能选到的按钮是 plat_tenant:xxx，两边必须一致才匹配得上。
+            await NotifyMessageActionCodeAsync($"plat_tenant:{action}", action, tenant.Id, tenant);
+
             return true;
+        }
+
+        /// <summary>
+        /// 把一次租户状态流转还原成按钮动作名（拼上服务前缀就是权限码，如 <c>plat_tenant:audit</c>）。
+        /// </summary>
+        /// <remarks>
+        /// 界面上的五个按钮共用 <c>PlatTenant.SetStatus</c> 一个接口，服务端按「目标状态 + 原状态」反推动作；
+        /// 调用方显式传了 <paramref name="action"/> 且属于已知动作时以它为准（审批流扩展动作时不用改这里）。
+        /// </remarks>
+        private static string ResolveStatusAction(string? action, SysTenantEnum from, SysTenantEnum to)
+        {
+            if (!string.IsNullOrWhiteSpace(action))
+            {
+                var explicitAction = action.Trim().ToLowerInvariant();
+                if (explicitAction is "audit" or "reject" or "disable" or "enable" or "expire")
+                {
+                    return explicitAction;
+                }
+            }
+
+            return to switch
+            {
+                SysTenantEnum.Rejected => "reject",
+                SysTenantEnum.Disabled => "disable",
+                // 只改有效期：目标状态就是当前状态
+                _ when to == from => "expire",
+                // 「启用」在界面上是回到待审核（0），审核通过才是启用（1）
+                SysTenantEnum.WaitAudit => "enable",
+                SysTenantEnum.Enabled => from == SysTenantEnum.WaitAudit ? "audit" : "enable",
+                _ => "setstatus",
+            };
         }
 
         /// <summary>

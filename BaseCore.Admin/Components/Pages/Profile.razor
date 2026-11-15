@@ -1,0 +1,411 @@
+@page "/admin/profile"
+@page "/admin/plat/profile"
+@inject UiApiClient Api
+@inject UiSessionAccessor SessionAccessor
+@inject UiSessionEvents SessionEvents
+@inject UiToastService Toast
+
+@*
+    个人信息：平台管理员与租户用户共用这一个页面。两条路由指向同一个组件——
+    后台区域守卫按「平台身份只能进 /admin/plat/**、租户身份只能进其它 /admin/**」判定，
+    所以平台账号走 /admin/plat/profile，租户账号走 /admin/profile（顶栏下拉按会话身份选地址）。
+    能改的只有「自己的」昵称 / 邮箱 / 手机号 / 头像；账号、用户名、角色、状态属于「用户管理」，要权限码，不在这里改。
+*@
+<div class="bc-card bc-brand-setting bc-profile">
+    <div class="bc-page-head">
+        <div class="bc-page-titles">
+            <h2>个人信息</h2>
+            <InfoHint Text="@ProfileHint" />
+        </div>
+        <div class="bc-page-actions">
+            <button type="button" class="btn btn-outline-secondary" disabled="@_loading" @onclick="LoadAsync">重新读取</button>
+            <button type="button" class="btn btn-primary" disabled="@(_saving || _loading)" @onclick="SaveAsync">
+                @(_saving ? "保存中…" : "保存资料")
+            </button>
+        </div>
+    </div>
+
+    <div class="bc-profile-avatar-row">
+        <span class="bc-profile-avatar">
+            <img src="@AvatarPreview" alt="头像" />
+        </span>
+        <span class="bc-profile-avatar-actions">
+            <span class="bc-profile-avatar-btns">
+                <label class="btn btn-outline-secondary bc-avatar-upload @(_uploading ? "disabled" : "")">
+                    <i class="fa-solid fa-arrow-up-from-bracket" aria-hidden="true"></i>
+                    @(_uploading ? "上传中…" : "上传头像")
+                    <InputFile accept="image/*" OnChange="UploadAvatarAsync" hidden />
+                </label>
+                <button type="button" class="btn btn-outline-secondary bc-avatar-reset"
+                        title="清空头像地址，回到系统默认头像"
+                        disabled="@(_uploading || _resetting || string.IsNullOrWhiteSpace(_avatarUrl))"
+                        @onclick="ResetAvatarAsync">
+                    <i class="fa-solid fa-rotate-left" aria-hidden="true"></i>
+                    @(_resetting ? "重置中…" : "重置")
+                </button>
+            </span>
+            <span class="bc-muted">
+                支持 png / jpg / gif / webp / bmp，不超过 2MB；上传后自动保存，也可以在下面直接填地址。点「重置」清空头像地址、回到系统默认头像。
+            </span>
+        </span>
+    </div>
+
+    <div class="bc-brand-form">
+        <div class="bc-form-row">
+            <label>头像地址</label>
+            <input class="form-control" @bind="_avatarUrl" placeholder="留空用系统默认头像；也可填 /Data/Files/avatar.png 或完整 URL" />
+        </div>
+        <div class="bc-form-row">
+            <label>昵称</label>
+            <input class="form-control" @bind="_nickName" maxlength="20" placeholder="顶栏与消息里的显示名，最多 20 个字符" />
+        </div>
+        <div class="bc-form-row">
+            <label>邮箱</label>
+            <div class="bc-field">
+                <div class="bc-field-row">
+                    <input class="form-control @(EmailError is null ? null : "is-invalid")" @bind="_email" @bind:event="oninput" maxlength="50" placeholder="消息中心「邮件」渠道的收件地址" />
+                    @if (EmailError is { Length: > 0 } emailError)
+                    {
+                        <span class="bc-field-flag" title="@emailError" aria-label="@emailError">
+                            <i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i>
+                        </span>
+                    }
+                </div>
+                @if (EmailError is { Length: > 0 } emailErrorText)
+                {
+                    <span class="bc-field-error">@emailErrorText</span>
+                }
+            </div>
+        </div>
+        <div class="bc-form-row">
+            <label>手机号</label>
+            <div class="bc-field">
+                <div class="bc-field-row">
+                    <input class="form-control @(PhoneError is null ? null : "is-invalid")" @bind="_phone" @bind:event="oninput" maxlength="20" placeholder="消息中心「短信」渠道的收件地址" />
+                    @if (PhoneError is { Length: > 0 } phoneError)
+                    {
+                        <span class="bc-field-flag" title="@phoneError" aria-label="@phoneError">
+                            <i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i>
+                        </span>
+                    }
+                </div>
+                @if (PhoneError is { Length: > 0 } phoneErrorText)
+                {
+                    <span class="bc-field-error">@phoneErrorText</span>
+                }
+            </div>
+        </div>
+        <div class="bc-form-row">
+            <label>账号</label>
+            <span class="bc-muted">@(string.IsNullOrWhiteSpace(_profile?.Account) ? "—" : _profile!.Account)</span>
+        </div>
+        <div class="bc-form-row">
+            <label>用户名</label>
+            <span class="bc-muted">@(string.IsNullOrWhiteSpace(_profile?.UserName) ? "—" : _profile!.UserName)</span>
+        </div>
+        <div class="bc-form-row">
+            <label>所属租户</label>
+            <span class="bc-muted">@(string.IsNullOrWhiteSpace(_profile?.TenantName) ? "—" : _profile!.TenantName)</span>
+        </div>
+        <div class="bc-form-row">
+            <label>身份</label>
+            <span class="bc-muted">@(string.IsNullOrWhiteSpace(_profile?.UserTypeText) ? "—" : _profile!.UserTypeText)</span>
+        </div>
+    </div>
+</div>
+
+<div class="bc-card bc-brand-setting bc-profile-password">
+    <div class="bc-page-head">
+        <div class="bc-page-titles">
+            <h2>修改密码</h2>
+            <InfoHint Text="需要先输入原密码；改完不需要重新登录，但下次登录请用新密码。" />
+        </div>
+        <div class="bc-page-actions">
+            <button type="button" class="btn btn-primary" disabled="@_changingPassword" @onclick="ChangePasswordAsync">
+                @(_changingPassword ? "提交中…" : "修改密码")
+            </button>
+        </div>
+    </div>
+
+    <div class="bc-brand-form">
+        <div class="bc-form-row">
+            <label>原密码</label>
+            <input type="password" class="form-control" autocomplete="current-password" @bind="_oldPassword" />
+        </div>
+        <div class="bc-form-row">
+            <label>新密码</label>
+            <input type="password" class="form-control" autocomplete="new-password" @bind="_newPassword" placeholder="6-32 位" />
+        </div>
+        <div class="bc-form-row">
+            <label>确认新密码</label>
+            <input type="password" class="form-control" autocomplete="new-password" @bind="_confirmPassword" />
+        </div>
+    </div>
+</div>
+
+@code {
+    private const string ProfileHint =
+        "昵称会用在顶栏、消息里的称呼；邮箱与手机号是消息中心邮件/短信渠道的收件地址。账号、用户名、角色由管理员在「用户管理」里维护。";
+
+    private UiMyProfileOut? _profile;
+
+    private string _nickName = string.Empty;
+    private string _email = string.Empty;
+    private string _phone = string.Empty;
+
+    /// <summary>邮箱 / 手机号的即时校验提示（边输入边算；留空不报错，这些地址本来就允许不填）</summary>
+    private string? EmailError => UiFormValidation.Validate("email", "邮箱", _email);
+
+    private string? PhoneError => UiFormValidation.Validate("phone", "手机号", _phone);
+    private string _avatarUrl = string.Empty;
+
+    private string _oldPassword = string.Empty;
+    private string _newPassword = string.Empty;
+    private string _confirmPassword = string.Empty;
+
+    private bool _loading;
+    private bool _saving;
+    private bool _changingPassword;
+    private bool _uploading;
+    private bool _resetting;
+
+    /// <summary>没有头像时用的本地默认头像（与顶栏同一张）</summary>
+    private const string DefaultAvatar = "/_content/BaseCore.Admin/img/avatar-default.svg";
+
+    /// <summary>预览图地址：填了就用填的，留空用系统默认头像</summary>
+    private string AvatarPreview => string.IsNullOrWhiteSpace(_avatarUrl) ? DefaultAvatar : _avatarUrl.Trim();
+
+    protected override async Task OnInitializedAsync() => await LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        try
+        {
+            var result = await Api.PostAsync<UiMyProfileOut>("/api/UiProfile/Load");
+            if (!result.Succeeded || result.Data is null)
+            {
+                Toast.Danger(result.Message ?? "读取个人信息失败。");
+                return;
+            }
+
+            _profile = result.Data;
+            _nickName = result.Data.NickName ?? string.Empty;
+            _email = result.Data.Email ?? string.Empty;
+            _phone = result.Data.Phone ?? string.Empty;
+            _avatarUrl = result.Data.AvatarUrl ?? string.Empty;
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_saving)
+        {
+            return;
+        }
+
+        // 邮箱 / 手机号都是消息中心的收件地址，允许留空；填了就先做一次格式校验，省得提交后才被后端打回。
+        var emailError = UiFormValidation.Validate("email", "邮箱", _email);
+        if (emailError is not null)
+        {
+            Toast.Danger(emailError);
+            return;
+        }
+
+        var phoneError = UiFormValidation.Validate("phone", "手机号", _phone);
+        if (phoneError is not null)
+        {
+            Toast.Danger(phoneError);
+            return;
+        }
+
+        _saving = true;
+        try
+        {
+            var result = await Api.PostAsync<bool>("/api/UiProfile/Save", new UiMyProfileSave
+            {
+                NickName = _nickName,
+                Email = _email,
+                Phone = _phone,
+                AvatarUrl = _avatarUrl
+            });
+
+            if (!result.Succeeded)
+            {
+                Toast.Danger(result.Message ?? "保存失败。");
+                return;
+            }
+
+            // 顶栏显示名/头像来自会话（Redis），这里把会话里的副本一并改掉，再广播让布局重读
+            await RefreshSessionAsync();
+            Toast.Success("个人信息已保存。");
+        }
+        finally
+        {
+            _saving = false;
+        }
+    }
+
+    /// <summary>
+    /// 上传本地头像：走自服务接口 <c>/api/UiAvatar/Upload</c>（免权限码，服务端只改当前用户那一行），
+    /// 成功后接口已把地址写回 SYS_USER，这里只需同步界面与会话里的头像。
+    /// </summary>
+    private async Task UploadAvatarAsync(InputFileChangeEventArgs e)
+    {
+        var file = e.File;
+        if (file is null || _uploading)
+        {
+            return;
+        }
+
+        _uploading = true;
+        try
+        {
+            await using var stream = file.OpenReadStream(maxAllowedSize: 2L * 1024 * 1024);
+            var result = await Api.PostFormAsync<string>(
+                "/api/UiAvatar/Upload",
+                new Dictionary<string, string>(),
+                stream,
+                file.Name,
+                string.IsNullOrWhiteSpace(file.ContentType) ? "image/png" : file.ContentType);
+
+            if (!result.Succeeded || string.IsNullOrWhiteSpace(result.Data))
+            {
+                Toast.Danger(result.Message ?? "头像上传失败。");
+                return;
+            }
+
+            _avatarUrl = result.Data;
+            await RefreshSessionAsync();
+            Toast.Success("头像已更新。");
+        }
+        catch (Exception ex)
+        {
+            Toast.Danger($"头像上传失败：{ex.Message}");
+        }
+        finally
+        {
+            _uploading = false;
+        }
+    }
+
+    /// <summary>
+    /// 把头像恢复成系统默认：走自服务接口 <c>/api/UiAvatar/Reset</c>（免权限码，服务端只清当前用户那一列），
+    /// 成功后把界面上的地址一起清空并同步会话，顶栏头像随即回落到默认图。
+    /// </summary>
+    private async Task ResetAvatarAsync()
+    {
+        if (_resetting)
+        {
+            return;
+        }
+
+        _resetting = true;
+        try
+        {
+            var result = await Api.PostAsync<bool>("/api/UiAvatar/Reset");
+            if (!result.Succeeded || !result.Data)
+            {
+                Toast.Danger(result.Message ?? "重置头像失败。");
+                return;
+            }
+
+            _avatarUrl = string.Empty;
+            await RefreshSessionAsync();
+            Toast.Success("头像已恢复默认。");
+        }
+        catch (Exception ex)
+        {
+            Toast.Danger($"重置头像失败：{ex.Message}");
+        }
+        finally
+        {
+            _resetting = false;
+        }
+    }
+
+    private async Task ChangePasswordAsync()
+    {
+        if (_changingPassword)
+        {
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(_oldPassword))
+        {
+            Toast.Danger("请先输入原密码。");
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(_newPassword) || _newPassword.Length < 6)
+        {
+            Toast.Danger("新密码至少 6 位。");
+            return;
+        }
+
+        if (!string.Equals(_newPassword, _confirmPassword, StringComparison.Ordinal))
+        {
+            Toast.Danger("两次输入的新密码不一致。");
+            return;
+        }
+
+        _changingPassword = true;
+        try
+        {
+            var result = await Api.PostAsync<bool>("/api/UiProfile/ChangePassword", new UiMyPasswordDto
+            {
+                OldPassword = _oldPassword,
+                NewPassword = _newPassword
+            });
+
+            if (!result.Succeeded)
+            {
+                Toast.Danger(result.Message ?? "修改密码失败。");
+                return;
+            }
+
+            _oldPassword = string.Empty;
+            _newPassword = string.Empty;
+            _confirmPassword = string.Empty;
+            Toast.Success("密码已修改，下次登录请使用新密码。");
+        }
+        finally
+        {
+            _changingPassword = false;
+        }
+    }
+
+    /// <summary>
+    /// 把保存后的昵称/头像写回界面会话，并让布局重读一次（顶栏立刻变，不用整页刷新）
+    /// </summary>
+    private async Task RefreshSessionAsync()
+    {
+        var session = await SessionAccessor.GetFreshAsync();
+        if (session is null)
+        {
+            return;
+        }
+
+        var nickName = _nickName.Trim();
+        session.DisplayName = string.IsNullOrWhiteSpace(nickName)
+            ? _profile?.UserName ?? session.Account ?? session.DisplayName
+            : nickName;
+        session.AvatarUrl = string.IsNullOrWhiteSpace(_avatarUrl) ? null : _avatarUrl.Trim();
+
+        await SessionAccessor.SaveAsync(session);
+        SessionEvents.NotifyProfileChanged();
+
+        // 本页也同步一份，头像预览立刻跟着变
+        if (_profile is not null)
+        {
+            _profile.NickName = string.IsNullOrWhiteSpace(nickName) ? null : nickName;
+            _profile.AvatarUrl = session.AvatarUrl;
+            _profile.Email = string.IsNullOrWhiteSpace(_email) ? null : _email.Trim();
+            _profile.Phone = string.IsNullOrWhiteSpace(_phone) ? null : _phone.Trim();
+        }
+    }
+}

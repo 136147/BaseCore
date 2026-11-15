@@ -38,10 +38,17 @@ namespace BaseCore.Admin.Infrastructure
         public string? DateMode { get; set; }
 
         /// <summary>
-        /// 「日期+时间」列的显示格式（.NET 自定义格式串，如 <c>yyyy/MM/dd HH:mm</c>）。
-        /// 为空表示用系统默认（<c>yyyy-MM-dd HH:mm:ss</c>）；只有 <c>kind=datetime</c> 的列才用得上这个字段。
+        /// 日期/日期时间列的显示格式（.NET 自定义格式串，如 <c>yyyy/MM/dd HH:mm</c>）。
+        /// 为空表示用系统默认：<c>kind=date</c> 用 <c>yyyy-MM-dd</c>，<c>kind=datetime</c> 用 <c>yyyy-MM-dd HH:mm:ss</c>。
         /// </summary>
         public string? DateFormat { get; set; }
+
+        /// <summary>
+        /// 这一列绑定的流水号规则编码（<c>SYS_NUMBER_RULE.Code</c>，如 <c>SYS_API_TOKEN</c>）。
+        /// 非空时，网格「新增」弹窗打开后会自动调 <c>POST /api/SysNumberRule/Generate</c> 取一个号填进该字段；
+        /// 编辑时不动原值。同一列可以只绑规则、不显示在列表里（列设置里所有列都能绑）。
+        /// </summary>
+        public string? NumberRule { get; set; }
 
         /// <summary>
         /// 是否是用户在列设置里「手动添加」的列（true 表示这一列不在页面声明里，
@@ -49,5 +56,20 @@ namespace BaseCore.Admin.Infrastructure
         /// 默认 false：老偏好里没有这个字段，全部视为页面自带列。
         /// </summary>
         public bool Added { get; set; }
+
+        /// <summary>
+        /// 这一列「真正拿去做查询/排序的字段」，写法 <c>别名.列名</c>（如 <c>t.Name</c>）或裸列名（如 <c>Name</c>）。
+        /// 为空表示用列名本身（单表就是这样）。联表接口的列键是 DTO 属性名（<c>tenantName</c>），
+        /// 而条件/排序要的是 SQL 列名（<c>t.Name</c>），这一栏就是两者之间的桥。
+        /// 填错不会悄悄失效：服务端按接口声明的别名白名单校验，未声明的别名、不属于该表的列一律 400。
+        /// </summary>
+        public string? QueryField { get; set; }
+
+        /// <summary>
+        /// 该列是不是「联表字段」（接口 SELECT 出来的别名列，实体元数据里没有）。
+        /// 页面代码声明的 JoinFields 与用户在列设置里手输的联表字段都记这个标记，
+        /// 刷新后按它把列重建回字段清单，避免“加了一次、下次打开又没了”。
+        /// </summary>
+        public bool Join { get; set; }
     }
 }
