@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>平台操作手册 · BaseCore</title>
+<style>
+:root {
+  --ink: #1f2937; --ink-2: #4b5563; --muted: #6b7280;
+  --line: #e5e7eb; --soft: #f8fafc; --brand: #2563eb; --warn: #b45309;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+body {
+  font: 15px/1.75 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+  color: var(--ink); background: #fff;
+}
+a { color: var(--brand); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code { background: var(--soft); border: 1px solid var(--line); border-radius: 4px; padding: 0 .25em; font-size: .92em; }
+pre { background: var(--soft); border: 1px solid var(--line); border-radius: 8px; padding: .75rem 1rem; overflow: auto; }
+pre code { border: 0; background: none; padding: 0; }
+header.bc-doc-head {
+  position: sticky; top: 0; z-index: 10; background: rgba(255,255,255,.96);
+  border-bottom: 1px solid var(--line); backdrop-filter: blur(6px);
+}
+.bc-doc-head-inner {
+  max-width: 1180px; margin: 0 auto; padding: .6rem 1.25rem;
+  display: flex; align-items: center; gap: .75rem;
+}
+.bc-doc-brand { font-weight: 700; font-size: 1rem; color: var(--ink); }
+.bc-doc-brand small { font-weight: 400; color: var(--muted); margin-left: .5rem; font-size: .8rem; }
+.bc-doc-nav { margin-left: auto; display: flex; gap: .5rem; flex-wrap: wrap; }
+.bc-doc-nav a, .bc-doc-nav span {
+  padding: .25rem .7rem; border: 1px solid var(--line); border-radius: 999px;
+  font-size: .82rem; color: var(--ink-2); background: #fff;
+}
+.bc-doc-nav span { background: var(--brand); border-color: var(--brand); color: #fff; }
+.bc-doc-wrap { max-width: 1180px; margin: 0 auto; padding: 1.5rem 1.25rem 4rem; display: flex; gap: 2rem; }
+nav.bc-toc {
+  position: sticky; top: 4.2rem; align-self: flex-start; width: 250px; flex: 0 0 250px;
+  max-height: calc(100vh - 6rem); overflow: auto; font-size: .86rem;
+  border-left: 2px solid var(--line); padding-left: .9rem;
+}
+nav.bc-toc b { display: block; color: var(--muted); font-weight: 600; margin-bottom: .5rem; }
+nav.bc-toc a { display: block; color: var(--ink-2); padding: .12rem 0; }
+nav.bc-toc a.lv3 { padding-left: .9rem; color: var(--muted); font-size: .82rem; }
+article { flex: 1 1 auto; min-width: 0; max-width: 820px; }
+article h1 { font-size: 1.7rem; margin: 0 0 .25rem; }
+article h2 { font-size: 1.22rem; margin: 2.2rem 0 .7rem; padding-bottom: .35rem; border-bottom: 1px solid var(--line); }
+article h3 { font-size: 1.02rem; margin: 1.5rem 0 .5rem; }
+article h4 { font-size: .95rem; margin: 1.1rem 0 .4rem; color: var(--ink-2); }
+article ul, article ol { padding-left: 1.4rem; }
+article li { margin: .2rem 0; }
+article li.sub { list-style: circle; margin-left: .6rem; color: var(--ink-2); }
+.img, article img {
+  display: block; max-width: 100%; height: auto; margin: .6rem 0 .2rem;
+  border: 1px solid var(--line); border-radius: 8px;
+}
+.shot-cap { display: block; color: var(--muted); font-size: .8rem; margin-bottom: 1rem; }
+.note {
+  margin: .9rem 0; padding: .7rem .9rem; background: #fffbeb;
+  border: 1px solid #fde68a; border-left: 4px solid #f59e0b; border-radius: 6px;
+  color: #7c2d12; font-size: .92rem;
+}
+.table-wrap { overflow: auto; margin: .8rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .9rem; }
+th, td { border: 1px solid var(--line); padding: .4rem .6rem; text-align: left; vertical-align: top; }
+th { background: var(--soft); font-weight: 600; }
+hr { border: 0; border-top: 1px solid var(--line); margin: 1.6rem 0; }
+.bc-doc-foot { max-width: 1180px; margin: 0 auto; padding: 0 1.25rem 2rem; color: var(--muted); font-size: .8rem; }
+@media (max-width: 960px) {
+  nav.bc-toc { display: none; }
+  .bc-doc-wrap { display: block; padding: .9rem .9rem 3rem; }
+  article { max-width: none; }
+}
+@media print {
+  header.bc-doc-head, nav.bc-toc { display: none; }
+  .bc-doc-wrap { display: block; padding: 0; max-width: none; }
+  article { max-width: none; }
+  article img { page-break-inside: avoid; }
+}
+</style>
+</head>
+<body>
+<header class="bc-doc-head">
+  <div class="bc-doc-head-inner">
+    <span class="bc-doc-brand">BaseCore<small>操作手册</small></span>
+    <div class="bc-doc-nav">
+      <span>平台操作手册</span>
+      <a href="tenant.html">租户操作手册</a>
+      <a href="javascript:window.print()">打印 / 另存 PDF</a>
+    </div>
+  </div>
+</header>
+<div class="bc-doc-wrap">
+  <nav class="bc-toc">
+    <b>目录</b>
+    <a class="lv2" href="#s-1-登录与身份">1. 登录与身份</a>
+    <a class="lv2" href="#s-2-平台工作台">2. 平台工作台</a>
+    <a class="lv2" href="#s-3-租户管理">3. 租户管理</a>
+    <a class="lv2" href="#s-4-租户审核">4. 租户审核</a>
+    <a class="lv2" href="#s-5-基础数据-平台段">5. 基础数据（平台段）</a>
+    <a class="lv2" href="#s-6-平台配置">6. 平台配置</a>
+    <a class="lv2" href="#s-7-流水号">7. 流水号</a>
+    <a class="lv2" href="#s-8-接口令牌">8. 接口令牌</a>
+    <a class="lv2" href="#s-9-日志中心">9. 日志中心</a>
+    <a class="lv2" href="#s-10-定时任务">10. 定时任务</a>
+    <a class="lv2" href="#s-11-消息中心">11. 消息中心</a>
+    <a class="lv2" href="#s-12-文件管理">12. 文件管理</a>
+    <a class="lv2" href="#s-13-在线用户">13. 在线用户</a>
+    <a class="lv2" href="#s-14-权限与常见问题">14. 权限与常见问题</a>
+  </nav>
+  <article>
+    <p style="color:var(--muted);font-size:.86rem;margin:0 0 1rem;">
+      对应版本：BaseCore 1.0.0.11（.NET 10）· 演示环境 http://127.0.0.1:5199 · 顶栏铃铛左侧的问号随时可以回到本手册。
+    </p>
+<h1 id="top">平台操作手册</h1>
+<div class="note">本手册面向<strong>平台身份</strong>（<code>platadmin</code> 这类平台账号）：在租户之外管理租户、租户的基础数据、平台级配置、日志、任务与消息。 演示环境 http://127.0.0.1:5199 ，平台登录页 <code>/admin/plat-login</code>，演示账号 <code>platadmin / Plat@2026</code>。 租户内（系统管理面）的操作看《租户操作手册》，两份手册右上角可以互相切换。</div>
+<h2 id="s-1-登录与身份">1. 登录与身份</h2>
+<p><img src="img/p01-login.png" alt="平台登录页" loading="lazy" /><span class="shot-cap">平台登录页</span></p>
+<ul><li>平台账号走 <code>/admin/plat-login</code>，<strong>不选租户</strong>；租户账号走 <code>/admin/login</code>，必须带租户编码。</li><li>登录成功后令牌里带 <code>IsPlatformUser=true</code>：这决定了左侧菜单、可访问的接口（<code>Plat*</code> 控制器只认平台身份）以及顶栏问号打开的是<strong>平台手册</strong>。</li><li>密码旁「记住上次选择」只记账号与租户编码，不存密码；登录验证码是否出现由平台配置里的开关决定。</li><li>超管账号在顶栏会显示「超管」标记，接口权限码校验对超管直接放行。</li></ul>
+<h2 id="s-2-平台工作台">2. 平台工作台</h2>
+<p><img src="img/p02-home.png" alt="平台工作台" loading="lazy" /><span class="shot-cap">平台工作台</span></p>
+<ul><li>左侧导航按平台菜单树下发（<code>PLAT_MENU</code>），只有「启用」且角色已授权的节点才会出现；顶部页签（<code>NavTabBar</code>）记住打开过的页面，可单独关闭或「关闭其他 / 关闭全部」。</li><li>顶栏左侧是身份标签（<code>平台</code> + 当前身份名），右侧依次是：<strong>问号（操作手册）</strong>、铃铛（消息通知）、超管标记、头像下拉（个人信息 / 退出登录）。</li><li>退出登录会二次确认，随后清会话与设备 Cookie 并回登录页。</li></ul>
+<h2 id="s-3-租户管理">3. 租户管理</h2>
+<p><img src="img/p03-tenant.png" alt="租户管理列表" loading="lazy" /><span class="shot-cap">租户管理列表</span></p>
+<p>列表由通用网格（<code>EntityCrud</code>）承载，工具栏统一提供「新增 / 列设置 / 刷新 / 垃圾站」，表头一行是查询条件，右上角可「关闭其他 / 关闭全部」页签。</p>
+<ul><li><strong>新增租户</strong>：租户编码、租户名称是必填；<code>数据库类型</code>（默认 PostgreSQL）、<code>是否系统内置租户</code>、<code>是否永久有效</code>、到期时间按需填。</li><li><strong>有效期</strong>：不勾「永久有效」就必须填到期时间；到期后租户不能登录，平台侧仍可延期。</li><li><strong>初始化基础数据</strong>：给新租户灌一套系统菜单、角色、字典、组织。<strong>必须做</strong>，否则该租户登录后侧边栏是空的（演示租户 <code>BASEDATA</code> 就是一条已初始化的模板租户）。</li><li><strong>启用 / 禁用</strong>：禁用是功能开关，<code>SYS_TENANT</code> 的启用状态会挡住登录；需要保留数据只停入口时用「禁用」，不要用删除。</li><li><strong>详情</strong>：弹窗按「页面声明的字段 + 实体元数据」两段拼，字段标题取实体的列注释（<code>[SugarColumn(ColumnDescription=…)]</code>），所以不会出现 <code>dbType</code>、<code>isSystem</code> 这类英文名。</li><li><strong>删除</strong>：软删除进垃圾站；「垃圾站」里可恢复，也可永久删除（永久删除不可撤销，权限码单独控制）。</li></ul>
+<div class="note">租户编码一旦有租户账号登录过就不要再改：登录缓存键、在线会话、菜单作用域都按 <code>TenantId/编码</code> 记。</div>
+<h2 id="s-4-租户审核">4. 租户审核</h2>
+<p><img src="img/p04-tenant-audit.png" alt="租户审核" loading="lazy" /><span class="shot-cap">租户审核</span></p>
+<ul><li>自助注册的租户状态是「待审核」，审核通过后才变为「启用」并可登录；驳回要填原因（会显示在租户详情的「最近原因」里）。</li><li>审核动作只有平台身份可做；审计员角色也能审核，但只有「通过 / 驳回」两个动作。</li></ul>
+<h2 id="s-5-基础数据-平台段">5. 基础数据（平台段）</h2>
+<p>平台「基础数据」维护的是<strong>租户的系统管理面</strong>模板：这里的菜单、角色、字典、组织就是租户登录后看到的那些。</p>
+<p><img src="img/p05-basedata-menu.png" alt="菜单管理" loading="lazy" /><span class="shot-cap">菜单管理</span></p>
+<ul><li><strong>菜单管理</strong>：树形结构，分「页签（菜单）」与「按钮」两类节点。</li><li class="sub">页签决定导航与路由，<code>Code</code> 是 <code>varchar(50)</code>，新增时别超过 50 字符。</li><li class="sub">按钮承载<strong>权限码</strong>：编号 = 权限码把冒号换成下划线（<code>sys_user:list</code> → <code>sys_user_list</code>），不要手写短编号。</li><li class="sub"><code>IsEnabled</code> 是<strong>功能开关</strong>：停用后整棵子树失效（导航不下发、接口 403，连超管也拦）。</li><li class="sub"><code>IsVisible</code> 是<strong>界面开关</strong>：只决定页面画不画入口，不影响授权与实际调用。</li><li class="sub">查询类按钮的「记录操作日志」固定关闭（查询本来就不落日志），勾上也存不进去。</li></ul>
+<p><img src="img/p06-basedata-role.png" alt="平台角色" loading="lazy" /><span class="shot-cap">平台角色</span></p>
+<ul><li><strong>角色授权</strong>：左侧角色、右侧授权树。菜单节点控制「能不能进这个页面」，按钮节点控制「能不能点这个动作」。</li><li class="sub">平台内置三个角色：<code>SuperAdmin</code>（直通，不用授权）、<code>AUDITOR</code>（全平台只读 + 租户审核）、<code>OPERATOR</code>（租户全生命周期 + 基础数据维护 + 消息中心 + 运维读写）。</li><li class="sub">给角色勾按钮前先确认那个按钮在菜单里有节点：<strong>接口权限码必须由菜单按钮承载</strong>，否则接口层直接 403。</li></ul>
+<p><img src="img/p07-basedata-param.png" alt="数据字典" loading="lazy" /><span class="shot-cap">数据字典</span></p>
+<ul><li><strong>数据字典</strong>：左树是字典类型，右侧是字典项，三件套是「编码 / 显示名 / 值」。</li><li class="sub">编码必须是英文标识符（等于枚举名，如 <code>Enabled</code>、<code>WaitAudit</code>），不允许数字或中文。</li><li class="sub">值保留数字（<code>0</code>/<code>1</code>…）或 <code>true</code>/<code>false</code>：列表格、查询下拉、表单下拉都按「值 = 库里原始值」匹配，写成「是/否」会筛不出数据。</li><li class="sub">枚举型字典由代码种子生成，<strong>改字典请改代码再重启</strong>（<code>DBSeedService</code> 会按租户幂等补齐），不要直接改库。</li></ul>
+<p><img src="img/p08-basedata-org.png" alt="组织结构" loading="lazy" /><span class="shot-cap">组织结构</span></p>
+<ul><li><strong>组织结构</strong>：树形机构，用户在租户「用户管理」里选所属机构；数据权限按机构/角色范围收口。</li></ul>
+<h2 id="s-6-平台配置">6. 平台配置</h2>
+<p><img src="img/p09-config.png" alt="平台配置" loading="lazy" /><span class="shot-cap">平台配置</span></p>
+<p>平台配置是<strong>所有租户共用的门面与安全开关</strong>，改动保存后对已登录的会话即时生效（少数开关需要重新登录）：</p>
+<ul><li><strong>界面品牌</strong>：标题、Logo、主题色等展示项，登录页与后台顶栏都读这里。</li><li><strong>垃圾站</strong>：控制各列表页「垃圾站」入口是否出现，以及是否允许永久删除。</li><li><strong>设备单点登录</strong>：同一账号同类型设备只保留一个会话，后登录会踢掉前一个。</li><li><strong>日志保留期</strong>：操作日志 / 接口访问日志保留天数（默认 180 天），清理任务按租户逐个执行；留空或 0 = 删掉该作用域行，回落到平台默认。</li><li><strong>验证码</strong>：登录验证码开关，演示环境通常是开的。</li></ul>
+<h2 id="s-7-流水号">7. 流水号</h2>
+<p><img src="img/p10-number-rule.png" alt="流水号规则" loading="lazy" /><span class="shot-cap">流水号规则</span></p>
+<ul><li>一条规则 = 业务编码 + 前缀 + 日期格式 + 位数 + 步长；<code>启用 / 停用</code> 直接决定能否取号。</li><li><strong>停用后取号会明确报错</strong>（不会静默返回空号）；日期格式不会自动补全，写错就是配置错误。</li><li>取号记录在「流水号日志」里（平台版：<code>/admin/plat/number-log</code>），可按业务编码与时间排查跳号。</li></ul>
+<h2 id="s-8-接口令牌">8. 接口令牌</h2>
+<p><img src="img/p11-api-token.png" alt="接口令牌" loading="lazy" /><span class="shot-cap">接口令牌</span></p>
+<ul><li>令牌用于<strong>第三方/脚本</strong>调用业务接口，请求头 <code>X-Api-Token: bcak_…</code>（前缀与请求头名由 <code>ApiTokenContract</code> 统一定义）。</li><li>签发时必须选<strong>运行账号</strong>（接口以该账号的身份与权限执行）和<strong>范围</strong>（<code>Scopes</code>）：范围留空 = 该令牌不能调任何业务接口。</li><li>勾「定时任务 · 全部业务接口」会带上 <code>job:*</code>，调度服务调业务接口就靠这个范围（它跳过平台隔离，其余校验照旧）。</li><li>明文只在签发时显示一次；列表与详情里回显掩码 <code>******</code>，编辑时留空或保持掩码 = 沿用库里原值。</li></ul>
+<h2 id="s-9-日志中心">9. 日志中心</h2>
+<p><img src="img/p12-operation-log.png" alt="操作日志" loading="lazy" /><span class="shot-cap">操作日志</span></p>
+<p>平台段有四类日志，都能按时间、操作人、模块过滤并导出：</p>
+<ul><li><strong>平台操作日志</strong>：<code>Plat*</code> 接口的写操作（谁在什么时候改了哪个租户/配置）。</li><li><strong>接口访问日志</strong>：每一次接口调用的耗时与结果，排查 4xx/5xx 先看这里。</li><li><strong>任务执行日志</strong>：调度服务的执行记录，带<strong>实际请求地址</strong>（FullUrl）与请求参数，配置里写的是相对路径时看这一列才知道打到了哪台主机。</li><li><strong>消息发送日志</strong>：消息中心每次发送的状态、重试次数、失败原因。</li></ul>
+<div class="note">日志本身也是异步写的（走消息队列，队列不可用时自动回落直写）。日志保留期到点会被后台清理任务分批删除。</div>
+<h2 id="s-10-定时任务">10. 定时任务</h2>
+<p><img src="img/p13-job.png" alt="定时任务" loading="lazy" /><span class="shot-cap">定时任务</span></p>
+<ul><li>一条任务 = <code>Cron + 服务地址 + 相对 URL + 方法 + 参数 + 授权</code>；真正触发在独立调度服务（<code>BaseCore.JobHost</code>）。</li><li><strong>服务地址</strong>填 <code>http(s)://主机:端口</code>（可带路径）：调外部系统时必填，留空则用调度服务自己的 <code>ApiBaseUrl</code>。</li><li><strong>立即执行</strong>不直接发 HTTP：后台只把「立即执行时间」写进库，调度服务轮询认领，所以独立部署 / 进程内 / 多实例三种形态都不会重复跑，日志里 <code>TriggerType = Manual</code>。</li><li>允许并发（同一任务上一轮没跑完也能再触发），并发上限由调度服务配置决定；列表里的「状态」显示「正常 / 执行中」，执行中时「立即执行」按钮禁用。</li><li>授权方式：无 / Bearer / 自定义请求头 / Basic。令牌自己在「接口令牌」里签发，别用平台账号密码。</li></ul>
+<h2 id="s-11-消息中心">11. 消息中心</h2>
+<p><img src="img/p14-message-template.png" alt="消息模板" loading="lazy" /><span class="shot-cap">消息模板</span></p>
+<p>消息中心 = 模板 + 订阅 + 渠道配置 + 发送日志，演示环境默认不发真实短信/邮件。</p>
+<ul><li><strong>模板</strong>：按渠道（站内信 / 企业微信 / 飞书 / 钉钉 / 短信 / 邮件）各有一套，内容里用 <code>{占位符}</code>。</li><li><strong>订阅</strong>：业务事件 → 收件人（角色 / 用户 / 邮箱）→ 渠道，决定「谁在什么事件上收到什么」。</li><li><strong>渠道配置</strong>：填对应的 Webhook / SMTP / 短信网关参数；渠道未启用或收件人没有邮箱/手机号时，<strong>派发阶段就记一条异常日志，不重试、不进死信</strong>，并给该用户补一条「请补充邮箱/手机号」的站内信（同一人 24 小时只提醒一次）。</li><li><strong>死信</strong>：只有「连续发送失败、重试次数用尽」的消息才会进各自渠道的死信队列（<code>basecore.message.&lt;渠道&gt;.dlq</code>）；死信会被消费者立即取走并给管理员发告警邮件，所以管控台上队列深度不代表积压——查死信看发送日志表。日志页只有「重试」按钮（状态 3/4 可见），没有「人工转死信」。</li></ul>
+<h2 id="s-12-文件管理">12. 文件管理</h2>
+<p><img src="img/p15-file.png" alt="文件管理" loading="lazy" /><span class="shot-cap">文件管理</span></p>
+<ul><li>上传 / 预览 / 下载 / 删除，元数据落 <code>SYS_FILE</code>，按租户隔离；存储后端可切本地或 MinIO（<code>FileStorage</code> 配置节）。</li><li>非公开文件匿名访问返回 401，下载走 <code>/api/file/stream?fileKey=…</code>（云存储走预签名地址，有有效期）。</li><li>单文件大小上限与扩展名白名单由配置决定，超限直接中断并提示。</li></ul>
+<h2 id="s-13-在线用户">13. 在线用户</h2>
+<p><img src="img/p16-online.png" alt="在线用户" loading="lazy" /><span class="shot-cap">在线用户</span></p>
+<ul><li>列出当前在线的会话（账号 / 设备类型 / 登录时间 / 最近活跃 / IP）。</li><li>「强制下线」会清掉该会话的登录缓存，用户下一次请求被踢回登录页；平台与租户两处都能踢，平台侧能踢所有租户的会话。</li></ul>
+<h2 id="s-14-权限与常见问题">14. 权限与常见问题</h2>
+<p><strong>为什么某个按钮看得见、点下去 403？</strong> 页面按钮显隐按控制器自己的权限前缀判断（<code>PermissionPrefix</code> 必须等于控制器名），接口校验按权限码。两者对不上就是这个症状——先看菜单里有没有对应的按钮节点，再看角色有没有勾。</p>
+<p><strong>接口 403 但菜单明明勾了？</strong> 权限码模式是 <code>Strict</code>（<code>Security:PermissionMode</code>）：推导不出权限码的动作会 fail-closed。新增自定义动作名必须登记（业务模块用 <code>PermissionMapRegistry.Register</code>），否则前端能点、后端拒绝。</p>
+<p><strong>改了配置要不要重启？</strong> <code>Security</code> 段（权限码模式、平台隔离、验证码等）是实时读的，改完热生效；<code>FileStorage</code>、JWT、数据库连接这类启动装配的配置要重启。</p>
+<p><strong>日志里搜不到中文？</strong> 演示/生产宿主的日志文件是 GBK/ANSI 编码，<code>Select-String</code> 搜中文会漏，用 <code>dlq</code>、<code>queue=</code>、<code>tenant=</code> 这类 ASCII 关键字。</p>
+<hr />
+<p>遇到手册没覆盖的问题，先看仓库里的 <code>docs/BaseCore-项目分析-2026-11-15.md</code>（架构与遗留问题）与 <code>CLAUDE.md</code>（开发约定），再找平台管理员。</p>
+  </article>
+</div>
+<div class="bc-doc-foot">BaseCore 操作手册 · 本文档由 <code>docs/manual/_tools/md2html.mjs</code> 从同名 Markdown 生成，请改 md 后重新生成。</div>
+</body>
+</html>

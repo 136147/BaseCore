@@ -71,6 +71,11 @@
                 <span class="bc-tenant">@(Session?.TenantName ?? Session?.TenantId)</span>
             </div>
             <div class="bc-topbar-right">
+                @* 操作手册入口（问号）：按当前身份跳到平台手册 / 租户手册。手册是 RCL 里的静态 HTML，
+                   用普通 <a target="_blank"> 打开——不占 Blazor 状态，也不会把手册的滚动/搜索塞进路由。 *@
+                <a class="bc-manual" href="@ManualHref" target="_blank" rel="noopener" title="操作手册" aria-label="操作手册">
+                    <i class="fa-regular fa-circle-question" aria-hidden="true"></i>
+                </a>
                 <MessageCenterBell />
                 @if (Session?.IsSuperAdmin == true)
                 {
@@ -246,6 +251,14 @@
     /// 同一页面因此挂了两个路由，这里按会话身份选一个（选错会被弹到 /admin/denied）。
     /// </summary>
     private string ProfilePath => Session?.IsPlatformUser == true ? "/admin/plat/profile" : "/admin/profile";
+
+    /// <summary>
+    /// 顶栏问号打开的操作手册：平台身份看平台手册（租户全生命周期），租户身份看租户手册（系统管理面）。
+    /// 手册是随 RCL 发布的静态 HTML（`wwwroot/manual/*.html`），发布后在 `/_content/BaseCore.Admin/manual/` 下。
+    /// </summary>
+    private string ManualHref => Session?.IsPlatformUser == true
+        ? "/_content/BaseCore.Admin/manual/platform.html"
+        : "/_content/BaseCore.Admin/manual/tenant.html";
 
     protected override async Task OnInitializedAsync()
     {

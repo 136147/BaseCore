@@ -498,6 +498,31 @@ html[data-bc-sidebar="collapsed"] .bc-toggle-icon-collapsed {
     font-size: .75rem;
 }
 
+/* ---------- 顶栏操作手册入口（问号） ---------- */
+/* 与铃铛同一套尺寸（34px 圆钮），放在铃铛左边；手册本身是静态 HTML，点击开新标签页 */
+.bc-manual {
+    width: 34px;
+    height: 34px;
+    border: 1px solid #e5e7eb;
+    border-radius: 50%;
+    background: #fff;
+    color: #6b7280;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 1rem;
+    line-height: 1;
+    text-decoration: none;
+}
+
+.bc-manual:hover,
+.bc-manual:focus {
+    background: #eff6ff;
+    border-color: #bfdbfe;
+    color: #2563eb;
+    text-decoration: none;
+}
+
 .bc-tenant,
 .bc-user {
     font-size: .9rem;
