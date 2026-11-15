@@ -1,5 +1,4 @@
 @page "/admin/sys/api-token"
-@using System.Text.RegularExpressions
 @inject UiApiClient Api
 @inject UiPermissionService Permissions
 @inject IJSRuntime JS
@@ -31,6 +30,13 @@
     </Toolbar>
     <RowActions Context="row">
         <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => AskRegenerate(row)">重新生成</button>
+        @* 运行账号单独一颗按钮：它决定「令牌以谁的身份调接口」，和改范围/有效期是两件事，
+           放进编辑弹窗一起保存容易误改别人调好的配置 *@
+        @if (_canUpd)
+        {
+            <button type="button" class="btn btn-sm btn-outline-secondary" data-action="run-user"
+                    @onclick="() => OpenRunUserAsync(row)">运行账号</button>
+        }
         @* 启用/停用是给运维的应急处置：令牌泄露、对接方下线时先停掉，比删除安全（配置与历史日志都留着） *@
         @if (_canUpd)
         {
@@ -69,87 +75,34 @@
                     <input class="form-control form-control-sm" data-create-name @bind="_form.Name" placeholder="如 ERP 出库对接" />
                 </div>
                 <div class="mb-2">
-                    <label class="form-label mb-1">授权范围（搜索接口点一条即授权；直接输入 <code>*</code> / <code>控制器:动作</code> / <code>/路径</code> 后回车也能加入；下面的已选条目点一下移除）</label>
-                    @* 一栏「搜索 + 下拉结果」取代原来的左右穿梭：接口清单有几十条，两栏并排又长又挤；
-                       搜索框回车即把当前关键字当作范围加入（* 这种不在清单里的写法也能直接加）。 *@
-                    <div class="bc-scope-combo" data-scope-combo>
-                        <div class="bc-scope-combo-input">
-                            <input class="form-control form-control-sm" data-scope-search
-                                   placeholder="搜索接口，如 PlatTenant / List / 租户；回车可直接把当前输入当作范围"
-                                   @bind="_apiSearch" @bind:event="oninput"
-                                   @onfocus="() => _scopePickerOpen = true"
-                                   @onkeydown="OnScopeKeyDown" />
-                            <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" data-scope-toggle
-                                    title="展开 / 收起接口清单" @onclick="TogglePicker">
-                                <i class="fa-solid @(_scopePickerOpen ? "fa-chevron-up" : "fa-chevron-down")"></i>
-                                接口清单
+                    <label class="form-label mb-1">运行账号（可不填；填了就以这个账号的身份调接口）</label>
+                    <div class="d-flex gap-2">
+                        <select class="form-select form-select-sm" data-create-run-user @bind="_form.RunUserCode">
+                            <option value="">（空 = 沿用签发人）</option>
+                            @foreach (var user in _runUsers)
+                            {
+                                <option value="@user.Code">@user.Name（@user.Code）</option>
+                            }
+                        </select>
+                        @if (_canCreateUser)
+                        {
+                            <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap"
+                                    data-action="create-run-user" @onclick="OpenCreateUser">
+                                新增用户
                             </button>
-                        </div>
-                        @if (!string.IsNullOrWhiteSpace(_scopeError))
-                        {
-                            <div class="text-danger small" data-scope-error>@_scopeError</div>
                         }
-                        @if (_scopePickerOpen)
-                        {
-                            <div class="bc-scope-dropdown" data-scope-dropdown>
-                                <div class="bc-scope-dropdown-head">
-                                    <span class="bc-muted">
-                                        @if (_apis.Count == 0)
-                                        {
-                                            <text>正在加载接口清单…</text>
-                                        }
-                                        else
-                                        {
-                                            <text>匹配 @VisibleApis().Count() / @_apis.Count 个接口，点一条即可授权</text>
-                                        }
-                                    </span>
-                                    <span class="d-flex gap-2">
-                                        <button type="button" class="btn btn-sm btn-link p-0" data-scope-add-visible
-                                                @onclick="AddAllVisible">全部加入</button>
-                                        <button type="button" class="btn btn-sm btn-link p-0 text-muted" @onclick="ClearSelected">清空已选</button>
-                                    </span>
-                                </div>
-                                <div class="bc-scope-dropdown-list">
-                                    @if (VisibleApis().Any())
-                                    {
-                                        @foreach (var group in VisibleApis().GroupBy(x => x.Group ?? string.Empty))
-                                        {
-                                            <div class="bc-scope-dropdown-group" data-scope-group="@group.Key">@group.Key</div>
-                                            @foreach (var item in group)
-                                            {
-                                                var option = item.Value ?? string.Empty;
-                                                <button type="button"
-                                                        class="bc-scope-option @(IsSelected(option) ? "is-selected" : null)"
-                                                        data-scope-option="@option" title="@option"
-                                                        @onclick="() => AddScope(option)">
-                                                    <i class="fa-regular @(IsSelected(option) ? "fa-circle-check" : "fa-circle")"></i>
-                                                    <span>@option</span>
-                                                </button>
-                                            }
-                                        }
-                                    }
-                                    else if (_apis.Count > 0)
-                                    {
-                                        <span class="bc-scope-empty">没有匹配的接口；按回车可把「@(_apiSearch?.Trim())」整段作为范围加入。</span>
-                                    }
-                                </div>
-                            </div>
-                        }
-                        <div class="bc-scope-selected" data-scope-selected>
-                            @if (_selectedScopes.Count == 0)
-                            {
-                                <span class="bc-scope-empty">还没有选中任何接口</span>
-                            }
-                            else
-                            {
-                                @foreach (var scope in _selectedScopes.OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
-                                {
-                                    <span class="bc-scope-chip" data-scope-picked="@scope" @onclick="() => RemoveScope(scope)"
-                                          title="点击移除">@scope <span class="bc-scope-chip-x">×</span></span>
-                                }
-                            }
-                        </div>
                     </div>
+                    <div class="bc-muted mt-1" style="font-size:.75rem">
+                        令牌调用接口时，业务表的「创建人 / 修改人」、操作日志的操作人、数据范围都按这个账号算。
+                        下拉里只列能绑的账号：平台令牌 → 平台用户，租户令牌 → 本租户用户；建议单独建一个「服务账号」来绑，别绑真人。
+                        留空 = 沿用签发人。账号还没建？点「新增用户」跳过去建，回来再选。
+                    </div>
+                </div>
+                <div class="mb-2">
+                    <label class="form-label mb-1">授权范围（按菜单页签 → 按钮展开：点页签一次全选它下面的按钮、再点取消；点按钮只切那一个；同一个按钮覆盖多个接口时会合并成一行；已选条目点一下移除）</label>
+                    @* 三层树选择器抽成了共享组件（平台页共用）：以前是「搜索 + 平铺清单」，看不出接口挂在哪个菜单下，
+                       也没法一次勾一整个控制器；现在父节点支持全选/反选，行尾直接显示权限码。 *@
+                    <ApiScopePicker Controller="SysApiToken" @bind-Selected="_selectedScopes" />
                 </div>
                 <div class="bc-muted" style="font-size:.75rem" data-scope-summary>
                     已选 @_selectedScopes.Count 项。保存时整模块会被自动合并成「模块:*」（例如 3 个动作全选 → <code>ApiAccessLog:*</code>），
@@ -181,6 +134,55 @@
                 <button type="button" class="btn btn-sm btn-primary" disabled="@_busy" @onclick="SubmitCreateAsync">
                     @(_busy ? "提交中…" : "申请")
                 </button>
+            </div>
+        </div>
+    </div>
+}
+
+@if (_runUserOpen)
+{
+    <div class="bc-modal-mask">
+        <div class="bc-modal" style="max-width:560px">
+            <div class="bc-modal-head">
+                <div class="bc-modal-title">运行账号 · @_runUserTargetCode</div>
+                <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="CloseRunUser">×</button>
+            </div>
+            <div class="bc-modal-body">
+                <div class="mb-2">
+                    <label class="form-label mb-1">这个令牌以哪个账号的身份调用接口</label>
+                    <div class="d-flex gap-2">
+                        <select class="form-select form-select-sm" data-run-user-select @bind="_runUserCode">
+                            <option value="">（空 = 沿用签发人）</option>
+                            @foreach (var user in _runUsers)
+                            {
+                                <option value="@user.Code">@user.Name（@user.Code）</option>
+                            }
+                        </select>
+                        @if (_canCreateUser)
+                        {
+                            <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap"
+                                    data-action="create-run-user" @onclick="OpenCreateUser">
+                                新增用户
+                            </button>
+                        }
+                        <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" title="刚建完账号时点一下刷新候选"
+                                data-action="reload-run-users" @onclick="ReloadRunUsersAsync">
+                            <i class="fa-solid fa-rotate"></i>
+                        </button>
+                    </div>
+                    <div class="bc-muted mt-1" style="font-size:.75rem">
+                        业务表的创建人 / 修改人、操作日志操作人、数据范围都按这个账号算；建议绑「服务账号」类型的账号，别绑真人。<br />
+                        「新增用户」会在新标签页打开用户管理并直接弹出新增表单（当前页面的令牌配置不会丢），建完回来重新打开本弹窗即可选中。
+                    </div>
+                </div>
+                @if (!string.IsNullOrWhiteSpace(_runUserMessage))
+                {
+                    <div class="text-danger small">@_runUserMessage</div>
+                }
+            </div>
+            <div class="bc-modal-foot">
+                <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="CloseRunUser">取消</button>
+                <button type="button" class="btn btn-sm btn-primary" disabled="@_busy" @onclick="SaveRunUserAsync">保存</button>
             </div>
         </div>
     </div>
@@ -247,23 +249,9 @@
     private decimal _regenId;
     private string _regenTarget = string.Empty;
     private SysApiTokenCreateResult? _token;
-    private List<SysApiScopeItem> _apis = new();
 
-    /// <summary>右边「已授权」的集合（穿梭框的落点），提交时和下面的额外范围合并。</summary>
-    private readonly HashSet<string> _selectedScopes = new(StringComparer.OrdinalIgnoreCase);
-
-    /// <summary>接口清单下拉是否展开</summary>
-    private bool _scopePickerOpen;
-
-    /// <summary>回车把输入当成范围时的校验提示（写法不合法才出现）</summary>
-    private string? _scopeError;
-
-    /// <summary>范围写法，与后端 SysApiTokenService.ScopeRegex 保持一致：*、/路径、控制器、控制器:*、控制器:动作</summary>
-    private static readonly Regex ScopePattern =
-        new(@"^(\*|/[^\s]*|[A-Za-z0-9_\-]+(:([A-Za-z0-9_\-\*]+))?)$", RegexOptions.Compiled);
-
-    /// <summary>接口清单的筛选关键字（只影响左边显示，不影响已勾选/已授权）</summary>
-    private string _apiSearch = string.Empty;
+    /// <summary>已选授权范围（提交时和下面的额外范围合并），由 <c>ApiScopePicker</c> 双向绑定。</summary>
+    private HashSet<string> _selectedScopes = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>「额外范围」文本框：允许手写 *、控制器:*、/api/路径 这类不在清单里的写法</summary>
     private string? _manualScopes;
@@ -276,16 +264,126 @@
     /// <summary>「禁用/启用」= 修改动作 sys_api_token:upd，没权限就不出现。</summary>
     private bool _canUpd;
 
+    /// <summary>「新增用户」跳转按钮：没有系统用户的新增权限就别给这个入口（跳过去也弹不出表单）。</summary>
+    private bool _canCreateUser;
+
+    /// <summary>运行账号候选（下拉）；<c>_runUsersLoaded</c> 保证一个页面只拉一次。</summary>
+    private List<SysApiTokenUserOptionDto> _runUsers = new();
+    private bool _runUsersLoaded;
+
+    /// <summary>「运行账号」弹窗状态</summary>
+    private bool _runUserOpen;
+    private decimal _runUserId;
+    private string _runUserTargetCode = string.Empty;
+    private string? _runUserCode;
+    private string? _runUserMessage;
+
+    /// <summary>「新增用户」落地页：带 <c>?create=1</c>，页面首屏会直接弹新增表单。</summary>
+    private const string NewUserUrl = "/admin/sys/user?create=1";
+
     protected override async Task OnInitializedAsync()
     {
         _canApply = await Permissions.CanAsync("sys_api_token", "add");
         _canUpd = await Permissions.CanAsync("sys_api_token", "upd");
+        _canCreateUser = await Permissions.CanAsync("sys_user", "add");
+    }
+
+    /// <summary>拉一次运行账号候选（平台/租户范围由服务端按令牌作用域决定）</summary>
+    private async Task EnsureRunUsersAsync()
+    {
+        if (_runUsersLoaded)
+        {
+            return;
+        }
+
+        var result = await Api.PostAsync<List<SysApiTokenUserOptionDto>>("/api/SysApiToken/Users", new Dictionary<string, object?>());
+        if (result.Succeeded)
+        {
+            _runUsers = result.Data ?? new List<SysApiTokenUserOptionDto>();
+            _runUsersLoaded = true;
+        }
+    }
+
+    private async Task OpenRunUserAsync(Dictionary<string, JsonElement> row)
+    {
+        _runUserId = GetDecimal(row, "id");
+        _runUserTargetCode = GetString(row, "code") ?? string.Empty;
+        _runUserCode = GetString(row, "runUserCode");
+        _runUserMessage = null;
+        await EnsureRunUsersAsync();
+        _runUserOpen = true;
+    }
+
+    private void CloseRunUser()
+    {
+        _runUserOpen = false;
+        _runUserMessage = null;
+    }
+
+    /// <summary>强制重拉候选（新标签页刚建完账号、回到本页刷新下拉时用）。</summary>
+    private async Task ReloadRunUsersAsync()
+    {
+        _runUsersLoaded = false;
+        await EnsureRunUsersAsync();
+    }
+
+    /// <summary>保存运行账号（空 = 解绑，沿用签发人）</summary>
+    private async Task SaveRunUserAsync()
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        _busy = true;
+        _runUserMessage = null;
+        try
+        {
+            var result = await Api.PostAsync<bool>("/api/SysApiToken/SetRunUser", new Dictionary<string, object?>
+            {
+                ["id"] = _runUserId,
+                ["runUserCode"] = string.IsNullOrWhiteSpace(_runUserCode) ? null : _runUserCode!.Trim()
+            });
+
+            if (!result.Succeeded)
+            {
+                _runUserMessage = result.Message ?? "保存失败。";
+                return;
+            }
+
+            Toast.Success("运行账号已更新；之后用这个令牌调接口，身份就是该账号。");
+            _runUserOpen = false;
+            _refreshKey = Guid.NewGuid().ToString("N");
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    /// <summary>
+    /// 「新增用户」：新标签页打开用户管理并自动弹出新增表单。
+    /// </summary>
+    /// <remarks>
+    /// 用新标签页而不是 <c>NavigateTo</c>：申请令牌的弹窗里可能已经填了编码/范围，
+    /// 整页跳走就丢了；新开一页建完账号回来接着选。
+    /// </remarks>
+    private async Task OpenCreateUser()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("open", NewUserUrl, "_blank");
+        }
+        catch
+        {
+            Toast.Success($"请手动打开用户管理新增账号：{NewUserUrl}");
+        }
     }
 
     private static readonly string[] Columns =
     {
         // 不显示「密钥前缀」：哈希前缀对使用方没有意义；列少一点，横向滚动也少一点
-        "code|编码", "name|名称", "scopes|授权范围",
+        "code|编码", "name|名称", "runUserName|运行账号", "scopes|授权范围",
         "tokenStatus|状态", "expireTime|到期时间", "lastUsedTime|最后使用",
         "useCount|使用次数", "isEnabled|是否启用|bool", "description|描述", "createdTime|创建时间"
     };
@@ -294,6 +392,7 @@
     {
         "code|编码|text|||::readonly",
         "name|名称|text||required",
+        // 运行账号不进通用编辑弹窗：它决定令牌的执行身份，走操作列的「运行账号」按钮单独改（下拉选择，不能手输）
         "scopes|授权范围|textarea",
         "expireTime|到期时间|date",
         "allowIps|允许来源IP|text",
@@ -316,121 +415,17 @@
     {
         _form = new CreateForm();
         _createMessage = null;
-        _selectedScopes.Clear();
-        _scopePickerOpen = false;
-        _scopeError = null;
-        _apiSearch = string.Empty;
+        _selectedScopes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         _manualScopes = null;
         _showCreate = true;
+
+        // 运行账号下拉的候选（有权限、且只在第一次打开时拉一次）
+        await EnsureRunUsersAsync();
 
         // 打开就带一个按流水号规则取出来的编码（「生成编码」可以再换一个，也可以直接手改；
         // 自动取号失败不弹红字，用户手填即可——不要一打开弹窗就是错误提示）
         await GenerateCodeAsync(quiet: true);
-
-        if (_apis.Count == 0)
-        {
-            var apis = await Api.PostAsync<List<SysApiScopeItem>>("/api/SysApiToken/Apis");
-            _apis = apis.Succeeded && apis.Data is not null ? apis.Data : new List<SysApiScopeItem>();
-        }
     }
-
-    /// <summary>左边清单按筛选关键字过滤（匹配接口值或分组名）</summary>
-    private IEnumerable<SysApiScopeItem> VisibleApis()
-    {
-        var keyword = _apiSearch?.Trim();
-        if (string.IsNullOrWhiteSpace(keyword))
-        {
-            return _apis;
-        }
-
-        return _apis.Where(x => (x.Value ?? string.Empty).Contains(keyword, StringComparison.OrdinalIgnoreCase)
-                                || (x.Group ?? string.Empty).Contains(keyword, StringComparison.OrdinalIgnoreCase));
-    }
-
-    /// <summary>某条接口是否已授权（决定下拉项前面的勾选图标与底色）</summary>
-    private bool IsSelected(string? value)
-        => !string.IsNullOrWhiteSpace(value) && _selectedScopes.Contains(value!);
-
-    private void TogglePicker()
-    {
-        _scopePickerOpen = !_scopePickerOpen;
-        _scopeError = null;
-    }
-
-    /// <summary>点下拉里的接口 = 授权这一项（再点一次不取消，取消请点已选区域的条目）</summary>
-    private void AddScope(string? scope)
-    {
-        if (string.IsNullOrWhiteSpace(scope))
-        {
-            return;
-        }
-
-        _selectedScopes.Add(scope!.Trim());
-        _scopeError = null;
-    }
-
-    /// <summary>「全部加入」：当前筛选结果整体授权（先搜关键字再点，就等于整组加）</summary>
-    private void AddAllVisible()
-    {
-        foreach (var item in VisibleApis())
-        {
-            if (!string.IsNullOrWhiteSpace(item.Value))
-            {
-                _selectedScopes.Add(item.Value);
-            }
-        }
-
-        _scopeError = null;
-    }
-
-    /// <summary>
-    /// 搜索框回车：把当前输入整段当作范围加入
-    /// </summary>
-    /// <remarks>
-    /// 清单里没有的写法（<c>*</c>、<c>/api/File/List</c>、后端新加但前端还没刷新的控制器:动作）都靠这条路，
-    /// 校验规则与后端一致；不合法就只提示、不写入，免得保存时才报错。
-    /// </remarks>
-    private void AddKeywordScope()
-    {
-        var keyword = (_apiSearch ?? string.Empty).Trim().TrimEnd(',', '，', ';', ' ');
-        if (keyword.Length == 0)
-        {
-            return;
-        }
-
-        if (!ScopePattern.IsMatch(keyword))
-        {
-            _scopeError = $"「{keyword}」不是合法范围写法。可写 *、/路径前缀、控制器、控制器:* 或 控制器:动作。";
-            return;
-        }
-
-        _selectedScopes.Add(keyword);
-        _apiSearch = string.Empty;
-        _scopeError = null;
-    }
-
-    private void OnScopeKeyDown(KeyboardEventArgs e)
-    {
-        if (e.Key == "Enter")
-        {
-            AddKeywordScope();
-        }
-        else if (e.Key == "Escape")
-        {
-            _scopePickerOpen = false;
-        }
-    }
-
-    /// <summary>右上点条目 = 取消这一项授权</summary>
-    private void RemoveScope(string? scope)
-    {
-        if (!string.IsNullOrWhiteSpace(scope))
-        {
-            _selectedScopes.Remove(scope!);
-        }
-    }
-
-    private void ClearSelected() => _selectedScopes.Clear();
 
     /// <summary>最终 Scopes 串：已授权的 + 额外范围里手写的（去重，逗号分隔）</summary>
     private string BuildScopes()
@@ -467,6 +462,7 @@
             {
                 ["code"] = _form.Code!.Trim(),
                 ["name"] = _form.Name!.Trim(),
+                ["runUserCode"] = string.IsNullOrWhiteSpace(_form.RunUserCode) ? null : _form.RunUserCode!.Trim(),
                 ["scopes"] = BuildScopes(),
                 ["allowIps"] = _form.AllowIps?.Trim(),
                 ["description"] = _form.Description?.Trim()
@@ -676,6 +672,7 @@
     {
         public string? Code { get; set; }
         public string? Name { get; set; }
+        public string? RunUserCode { get; set; }
         public DateTime? ExpireDate { get; set; }
         public string? AllowIps { get; set; }
         public string? Description { get; set; }

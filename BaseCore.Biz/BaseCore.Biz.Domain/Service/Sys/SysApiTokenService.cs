@@ -1,6 +1,8 @@
+using BaseCore.Core.Middle;
 using BaseCore.DBCore.Model;
 using BaseCore.DBCore.ViewModel;
 using Furion.FriendlyException;
+using LogHelper;
 using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Mvc.Infrastructure;
 using SqlSugar;
@@ -27,7 +29,7 @@ namespace BaseCore.Biz.Domain
         : BaseServiceT<SysApiToken, SysApiTokenSaveDto, SysApiTokenOutDto, SysApiTokenSearchDto>, ISysApiTokenService
     {
         /// <summary>令牌明文前缀</summary>
-        public const string TokenScheme = "bcak_";
+        public const string TokenScheme = ApiTokenContract.Scheme;
 
         /// <summary>可访问范围的精确语法：*、控制器、控制器:*、控制器:动作、/路径前缀</summary>
         private static readonly Regex ScopeRegex = new(@"^(\*|/[^\s]*|[A-Za-z0-9_\-]+(:([A-Za-z0-9_\-\*]+))?)$", RegexOptions.Compiled);
@@ -63,6 +65,69 @@ namespace BaseCore.Biz.Domain
         /// </remarks>
         public const string JobScope = "job:*";
 
+        /// <summary>
+        /// 当前请求作用域租户：平台页 = PLATFORM，租户页 = 本租户；基础数据页带 X-Act-Tenant 时以数据租户为准
+        /// </summary>
+        private static string? CurrentScopeTenantId =>
+            string.IsNullOrWhiteSpace(HttpContextHelper.DataTenantId)
+                ? HttpContextHelper.TenantId
+                : HttpContextHelper.DataTenantId;
+
+        /// <summary>
+        /// 租户作用域是不是「平台」：<c>PLATFORM</c>，以及平台令牌落库时常见的空租户。
+        /// </summary>
+        /// <remarks>
+        /// 平台账号自己的 <c>TENANTID</c> 在库里可能是空串（历史数据），只认 <c>PLATFORM</c> 会把平台令牌误判成租户令牌，
+        /// 导致「平台令牌只能绑平台用户」的校验拿租户口径去查平台账号而报「不属于当前租户」。
+        /// </remarks>
+        private static bool IsPlatformScope(string? tenantId)
+            => string.IsNullOrWhiteSpace(tenantId)
+               || string.Equals(tenantId, BrandingScope.PlatformTenantCode, StringComparison.OrdinalIgnoreCase);
+
+
+        /// <summary>
+        /// 把「运行账号的登录账号」解析成 SYS_USER.ID。
+        /// </summary>
+        /// <param name="runUserCode">界面上填的用户名；<c>null</c>=不修改（编辑时保持原值），空串=解绑（回到沿用签发人）</param>
+        /// <param name="scopeTenantId">令牌作用域租户：PLATFORM 只允许绑平台用户（平台管理员/超管），其它租户只允许绑本租户用户</param>
+        /// <remarks>
+        /// 运行账号是「令牌代表谁写数据」，所以必须真实存在且不能跨作用域：
+        /// 平台令牌绑到租户用户（或反之）会让 <c>TenantId</c> 与业务身份错位，数据范围/审计都会串。
+        /// </remarks>
+        private async Task<decimal?> ResolveRunUserIdAsync(string? runUserCode, string? scopeTenantId)
+        {
+            if (runUserCode is null)
+            {
+                return null;
+            }
+
+            var code = runUserCode.Trim();
+            if (code.Length == 0)
+            {
+                return null;
+            }
+
+            var isPlatform = IsPlatformScope(scopeTenantId);
+            var query = DbNow.Queryable<SysUser>()
+                .ForPlatform()
+                .Where(x => x.UserName == code && !x.IsDeleted);
+
+            query = isPlatform
+                ? query.Where(x => x.UserType == SysUserTypeEnum.PlatformAdmin || x.UserType == SysUserTypeEnum.SuperAdmin)
+                : query.Where(x => x.TenantId == scopeTenantId
+                    && (x.UserType == SysUserTypeEnum.TenantUser || x.UserType == SysUserTypeEnum.Service));
+
+            var user = await query.FirstAsync();
+            if (user is null)
+            {
+                throw Oops.Oh(isPlatform
+                    ? $"运行账号 {code} 不存在，或不是平台用户。"
+                    : $"运行账号 {code} 不存在，或不属于当前租户。");
+            }
+
+            return user.Id;
+        }
+
         #region 申请 / 重新生成
 
         /// <summary>
@@ -78,6 +143,7 @@ namespace BaseCore.Biz.Domain
                 ExpireTime = request.ExpireTime,
                 AllowIps = request.AllowIps,
                 Description = request.Description,
+                RunUserCode = request.RunUserCode,
                 IsEnabled = true
             };
 
@@ -189,6 +255,9 @@ namespace BaseCore.Biz.Domain
                 return (false, message);
             }
 
+            // 运行账号：把界面填的账号解析成 SYS_USER.ID（新增时没填=不绑定，沿用签发人）
+            data.UserId = await ResolveRunUserIdAsync(data.RunUserCode, CurrentScopeTenantId);
+
             var exists = await DbNow.Queryable<SysApiToken>().ForPlatform()
                 .AnyAsync(x => x.Code == data.Code && x.TenantId == data.TenantId && !x.IsDeleted && x.IsEnabled);
 
@@ -222,6 +291,11 @@ namespace BaseCore.Biz.Domain
             // 省略/传 null = 清空到期时间（改回永久有效）；传值则统一成本地时间再校验
             data.ExpireTime = NormalizeExpireTime(data.ExpireTime);
             data.Scopes = await CompactScopesAsync(data.Scopes);
+
+            // 运行账号：不传（null）=保持原值；传空串=解绑，回到「沿用签发人」
+            data.UserId = data.RunUserCode is null
+                ? old.UserId
+                : await ResolveRunUserIdAsync(data.RunUserCode, old.TenantId);
 
             var (valid, message) = ValidateFields(data.Code, data.Name, data.Scopes, data.ExpireTime, data.AllowIps, IsPlatformScopeMode);
             if (!valid)
@@ -259,6 +333,8 @@ namespace BaseCore.Biz.Domain
                 .SetColumns(x => x.Scopes == data.Scopes)
                 .SetColumns(x => x.ExpireTime == data.ExpireTime)
                 .SetColumns(x => x.AllowIps == data.AllowIps)
+                // 运行账号也要显式写：解绑时是 null，基类的「忽略 null 列」会把它跳过
+                .SetColumns(x => x.UserId == data.UserId)
                 .Where(x => x.Id == data.Id)
                 .ExecuteCommandAsync();
 
@@ -283,13 +359,268 @@ namespace BaseCore.Biz.Domain
                     : row.ExpireTime.HasValue && row.ExpireTime.Value <= now ? "已过期" : "正常";
             }
 
+            await FillRunUserAsync(page.Datas);
             return page;
         }
 
         /// <summary>
-        /// 可授权的接口清单（供界面勾选；排除令牌管理自身与登录类接口）
+        /// 详情：同样回填运行账号（按 Id 取详情时编辑弹窗也要能显示当前绑定的账号）
         /// </summary>
-        public Task<List<SysApiScopeItem>> GetAvailableApisAsync()
+        public override async Task<SysApiTokenOutDto> GetByIdAsync(decimal id)
+        {
+            var row = await base.GetByIdAsync(id);
+            if (row is not null)
+            {
+                await FillRunUserAsync(new[] { row });
+            }
+
+            return row;
+        }
+
+        /// <summary>
+        /// 运行账号回填：把 SYS_USER.ID 翻成「登录账号 / 昵称」，列表与编辑弹窗都靠它显示
+        /// </summary>
+        private async Task FillRunUserAsync(IReadOnlyCollection<SysApiTokenOutDto>? rows)
+        {
+            if (rows is null || rows.Count == 0)
+            {
+                return;
+            }
+
+            var ids = rows.Where(x => x.UserId is > 0).Select(x => x.UserId!.Value).Distinct().ToList();
+            if (ids.Count == 0)
+            {
+                return;
+            }
+
+            var users = await DbNow.Queryable<SysUser>()
+                .ForPlatform()
+                .Where(x => ids.Contains(x.Id))
+                .Select(x => new { x.Id, x.UserName, x.NickName })
+                .ToListAsync();
+
+            var map = users.ToDictionary(x => x.Id);
+            foreach (var row in rows)
+            {
+                if (row.UserId is not > 0 || !map.TryGetValue(row.UserId!.Value, out var user))
+                {
+                    continue;
+                }
+
+                row.RunUserCode = user.UserName;
+                row.RunUserName = string.IsNullOrWhiteSpace(user.NickName) ? user.UserName : user.NickName;
+            }
+        }
+
+        /// <summary>
+        /// 可绑定的运行账号清单（令牌界面「运行账号」下拉用）
+        /// </summary>
+        /// <remarks>
+        /// 选择范围与「运行账号」保存时的校验口径一致：平台令牌只列平台用户（平台管理员 / 超级管理员），
+        /// 租户令牌只列本租户用户（租户用户 / 服务账号）。这样下拉里出现的一定存得进去，
+        /// 也不会把别的租户的账号暴露出来。
+        /// </remarks>
+        public async Task<List<SysApiTokenUserOptionDto>> GetRunUserOptionsAsync()
+        {
+            var scopeTenantId = CurrentScopeTenantId;
+            var isPlatform = IsPlatformScope(scopeTenantId);
+
+            var query = DbNow.Queryable<SysUser>().ForPlatform().Where(x => !x.IsDeleted);
+
+            query = isPlatform
+                ? query.Where(x => x.UserType == SysUserTypeEnum.PlatformAdmin || x.UserType == SysUserTypeEnum.SuperAdmin)
+                : query.Where(x => x.TenantId == scopeTenantId
+                                   && (x.UserType == SysUserTypeEnum.TenantUser || x.UserType == SysUserTypeEnum.Service));
+
+            // 先投影成匿名类型再落 DTO：UserName/NickName 在实体里是可空的，
+            // 直接投影到非空属性会带出 CS8601 警告，这里统一在内存里补默认值
+            var users = await query.OrderBy(x => x.UserName)
+                .Select(x => new
+                {
+                    x.Id,
+                    Code = x.UserName,
+                    Name = x.NickName,
+                    UserType = (int)x.UserType
+                })
+                .ToListAsync();
+
+            var options = new List<SysApiTokenUserOptionDto>(users.Count);
+            foreach (var user in users)
+            {
+                var code = user.Code ?? string.Empty;
+                options.Add(new SysApiTokenUserOptionDto
+                {
+                    Id = user.Id,
+                    Code = code,
+                    Name = string.IsNullOrWhiteSpace(user.Name) ? code : user.Name,
+                    UserType = user.UserType
+                });
+            }
+
+            return options;
+        }
+
+        /// <summary>
+        /// 单独绑定 / 解绑运行账号（操作列的「运行账号」按钮）
+        /// </summary>
+        /// <remarks>
+        /// 只改运行账号这一列，不碰令牌的范围/有效期等其它配置：把改身份做成独立动作，
+        /// 就不会因为保存一次表单顺手把别人调好的范围覆盖掉。<c>runUserCode</c> 空 = 解绑（回到沿用签发人）。
+        /// </remarks>
+        public async Task<bool> SetRunUserAsync(decimal id, string? runUserCode)
+        {
+            var row = await DbNow.Queryable<SysApiToken>().ForPlatform()
+                .Where(x => x.Id == id && !x.IsDeleted)
+                .Select(x => new { x.Id, x.TenantId })
+                .FirstAsync();
+
+            if (row == null)
+            {
+                throw Oops.Oh("令牌不存在或已删除。");
+            }
+
+            await EnsureInDataScopeAsync(id);
+
+            var userId = await ResolveRunUserIdAsync(runUserCode, row.TenantId);
+
+            await DbNow.Updateable<SysApiToken>()
+                .SetColumns(x => x.UserId == userId)
+                .Where(x => x.Id == id)
+                .ExecuteCommandAsync();
+
+            return true;
+        }
+
+        /// <summary>
+        /// 可授权的接口清单（树形：菜单页签 → 按钮；排除令牌管理自身与登录类接口）
+        /// </summary>
+        /// <remarks>
+        /// <para>
+        /// 界面按「页签 → 按钮」<b>两级</b>展示：勾页签 = 勾它下面所有按钮，勾按钮 = 授权这个按钮对应的接口。
+        /// 控制器是代码里的实现细节，菜单上并没有这一层，所以不再输出控制器层（多一层只会让人误读菜单结构）。
+        /// </para>
+        /// <para>
+        /// 每行都带上<b>页签名称 / 按钮名称 / 权限码 / 接口值</b>，管理员不用再靠猜「ApiAccessLog:List 是哪个功能」。
+        /// 同一个按钮（权限码）可能覆盖多个动作（如 <c>PlatJob:List</c> 与 <c>PlatJob:Tenants</c> 都是 <c>plat_job:list</c>），
+        /// 这时合并成一行，<see cref="SysApiScopeActionDto.Values"/> 里放全部授权值，勾一次就把它们一起授出去。
+        /// </para>
+        /// <para>
+        /// 权限码取的是鉴权链路的同一份解析结果（<see cref="JwtHandler.ResolvePermissionCodesFor"/>），
+        /// 所以清单里显示什么码，运行时就是按什么码拦；没挂菜单按钮的动作（如批量删除 <c>Dels</c>）
+        /// 会标成「未挂菜单按钮」，仍然可以授权，只是页面没有入口。
+        /// </para>
+        /// </remarks>
+        public async Task<List<SysApiScopeGroupDto>> GetAvailableApisAsync()
+        {
+            var items = await CollectApiItemsAsync();
+            var index = await LoadScopeMenuIndexAsync();
+
+            var groups = new List<SysApiScopeGroupDto>();
+            var groupMap = new Dictionary<string, SysApiScopeGroupDto>(StringComparer.OrdinalIgnoreCase);
+            var rowMap = new Dictionary<string, SysApiScopeActionDto>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var item in items)
+            {
+                var parts = item.Value.Split(':', 2);
+                if (parts.Length != 2)
+                {
+                    continue;
+                }
+
+                var controllerName = parts[0];
+                var actionName = parts[1];
+
+                // 一个动作可能登记了多个权限码（备选码）：优先挑「真的挂了菜单按钮」的那个，
+                // 界面上的按钮名与权限码才是同一行；都没挂按钮才退回第一个码。
+                var codes = JwtHandler.ResolvePermissionCodesFor(controllerName, actionName);
+                ScopeMenuRow? button = null;
+                ScopeMenuRow? tab = null;
+                foreach (var code in codes)
+                {
+                    if (!index.Buttons.TryGetValue(code, out var candidate)
+                        || !index.Tabs.TryGetValue(candidate.MstId, out var ownerTab))
+                    {
+                        // 按钮找不到、或它的父行不是页签（挂错/父行被删）：当成没有菜单按钮
+                        continue;
+                    }
+
+                    button = candidate;
+                    tab = ownerTab;
+                    break;
+                }
+
+                var permissionCode = button?.PermissionCode ?? codes.FirstOrDefault();
+
+                var groupKey = tab?.Code is { Length: > 0 } tabCode ? tabCode : $"ctrl:{controllerName}";
+                if (!groupMap.TryGetValue(groupKey, out var group))
+                {
+                    group = new SysApiScopeGroupDto
+                    {
+                        Key = groupKey,
+                        Name = tab?.Name is { Length: > 0 } tabName ? tabName : item.Group,
+                        FromMenu = tab is not null
+                    };
+                    groupMap[groupKey] = group;
+                    groups.Add(group);
+                }
+
+                // 有按钮：一个按钮一行（同一权限码的多个动作合并）；没按钮：接口自己一行
+                var rowKey = button is not null
+                    ? $"{groupKey}|{button.PermissionCode}"
+                    : $"{groupKey}|{item.Value}";
+                if (rowMap.TryGetValue(rowKey, out var row))
+                {
+                    if (!row.Values.Contains(item.Value, StringComparer.OrdinalIgnoreCase))
+                    {
+                        row.Values.Add(item.Value);
+                    }
+
+                    continue;
+                }
+
+                row = new SysApiScopeActionDto
+                {
+                    Value = item.Value,
+                    Action = actionName,
+                    Name = button?.Name is { Length: > 0 } buttonName ? buttonName : actionName,
+                    PermissionCode = permissionCode,
+                    HasMenuButton = button is not null
+                };
+                row.Values.Add(item.Value);
+                rowMap[rowKey] = row;
+                group.Actions.Add(row);
+            }
+
+            // 定时任务：调度侧要按任务配置调任意业务接口，单独给一个范围
+            groups.Add(new SysApiScopeGroupDto
+            {
+                Key = "special:job",
+                Name = "定时任务",
+                Actions =
+                {
+                    new SysApiScopeActionDto
+                    {
+                        Value = JobScope,
+                        Action = "*",
+                        Name = "全部业务接口",
+                        PermissionCode = JobScope,
+                        HasMenuButton = false,
+                        IsSpecialScope = true,
+                        Values = { JobScope }
+                    }
+                }
+            });
+
+            // 有菜单页签的按菜单顺序排，没有页签的（ctrl: 前缀）排后面、按名称排
+            return groups
+                .OrderBy(x => x.FromMenu ? 0 : 1)
+                .ThenBy(x => x.FromMenu ? index.TabOrderOf(x.Key) : decimal.MaxValue)
+                .ThenBy(x => x.Name, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
+        /// <summary>扁平的可授权接口清单（合并范围、校验范围时用）</summary>
+        private Task<List<SysApiScopeItem>> CollectApiItemsAsync()
         {
             // 排除：令牌管理自身、登录类接口、后台界面专用接口（Ui*）、框架泛型基类
             var skipControllers = new[] { "SysApiToken", "PlatApiToken", "Auth", "PlatAuth", "Captcha", "ExtAppTicket" };
@@ -339,21 +670,105 @@ namespace BaseCore.Biz.Domain
                 // 接口清单只是界面辅助，取不到就返回空列表，不影响令牌功能
             }
 
-            // 定时任务令牌：调度侧要按任务配置调任意业务接口，给一个固定范围 job:* 供界面勾选，
-            // 勾了它就不用再逐个勾接口（解析见 IsPathAllowed / JwtHandler）。
-            list.Add(new SysApiScopeItem
-            {
-                Value = JobScope,
-                Text = "定时任务 · 全部业务接口",
-                Group = "定时任务"
-            });
-
             return Task.FromResult(list
                 .GroupBy(x => x.Value, StringComparer.OrdinalIgnoreCase)
                 .Select(x => x.First())
                 .OrderBy(x => x.Group, StringComparer.OrdinalIgnoreCase)
                 .ThenBy(x => x.Text, StringComparer.OrdinalIgnoreCase)
                 .ToList());
+        }
+
+        /// <summary>菜单索引：权限码 → 按钮行，页签 ID → 页签行（平台令牌读 <c>PLAT_MENU</c>，租户读 <c>SYS_MENU</c>）</summary>
+        private sealed class ScopeMenuIndex
+        {
+            public Dictionary<string, ScopeMenuRow> Buttons { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+            public Dictionary<decimal, ScopeMenuRow> Tabs { get; } = new();
+
+            public decimal TabOrderOf(string tabCode)
+                => Tabs.Values.Where(x => string.Equals(x.Code, tabCode, StringComparison.OrdinalIgnoreCase))
+                    .Select(x => x.OrderNo)
+                    .FirstOrDefault();
+        }
+
+        private sealed class ScopeMenuRow
+        {
+            public decimal Id { get; set; }
+
+            public decimal MstId { get; set; }
+
+            public string? Code { get; set; }
+
+            public string? Name { get; set; }
+
+            public string? PermissionCode { get; set; }
+
+            public decimal OrderNo { get; set; }
+        }
+
+        /// <summary>
+        /// 读当前作用域的菜单行，建「权限码 → 按钮」「页签 → 名称」索引；取不到就返回空索引（界面回落控制器/动作名）。
+        /// </summary>
+        private async Task<ScopeMenuIndex> LoadScopeMenuIndexAsync()
+        {
+            var index = new ScopeMenuIndex();
+            try
+            {
+                List<ScopeMenuRow> rows;
+                if (IsPlatformScopeMode)
+                {
+                    // 平台菜单就是 PLATFORM 这一份，不要再按「当前数据租户」过滤：
+                    // 平台在基础数据页可能带着 X-Act-Tenant（模板租户），按它过滤会把平台菜单全过滤掉，
+                    // 界面就只剩控制器名、看不到页签与按钮名称。
+                    rows = await DbNow.Queryable<PlatMenu>()
+                        .NotDel()
+                        .Where(x => x.Type == SysMenuEnum.Button || x.Type == SysMenuEnum.Tab || x.Type == SysMenuEnum.Menu)
+                        .Select(x => new ScopeMenuRow
+                        {
+                            Id = x.Id,
+                            MstId = x.MstId,
+                            Code = x.Code,
+                            Name = x.Name,
+                            PermissionCode = x.PermissionCode,
+                            OrderNo = x.OrderNo
+                        })
+                        .ToListAsync();
+                }
+                else
+                {
+                    rows = await DbNow.Queryable<SysMenu>()
+                        .WithTenantOrGlobal()
+                        .NotDel()
+                        .Where(x => x.Type == SysMenuEnum.Button || x.Type == SysMenuEnum.Tab || x.Type == SysMenuEnum.Menu)
+                        .Select(x => new ScopeMenuRow
+                        {
+                            Id = x.Id,
+                            MstId = x.MstId,
+                            Code = x.Code,
+                            Name = x.Name,
+                            PermissionCode = x.PermissionCode,
+                            OrderNo = x.OrderNo
+                        })
+                        .ToListAsync();
+                }
+
+                foreach (var row in rows.Where(x => !string.IsNullOrWhiteSpace(x.PermissionCode)))
+                {
+                    index.Buttons[row.PermissionCode!] = row;
+                }
+
+                foreach (var row in rows.Where(x => string.IsNullOrWhiteSpace(x.PermissionCode)))
+                {
+                    index.Tabs[row.Id] = row;
+                }
+            }
+            catch (Exception ex)
+            {
+                // 菜单只是显示辅助：取不到就按控制器名/动作名显示，不影响授权
+                LogSaveHelper.LogSaveError(ex, "[降级] 读取接口授权范围菜单索引失败");
+            }
+
+            return index;
         }
 
         #endregion
@@ -393,6 +808,9 @@ namespace BaseCore.Biz.Domain
                 Scopes = row.Scopes,
                 AllowIps = row.AllowIps,
                 TenantId = row.TenantId,
+                // 运行账号优先；没绑定（历史数据/没选）才回落到签发人——保持旧行为可解释：
+                // 「我没指定运行账号」时，令牌继续以签发人的身份调用。
+                UserId = row.UserId is > 0 ? row.UserId.Value : row.CreatedId ?? 0,
                 CreatedId = row.CreatedId ?? 0
             };
         }
@@ -597,7 +1015,7 @@ namespace BaseCore.Biz.Domain
                 return "*";
             }
 
-            var apis = await GetAvailableApisAsync();
+            var apis = await CollectApiItemsAsync();
             var available = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
             foreach (var api in apis)
             {
@@ -803,7 +1221,13 @@ namespace BaseCore.Biz.Domain
         Task<bool> SetStatusAsync(decimal id, bool enabled);
 
         /// <summary>可授权的接口清单</summary>
-        Task<List<SysApiScopeItem>> GetAvailableApisAsync();
+        Task<List<SysApiScopeGroupDto>> GetAvailableApisAsync();
+
+        /// <summary>可绑定的运行账号清单（平台令牌列平台用户，租户令牌列本租户用户）</summary>
+        Task<List<SysApiTokenUserOptionDto>> GetRunUserOptionsAsync();
+
+        /// <summary>单独绑定/解绑运行账号（空 = 解绑，沿用签发人）</summary>
+        Task<bool> SetRunUserAsync(decimal id, string? runUserCode);
 
         /// <summary>校验令牌（鉴权链使用）</summary>
         Task<SysApiTokenAuthInfo?> ValidateTokenAsync(string rawToken);

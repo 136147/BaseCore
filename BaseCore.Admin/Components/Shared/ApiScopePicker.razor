@@ -1,0 +1,389 @@
+@using System.Text.RegularExpressions
+@inject UiApiClient Api
+
+@* 授权范围选择器（接口令牌申请/编辑弹窗共用，租户页与平台页同一个组件）
+
+   两级：菜单页签 → 按钮。勾页签 = 全选它下面的按钮，再点 = 取消；勾按钮 = 授权该按钮对应的接口。
+   控制器是代码实现细节，菜单上并没有这一层，所以这里刻意不显示（显示出来只会被误当成菜单结构）。
+   同一按钮覆盖多个接口时（如查询与 Tenants 都走 :list）合并成一行，勾一次一起授权。
+   每行右侧显示权限码（与鉴权同一份解析结果），没挂菜单按钮的动作标「未挂菜单按钮」——能授权，但页面没入口。 *@
+
+<div class="bc-scope-combo" data-scope-combo>
+    <div class="bc-scope-combo-input">
+        <input class="form-control form-control-sm" data-scope-search
+               placeholder="搜索页签 / 按钮 / 接口 / 权限码；回车可直接把当前输入当作范围"
+               @bind="_keyword" @bind:event="oninput"
+               @onfocus="() => _open = true"
+               @onkeydown="OnKeyDown" />
+        <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" data-scope-toggle
+                title="展开 / 收起接口清单" @onclick="ToggleOpen">
+            <i class="fa-solid @(_open ? "fa-chevron-up" : "fa-chevron-down")"></i>
+            接口清单
+        </button>
+    </div>
+
+    @if (!string.IsNullOrWhiteSpace(_error))
+    {
+        <div class="text-danger small" data-scope-error>@_error</div>
+    }
+
+    @if (_open)
+    {
+        <div class="bc-scope-dropdown" data-scope-dropdown>
+            <div class="bc-scope-dropdown-head">
+                <span class="bc-muted">
+                    @if (!_loaded)
+                    {
+                        <text>正在加载接口清单…</text>
+                    }
+                    else
+                    {
+                        <text>@VisibleGroups().Count 个页签 / @VisibleRowCount() 个按钮；点页签或按钮即全选，再点取消</text>
+                    }
+                </span>
+                <span class="d-flex gap-2">
+                    <button type="button" class="btn btn-sm btn-link p-0" data-scope-add-visible
+                            @onclick="AddFilteredAsync">加入全部匹配</button>
+                    <button type="button" class="btn btn-sm btn-link p-0 text-muted" data-scope-clear
+                            @onclick="ClearAsync">清空已选</button>
+                </span>
+            </div>
+
+            <div class="bc-scope-tree" data-scope-tree>
+                <button type="button"
+                        class="bc-scope-tree-row is-global @(Selected.Contains(AllScope) ? "is-selected" : null)"
+                        data-scope-option="*" title="授权这个令牌访问全部接口"
+                        @onclick="ToggleAllGlobalAsync">
+                    <i class="@StateIcon(Selected.Contains(AllScope) ? SelectionState.All : SelectionState.None)"></i>
+                    <span class="bc-scope-tree-name">全部接口</span>
+                    <code class="bc-scope-code">*</code>
+                </button>
+
+                @foreach (var group in VisibleGroups())
+                {
+                    <div class="bc-scope-tree-group">
+                        <button type="button" class="bc-scope-tree-row is-tab"
+                                data-scope-group="@group.Key"
+                                @onclick="() => ToggleGroupAsync(group)">
+                            <i class="@StateIcon(GroupState(group))"></i>
+                            <span class="bc-scope-tree-name">@group.Name</span>
+                            <span class="bc-scope-tree-count">@GroupSelected(group)/@GroupCount(group)</span>
+                        </button>
+
+                        @foreach (var row in group.Actions)
+                        {
+                            <button type="button"
+                                    class="bc-scope-tree-row is-action @(RowState(row) == SelectionState.None ? null : "is-selected")"
+                                    data-scope-option="@row.Value"
+                                    data-scope-values="@RowValuesData(row)"
+                                    title="@RowTitle(row)"
+                                    @onclick="() => ToggleRowAsync(row)">
+                                <i class="@StateIcon(RowState(row))"></i>
+                                <span class="bc-scope-tree-name">@row.Name</span>
+                                @if (row.HasMenuButton && !string.IsNullOrWhiteSpace(row.PermissionCode))
+                                {
+                                    <code class="bc-scope-code">@row.PermissionCode</code>
+                                }
+                                else if (row.IsSpecialScope)
+                                {
+                                    <code class="bc-scope-code bc-scope-code-special" title="特殊授权范围，不对应菜单按钮">特殊范围</code>
+                                }
+                                else
+                                {
+                                    <code class="bc-scope-code bc-scope-code-miss" title="菜单里没有对应按钮：接口可以授权，但页面上没有入口">未挂菜单按钮</code>
+                                }
+                                <span class="bc-scope-values">@RowValuesText(row)</span>
+                            </button>
+                        }
+                    </div>
+                }
+
+                @if (_loaded && !VisibleGroups().Any())
+                {
+                    <span class="bc-scope-empty">没有匹配的接口；按回车可把「@(_keyword?.Trim())」整段作为范围加入。</span>
+                }
+            </div>
+        </div>
+    }
+
+    <div class="bc-scope-selected" data-scope-selected>
+        @if (Selected.Count == 0)
+        {
+            <span class="bc-scope-empty">还没有选中任何接口</span>
+        }
+        else
+        {
+            @if (Selected.Contains(AllScope))
+            {
+                <span class="bc-scope-empty">已选 <code>*</code>（全部接口），下面的空范围写法不再需要。</span>
+            }
+            @foreach (var scope in Selected.OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
+            {
+                <span class="bc-scope-chip" data-scope-picked="@scope" @onclick="() => RemoveAsync(scope)"
+                      title="点击取消这一条">@scope <span class="bc-scope-chip-x">×</span></span>
+            }
+        }
+    </div>
+</div>
+
+@code {
+    /// <summary>取接口清单的控制器：<c>SysApiToken</c>（系统/租户页）或 <c>PlatApiToken</c>（平台页）</summary>
+    [Parameter, EditorRequired]
+    public string Controller { get; set; } = "SysApiToken";
+
+    /// <summary>已选范围（写进令牌 <c>Scopes</c> 的原始写法）</summary>
+    [Parameter]
+    public HashSet<string> Selected { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    [Parameter]
+    public EventCallback<HashSet<string>> SelectedChanged { get; set; }
+
+    private List<SysApiScopeGroupDto> _groups = new();
+    private bool _loaded;
+    private bool _open;
+    private string _keyword = string.Empty;
+    private string? _error;
+
+    /// <summary>「全部接口」的范围写法</summary>
+    private const string AllScope = "*";
+
+    /// <summary>范围写法，与后端 <c>SysApiTokenService.ScopeRegex</c> 保持一致：*、/路径、控制器、控制器:*、控制器:动作</summary>
+    private static readonly Regex ScopePattern =
+        new(@"^(\*|/[^\s]*|[A-Za-z0-9_\-]+(:([A-Za-z0-9_\-\*]+))?)$", RegexOptions.Compiled);
+
+    private enum SelectionState
+    {
+        None,
+        Partial,
+        All
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        var result = await Api.PostAsync<List<SysApiScopeGroupDto>>($"/api/{Controller}/Apis", new Dictionary<string, object?>());
+        if (result.Succeeded && result.Data is not null)
+        {
+            _groups = result.Data;
+            _loaded = true;
+            _error = null;
+        }
+        else
+        {
+            _error = result.Message ?? "接口清单加载失败，可稍后重试，或在「额外范围」里手写范围。";
+        }
+    }
+
+    // ---- 选中状态 -------------------------------------------------------
+
+    private static string StateIcon(SelectionState state) => state switch
+    {
+        SelectionState.All => "fa-solid fa-square-check",
+        SelectionState.Partial => "fa-solid fa-square-minus",
+        _ => "fa-regular fa-square"
+    };
+
+    private SelectionState StateOf(IReadOnlyList<string> values)
+    {
+        if (values.Count == 0)
+        {
+            return SelectionState.None;
+        }
+
+        var hit = values.Count(Selected.Contains);
+        return hit == 0 ? SelectionState.None : hit == values.Count ? SelectionState.All : SelectionState.Partial;
+    }
+
+    private SelectionState GroupState(SysApiScopeGroupDto group) => StateOf(GroupValues(group));
+
+    private SelectionState RowState(SysApiScopeActionDto row)
+        => StateOf(row.Values.Count > 0 ? row.Values : new List<string> { row.Value });
+
+    private int GroupCount(SysApiScopeGroupDto group) => group.Actions.Sum(x => Math.Max(1, x.Values.Count));
+
+    private int GroupSelected(SysApiScopeGroupDto group) => GroupValues(group).Count(Selected.Contains);
+
+    private int VisibleRowCount() => VisibleGroups().Sum(x => x.Actions.Count);
+
+    /// <summary>一行覆盖的全部授权值（兼容只有 <c>Value</c> 的老数据）</summary>
+    private static IReadOnlyList<string> RowValues(SysApiScopeActionDto row)
+        => row.Values.Count > 0 ? row.Values : new List<string> { row.Value };
+
+    private static IReadOnlyList<string> GroupValues(SysApiScopeGroupDto group)
+        => group.Actions.SelectMany(RowValues).ToList();
+
+    /// <summary>多值行在界面上把接口值竖排展示（单值时显示那一行自己的值）</summary>
+    private static string RowValuesText(SysApiScopeActionDto row)
+    {
+        var values = RowValues(row);
+        return string.Join(" / ", values);
+    }
+
+    private static string RowValuesData(SysApiScopeActionDto row) => string.Join(",", RowValues(row));
+
+    private static string RowTitle(SysApiScopeActionDto row)
+    {
+        var values = RowValues(row);
+        var text = string.Join(" / ", values);
+        if (row.IsSpecialScope)
+        {
+            return $"{text}（特殊范围：按任务配置调任意业务接口）";
+        }
+
+        return row.HasMenuButton ? text : $"{text}（菜单里没有按钮，页面没有入口）";
+    }
+
+    // ---- 点击行为 -------------------------------------------------------
+
+    private async Task NotifyAsync() => await SelectedChanged.InvokeAsync(Selected);
+
+    /// <summary>一组值：全选 → 全清；否则补齐。父节点「点一下全选、再点一下取消」靠这句。</summary>
+    private async Task ToggleManyAsync(IEnumerable<string> values)
+    {
+        var list = values.Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (list.Count == 0)
+        {
+            return;
+        }
+
+        if (list.All(Selected.Contains))
+        {
+            foreach (var value in list)
+            {
+                Selected.Remove(value);
+            }
+        }
+        else
+        {
+            foreach (var value in list)
+            {
+                Selected.Add(value);
+            }
+        }
+
+        _error = null;
+        await NotifyAsync();
+    }
+
+    private Task ToggleGroupAsync(SysApiScopeGroupDto group) => ToggleManyAsync(GroupValues(group));
+
+    private Task ToggleRowAsync(SysApiScopeActionDto row) => ToggleManyAsync(RowValues(row));
+
+    /// <summary>「全部接口」行：点一下给 <c>*</c>，再点一下取消。<c>*</c> 的写法要单独走方法，别塞进 lambda 里。</summary>
+    private Task ToggleAllGlobalAsync() => ToggleManyAsync(new[] { AllScope });
+
+    private void ToggleOpen()
+    {
+        _open = !_open;
+        _error = null;
+    }
+
+    private async Task RemoveAsync(string scope)
+    {
+        Selected.Remove(scope);
+        await NotifyAsync();
+    }
+
+    private async Task ClearAsync()
+    {
+        Selected.Clear();
+        await NotifyAsync();
+    }
+
+    private async Task AddFilteredAsync()
+    {
+        foreach (var value in VisibleGroups().SelectMany(GroupValues))
+        {
+            Selected.Add(value);
+        }
+
+        await NotifyAsync();
+    }
+
+    // ---- 搜索 / 手写范围 -------------------------------------------------
+
+    private async Task OnKeyDown(KeyboardEventArgs e)
+    {
+        if (string.Equals(e.Key, "Enter", StringComparison.OrdinalIgnoreCase))
+        {
+            await AddKeywordAsync();
+        }
+        else if (string.Equals(e.Key, "Escape", StringComparison.OrdinalIgnoreCase))
+        {
+            _open = false;
+        }
+    }
+
+    private async Task AddKeywordAsync()
+    {
+        var keyword = (_keyword ?? string.Empty).Trim().TrimEnd(',', '，', ';', ' ');
+        if (keyword.Length == 0)
+        {
+            return;
+        }
+
+        if (!ScopePattern.IsMatch(keyword))
+        {
+            _error = $"「{keyword}」不是合法范围写法。可写 *、/路径前缀、控制器、控制器:* 或 控制器:动作。";
+            return;
+        }
+
+        Selected.Add(keyword);
+        _keyword = string.Empty;
+        _error = null;
+        await NotifyAsync();
+    }
+
+    private static bool Matches(string? text, string keyword)
+        => !string.IsNullOrWhiteSpace(text) && text.Contains(keyword, StringComparison.OrdinalIgnoreCase);
+
+    private static bool MatchesGroup(SysApiScopeGroupDto group, string keyword)
+        => Matches(group.Name, keyword) || Matches(group.Key, keyword);
+
+    private static bool MatchesRow(SysApiScopeActionDto row, string keyword)
+        => Matches(row.Name, keyword)
+           || Matches(row.Value, keyword)
+           || Matches(row.Action, keyword)
+           || Matches(row.PermissionCode, keyword)
+           || RowValues(row).Any(x => Matches(x, keyword));
+
+    /// <summary>按关键字过滤：命中页签 → 整支保留；命中按钮 → 只留命中的按钮。</summary>
+    private List<SysApiScopeGroupDto> VisibleGroups()
+    {
+        var keyword = (_keyword ?? string.Empty).Trim();
+        if (keyword.Length == 0)
+        {
+            return _groups;
+        }
+
+        var groups = new List<SysApiScopeGroupDto>();
+        foreach (var group in _groups)
+        {
+            if (MatchesGroup(group, keyword))
+            {
+                groups.Add(group);
+                continue;
+            }
+
+            var rows = group.Actions.Where(x => MatchesRow(x, keyword)).ToList();
+            if (rows.Count == 0)
+            {
+                continue;
+            }
+
+            groups.Add(new SysApiScopeGroupDto
+            {
+                Key = group.Key,
+                Name = group.Name,
+                FromMenu = group.FromMenu,
+                Actions = rows
+            });
+        }
+
+        return groups;
+    }
+}

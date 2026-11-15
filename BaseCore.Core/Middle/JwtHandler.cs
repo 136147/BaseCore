@@ -1,5 +1,6 @@
 
 using BaseCore.DBCore.Domain;
+using BaseCore.DBCore.Method;
 using BaseCore.DBCore.Model;
 using Furion.AspNetCore.Extensions;
 using Furion.Authorization;
@@ -167,8 +168,8 @@ namespace BaseCore.Core.Middle
                 throw new AppFriendlyException("无效的Token，请重新登录", StatusCodes.Status401Unauthorized);
             }
 
-            // 4. 接口级授权：平台接口隔离 + 权限码校验
-            AuthorizeEndpoint(httpContext, cacheData);
+            // 4. 接口级授权：平台接口隔离 + 权限码校验 + 按钮可见性
+            await AuthorizeEndpointAsync(httpContext, cacheData);
 
             // 刷新Redis Token有效期
             if (!isNewToken)
@@ -305,7 +306,7 @@ namespace BaseCore.Core.Middle
                     text = text["Bearer ".Length..].Trim();
                 }
 
-                return text.StartsWith(SysApiTokenService.TokenScheme, StringComparison.OrdinalIgnoreCase) ? text : null;
+                return text.StartsWith(ApiTokenContract.Scheme, StringComparison.OrdinalIgnoreCase) ? text : null;
             }
 
             var token = Normalize(request.Headers["X-Api-Token"].ToString());
@@ -329,7 +330,9 @@ namespace BaseCore.Core.Middle
         /// <remarks>
         /// 放行时必须显式把身份写进 <c>httpContext.User</c>，并对所有需求调用 <c>Succeed</c>：
         /// 外部系统没有登录会话，<c>context.User</c> 是匿名身份，直接返回会让授权中间件判成未认证。
-        /// 身份 = 「令牌所属租户 + 创建人」，这样租户数据隔离、审计字段、平台接口隔离都沿用现有逻辑。
+        /// 身份 = 「令牌所属租户 + 令牌绑定的运行账号」：业务表的 <c>CREATEDID/UPDATEDID</c>、
+        /// 数据范围、操作日志操作人全部落在这个账号上，而不是签发令牌的管理员（那是两件事）。
+        /// 没绑定运行账号的存量令牌回落到签发人（<c>CreatedId</c>），行为与历史一致。
         /// </remarks>
         private async Task<bool> TryAuthorizeApiTokenAsync(AuthorizationHandlerContext context, DefaultHttpContext httpContext)
         {
@@ -340,9 +343,9 @@ namespace BaseCore.Core.Middle
             }
 
             using var serviceScope = _serviceScopeFactory.CreateScope();
-            var tokenService = serviceScope.ServiceProvider.GetRequiredService<ISysApiTokenService>();
+            var apiTokens = serviceScope.ServiceProvider.GetRequiredService<IApiTokenAuthenticator>();
 
-            var info = await tokenService.ValidateTokenAsync(rawToken);
+            var info = await apiTokens.ValidateAsync(rawToken);
             if (info == null)
             {
                 // 明确 401：不要落到后面的「未提供访问令牌」，否则排查时会误以为是没带令牌
@@ -350,7 +353,7 @@ namespace BaseCore.Core.Middle
             }
 
             var ip = HttpContextHelper.RequestIpv4;
-            if (!SysApiTokenService.IsIpAllowed(info.AllowIps, ip))
+            if (!apiTokens.IsIpAllowed(info.AllowIps, ip))
             {
                 throw new AppFriendlyException("当前来源 IP 不在该 API Token 的允许列表内", StatusCodes.Status403Forbidden);
             }
@@ -359,7 +362,7 @@ namespace BaseCore.Core.Middle
             var controllerName = descriptor?.ControllerName ?? string.Empty;
             var actionName = descriptor?.ActionName ?? string.Empty;
 
-            if (descriptor != null && !SysApiTokenService.IsPathAllowed(info.Scopes, controllerName, actionName, httpContext.Request.Path))
+            if (descriptor != null && !apiTokens.IsPathAllowed(info.Scopes, controllerName, actionName, httpContext.Request.Path))
             {
                 throw new AppFriendlyException($"API Token 未被授权访问 {controllerName}:{actionName}", StatusCodes.Status403Forbidden);
             }
@@ -369,7 +372,7 @@ namespace BaseCore.Core.Middle
 
             // 「定时任务令牌」（Scopes 里带 job:*）：调度服务按任务配置的 URL 调接口，目标控制器前缀无法预判，
             // 所以放它越过下面的「平台接口双向隔离」；IP 白名单、到期、启用状态与租户隔离都照旧生效。
-            var isJobToken = SysApiTokenService.HasJobScope(info.Scopes);
+            var isJobToken = apiTokens.HasJobScope(info.Scopes);
 
             // 平台接口隔离：只有平台身份的令牌能访问 Plat* 控制器
             if (AppSettingsConfigHelper.UsePlatApiIsolation
@@ -391,10 +394,16 @@ namespace BaseCore.Core.Middle
                 throw new AppFriendlyException("平台 API Token 只能访问平台管理接口", StatusCodes.Status403Forbidden);
             }
 
+            // 调用身份 = 运行账号（令牌代表谁写数据）；存量令牌没绑定就回落到签发人。
+            // 注意不能直接用 CreatedId：那是「谁申请了令牌」，若把它当身份，业务表里就会写着管理员的名字。
+            var runUserId = info.UserId > 0 ? info.UserId : info.CreatedId;
             var claims = new List<System.Security.Claims.Claim>
             {
-                new(System.Security.Claims.ClaimTypes.NameIdentifier, info.CreatedId > 0 ? info.CreatedId.ToString() : "0"),
-                new(TokenEnum.UserId, info.CreatedId > 0 ? info.CreatedId.ToString() : "0"),
+                new(System.Security.Claims.ClaimTypes.NameIdentifier, runUserId > 0 ? runUserId.ToString() : "0"),
+                new(TokenEnum.UserId, runUserId > 0 ? runUserId.ToString() : "0"),
+                // 操作日志的「操作人/账号」取 ClaimTypes.Name：令牌调用时写成 token:{编码}，
+                // 这样日志里既能区分「人直接操作」和「令牌代表账号操作」，也不会再是空白。
+                new(System.Security.Claims.ClaimTypes.Name, $"token:{info.Code}"),
                 new(TokenEnum.TenantId, info.TenantId ?? string.Empty),
                 new(TokenEnum.IsPlatformUser, isPlatformToken ? "true" : "false"),
                 new("api_token", info.Code ?? string.Empty),
@@ -407,7 +416,7 @@ namespace BaseCore.Core.Middle
                 new System.Security.Claims.ClaimsIdentity(claims, "ApiToken"));
 
             // 调用统计（次数 + 最后使用时间）失败不影响业务调用
-            await tokenService.RecordUsageAsync(info.TokenId);
+            await apiTokens.RecordUsageAsync(info.TokenId);
 
             foreach (var requirement in context.Requirements)
             {
@@ -427,7 +436,7 @@ namespace BaseCore.Core.Middle
         /// 2）权限码校验——按 “控制器:动作”（如 sys_user:add）比对登录缓存中的权限集合。
         /// 说明：该方法依赖 UseRouting 在 UseAuthentication 之前执行，否则 GetEndpoint() 为空。
         /// </summary>
-        private static void AuthorizeEndpoint(DefaultHttpContext httpContext, LoginCacheDto cacheData)
+        private static async Task AuthorizeEndpointAsync(DefaultHttpContext httpContext, LoginCacheDto cacheData)
         {
             var descriptor = httpContext.GetEndpoint()?.Metadata.GetMetadata<ControllerActionDescriptor>();
             if (descriptor == null)
@@ -438,6 +447,11 @@ namespace BaseCore.Core.Middle
 
             var controllerName = descriptor.ControllerName ?? string.Empty;
             var actionName = descriptor.ActionName ?? string.Empty;
+
+            // 操作日志过滤器要按「本次请求命中的按钮」判断是否记录日志（菜单管理里的按钮开关），
+            // 这里先把解析出的权限码挂到 Items 上；超管/跳过校验的接口也要挂，否则超管关掉开关仍会记录。
+            var requiredCodes = ResolvePermissionCodes(controllerName, actionName);
+            httpContext.Items[BaseCore.Core.Filter.OperationLog.OperationLogFilter.PermissionCodesItemKey] = requiredCodes;
 
             // 4.1 平台接口隔离：租户令牌不允许访问平台管理接口，避免跨身份越权
             if (AppSettingsConfigHelper.UsePlatApiIsolation
@@ -453,6 +467,8 @@ namespace BaseCore.Core.Middle
 
             if (!AppSettingsConfigHelper.UsePermissionCodeCheck || cacheData.IsSuperAdmin)
             {
+                // 超管平时直通；「按钮是否可见」的关闭由 ButtonVisibilityFilter 在动作过滤器里兜（那里可以查库，
+                // 本方法所在的鉴权链路必须保持缓存只读，见 ArchitectureTests.Auth_pipeline_is_cache_only）。
                 return;
             }
 
@@ -461,7 +477,6 @@ namespace BaseCore.Core.Middle
                 return;
             }
 
-            var requiredCodes = ResolvePermissionCodes(controllerName, actionName);
             if (requiredCodes.Count == 0)
             {
                 // 无法按约定映射到权限码的动作（自定义动作名）不做拦截；
@@ -499,13 +514,19 @@ namespace BaseCore.Core.Middle
         /// </remarks>
         private static readonly Dictionary<string, string[]> CustomActionPermissions = new(StringComparer.OrdinalIgnoreCase)
         {
+            // 文件：租户页（/sys/file）与平台页（/plat/file）复用同一个 File 控制器，
+            // 菜单按钮编号都按「控制器名:动作」的规范口径（file:*），不再有 plat_file 别名。
             ["File.Upload"] = ["file:upload"],
             ["File.Download"] = ["file:download"],
+            ["File.List"] = ["file:list"],
+            ["File.Get"] = ["file:list"],
+            ["File.Del"] = ["file:del"],
             ["SysUser.ChangePassword"] = ["sys_user:upd"],
             // 读「某账号已分配的角色」是编辑表单 / 角色弹窗的辅助读取，按 list 校验，
             // 否则有修改权但没有“分配角色”权的管理员会打不开用户编辑表单。
             ["SysUser.GetRoles"] = ["sys_user:list"],
-            ["PlatUser.GetRoles"] = ["plat_admin:list"],
+            // 平台「管理员管理」页的控制器是 PlatUser，权限码因此是 plat_user:*
+            ["PlatUser.GetRoles"] = ["plat_user:list"],
             ["SysRolePermission.SaveAuthorizeMenus"] = ["sys_role:upd"],
             ["PlatRolePermission.SaveAuthorizeMenus"] = ["plat_role:upd"],
             ["UiDataTransfer.Template"] = ["sys_import_config:template"],
@@ -513,6 +534,14 @@ namespace BaseCore.Core.Middle
             ["UiDataTransfer.Import"] = ["sys_import_config:import"],
             ["SysNumberRule.Preview"] = ["sys_number_rule:preview"],
             ["SysNumberRule.Generate"] = ["sys_number_rule:generate"],
+            // 平台「流水号规则」页是独立控制器（PlatNumberRule），权限码 plat_number_rule:*，
+            // 与租户/模板租户那套 sys_number_rule:* 分开授权：同一个动作在两套页面上是两条登记。
+            ["PlatNumberRule.Preview"] = ["plat_number_rule:preview"],
+            ["PlatNumberRule.Generate"] = ["plat_number_rule:generate"],
+            // 流水号规则启停：与接口令牌同一口径，复用「修改」的权限码——能改规则的人就能启停，
+            // 不额外造 setstatus 按钮（停用只是不再取号，配置与历史号码都保留）。
+            ["SysNumberRule.SetStatus"] = ["sys_number_rule:upd"],
+            ["PlatNumberRule.SetStatus"] = ["plat_number_rule:upd"],
             // 接口令牌：启用/停用是给运维的应急处置，和「修改」同一个权限码；
             // 「生成编码」只是给弹窗填个建议值，按「申请」的权限码校验。
             ["SysApiToken.SetStatus"] = ["sys_api_token:upd"],
@@ -520,6 +549,9 @@ namespace BaseCore.Core.Middle
             // 定时任务：启停（SetStatus）按惯例会映射到 sys_job:upd，但界面把「启用/停用」当成独立按钮，
             // 所以两种权限码都认——只授 setstatus 也能启停，沿用「修改」权限的老角色同样可用。
             ["SysJob.SetStatus"] = ["sys_job:setstatus", "sys_job:upd"],
+            // 菜单启停：与定时任务同一口径，独立按钮独立权限码（没有 setstatus 授权的人看不到按钮）
+            ["SysMenu.SetStatus"] = ["sys_menu:setstatus"],
+            ["PlatMenu.SetStatus"] = ["plat_menu:setstatus"],
             ["SysJob.Trigger"] = ["sys_job:upd", "sys_job:add"],
             // 调度对接（UiJobReport）：调度服务用 job:* 令牌调用时根本不会走到权限码校验，
             // 这两条是给「人工用登录态调试」兜底的——没有任务权限的人不该能拉任务清单/伪造执行结果。
@@ -527,10 +559,20 @@ namespace BaseCore.Core.Middle
             ["UiJobReport.Report"] = ["sys_job:upd"],
             // 平台配置页：界面品牌 / 登录验证码 / 单点登录 三处写操作
             ["UiBranding.Save"] = ["plat_config:brand"],
+            // Logo 上传：平台配置页与租户配置页共用同一个接口（scope 由请求体区分，服务端再校验平台身份）
+            ["UiBranding.UploadLogo"] = ["plat_config:brand"],
+            ["UiBranding.UploadTenantLogo"] = ["sys_tenant_config:upd"],
+            ["UiBranding.ResetLogo"] = ["plat_config:brand"],
+            ["UiBranding.ResetTenantLogo"] = ["sys_tenant_config:upd"],
             // 租户配置页（租户管理员改本租户品牌）
             ["UiBranding.SaveTenant"] = ["sys_tenant_config:upd"],
             ["UiLoginSetting.Save"] = ["plat_config:login_captcha", "sys_tenant_config:upd"],
             ["UiTenantSetting.Save"] = ["plat_config:single_login", "sys_tenant_config:upd"],
+            // 打印预览开关：租户配置页与平台基础数据（模板租户 BASEDATA）共用同一张「功能开关」卡。
+            ["UiPrintSetting.Save"] = ["sys_tenant_config:upd", "sys_config:upd"],
+            // 定时任务运行时动作：立即执行沿用「改任务」的码，启停沿用 SetStatus 的码（与 SysJobController 一致）。
+            ["UiJobRuntime.Run"] = ["sys_job:upd"],
+            ["UiJobRuntime.Toggle"] = ["sys_job:setstatus"],
             // 设备单点登录（一台设备只允许登录一个账户）只有平台一个作用域，所以只认平台配置的权限码
             ["UiDeviceSingleLogin.Save"] = ["plat_config:device_single_login", "sys_config:upd"],
             // 默认密码 / JWT 超时：同一张卡片会出现在「系统配置」（sys_config:upd）、
@@ -544,22 +586,34 @@ namespace BaseCore.Core.Middle
             ["PlatTenant.InitBaseData"] = ["plat_tenant:upd"],
             // 租户改名：与列表上「修改」按钮同一个权限码
             ["PlatTenant.Rename"] = ["plat_tenant:upd"],
-            // 在线用户：平台页与租户页共用一个接口，列表/下线各认两套权限码（平台 plat_online:*，租户 sys_online:*）
-            ["UiOnlineUser.List"] = ["plat_online:list", "sys_online:list"],
-            ["UiOnlineUser.Offline"] = ["plat_online:kick", "sys_online:kick"],
+            // 在线用户：平台页与租户页共用一个接口，菜单按钮编号统一按控制器名（ui_online_user:list / :kick），
+            // 平台/租户只是各自挂一颗页签，权限码不再分叉。
+            ["UiOnlineUser.List"] = ["ui_online_user:list"],
+            ["UiOnlineUser.Offline"] = ["ui_online_user:kick"],
             // 垃圾站（软删除恢复）：Status / Restore / Purge / SetEnabled 都不在动词表里，
             // 不在这里登记就等于「接口完全不校验」——任何登录用户直接 POST 就能物理删数据、改开关。
-            // 这几个码没有菜单承载（垃圾站入口跟着每个网格页走，不适合按页面授），所以实际只有超管能过；
-            // 界面侧 EntityCrud 的 _canRecycle 用同一口径（session.IsSuperAdmin），两边保持一致。
-            ["UiRecycle.Status"] = ["ui_recycle:status"],
+            // 2026-11 起这几个码都有菜单承载（「系统配置」页签下的隐藏按钮 ui_recycle_*），角色可以授权。
+            //
+            // Status 只是装饰性的「开关开着没」：垃圾站入口本身按 ui_recycle:list 显隐
+            // （EntityCrud 的 _canRecycle / TreeDetailPanel 同一口径），能看见入口的人必须能读到开关，
+            // 否则表现就是「页面一打开就弹 403 未授权访问接口 ui_recycle:status」（TEST 账号实测）。
+            // 所以 Status 接受 list / setenabled / status 任一命中，别把网格页和配置页逼成同一个精确授权。
+            ["UiRecycle.Status"] = ["ui_recycle:list", "ui_recycle:setenabled", "ui_recycle:status"],
             ["UiRecycle.List"] = ["ui_recycle:list"],
             ["UiRecycle.Restore"] = ["ui_recycle:restore"],
             ["UiRecycle.Purge"] = ["ui_recycle:purge"],
             ["UiRecycle.SetEnabled"] = ["ui_recycle:setenabled"],
+            // 导出只读、但走的是 POST（文件流），也不在动词约定里，同样显式登记
+            ["UiRecycle.Export"] = ["ui_recycle:export"],
             // 读取类动作没有约定动词前缀（Load/Tree/MyMenus/Regenerate/Files...），
             // 在 Lenient 下它们「不校验」，切 Strict 后会回落成「控制器:动作蛇形」并被拦死，
             // 非超管打开页面就 403。这里按动作对应的页面补上 list/upd 码。
             ["UiDataTransfer.Configs"] = ["sys_import_config:list"],
+            // 消息模板页的「归属租户」下拉：只读，跟随模板列表的查看权限
+            ["UiMessageTemplate.Tenants"] = ["ui_message_template:list"],
+            // 平台「定时任务 / 任务执行日志」的「归属」下拉：只读，跟随各自列表的查看权限
+            ["PlatJob.Tenants"] = ["plat_job:list"],
+            ["PlatJobLog.Tenants"] = ["plat_job_log:list"],
             ["UiSecuritySetting.Load"] = ["sys_config:list", "plat_config:brand"],
             ["UiLogRetention.Load"] = ["sys_config:list", "plat_config:brand"],
             ["UiDeviceSingleLogin.Load"] = ["sys_config:list", "plat_config:brand"],
@@ -569,17 +623,65 @@ namespace BaseCore.Core.Middle
             ["SysApiToken.Regenerate"] = ["sys_api_token:regenerate"],
             ["SysApiToken.Apis"] = ["sys_api_token:list"],
             ["SysApiToken.SuggestCode"] = ["sys_api_token:add"],
+            // 令牌界面的「运行账号」下拉与绑定：候选清单三个按钮（申请 / 修改 / 查看）都可能用到，
+            // 绑定本身是一次「修改」——改的是令牌调用时的执行身份，与改授权范围同级。
+            ["SysApiToken.Users"] = ["sys_api_token:add", "sys_api_token:upd", "sys_api_token:list"],
+            ["SysApiToken.SetRunUser"] = ["sys_api_token:upd"],
+            ["PlatApiToken.Users"] = ["plat_api_token:add", "plat_api_token:upd", "plat_api_token:list"],
+            ["PlatApiToken.SetRunUser"] = ["plat_api_token:upd"],
             ["PlatMenu.Tree"] = ["plat_menu:list"],
-            ["PlatMenu.MyMenus"] = ["plat_menu:list"],
-            ["SysMenu.MyMenus"] = ["sys_menu:list"],
             ["SysMenu.JsonToObj"] = ["sys_menu:list"],
             ["PlatRolePermission.AuthorizeMenus"] = ["plat_role:list"],
             ["SysRolePermission.AuthorizeMenus"] = ["sys_role:list"],
             ["PlatTenant.Audit"] = ["plat_tenant:audit"],
-            ["PlatUser.AssignRoles"] = ["plat_admin:upd"],
-            ["SysDbConnection.Test"] = ["sys_db_connection:upd"],
+            ["PlatUser.AssignRoles"] = ["plat_user:upd"],
+            // 数据库连接：同一个控制器既服务租户页（/sys/db-connection）又服务平台页（/plat/basedata/db-connection），
+            // 菜单按钮编号统一成控制器口径 sys_db_connection:*（原来的 plat_db_connection:* 别名已废止）。
+            // 「测试连接」是平台页独有的按钮（sys_db_connection:test）；租户页没有这颗按钮，仍按修改权限校验。
+            ["SysDbConnection.List"] = ["sys_db_connection:list"],
+            ["SysDbConnection.Get"] = ["sys_db_connection:list"],
+            ["SysDbConnection.Add"] = ["sys_db_connection:add"],
+            ["SysDbConnection.Upd"] = ["sys_db_connection:upd"],
+            ["SysDbConnection.Upds"] = ["sys_db_connection:upd"],
+            ["SysDbConnection.Dels"] = ["sys_db_connection:del"],
+            ["SysDbConnection.Test"] = ["sys_db_connection:test", "sys_db_connection:upd"],
             ["SysUser.Names"] = ["sys_user:list"],
             ["File.Stream"] = ["file:download"],
+            // 打印服务：模板 CRUD 的动词推导出来就是 sys_print_template:*，与菜单按钮一致，不需要登记；
+            // 这里只登记不在动词表里的动作（ByCode / Copy）。PrintHost 用 print:* 接口令牌调用时
+            // 根本不走权限码校验，这几条是给「登录态人工调试」兜底。
+            ["SysPrintTemplate.ByCode"] = ["sys_print_template:list"],
+            // 复制本质上是一次「新增」：按新增权限码校验，只读用户不能复制出可写模板
+            ["SysPrintTemplate.Copy"] = ["sys_print_template:add"],
+            // 打印任务：外部系统调 Invoke 入队、打印终端 Claim/Complete，都属于「发起/处理打印」，
+            // 按控制器口径挂在 print_job:add 上；列表按 print_job:list。
+            // 备选码 sys_print_template:list：打印工作台（/print、/design）本身就是「打印模板」菜单打开的，
+            // 能看模板列表的人就该能打——而 print_job:* / print_barcode:* / print_log:add 这些动作
+            // 没有任何菜单按钮承载，管理员压根没地方授权，普通角色（如访客）会全部 403。
+            ["PrintJob.Invoke"] = ["print_job:add", "sys_print_template:list"],
+            ["PrintJob.InvokeBatch"] = ["print_job:add", "sys_print_template:list"],
+            ["PrintJob.List"] = ["print_job:list", "sys_print_template:list"],
+            ["PrintJob.Pending"] = ["print_job:add", "sys_print_template:list"],
+            ["PrintJob.Claim"] = ["print_job:add", "sys_print_template:list"],
+            ["PrintJob.Complete"] = ["print_job:add", "sys_print_template:list"],
+            ["PrintJob.Cancel"] = ["print_job:add", "sys_print_template:list"],
+            // 打印日志：List 的动词推导就是 print_log:list，不需要登记；
+            // Write 是打印服务页面（浏览器里点了打印/预览）回填动作日志用，按「新增」口径。
+            ["PrintLog.Write"] = ["print_log:add", "sys_print_template:list"],
+            // 操作日志 / 平台操作日志 / 平台令牌日志：菜单按钮编号与控制器推导码已经统一
+            // （sys_operation_log / plat_operation_log / plat_api_access_log），
+            // 动词推导即可命中，这里不再需要短编码映射（老库的短编码由 DBInit 的迁移改名）。
+            // 条码渲染：设计器/预览时由 &lt;img src&gt; 直接取图，属于只读能力，按控制器口径走 list。
+            // 备选码 sys_print_template:list 同上面「能看模板的人就能打」：print_barcode:list 没有菜单按钮承载，
+            // 不挂备选码时非超管打开 `/design` 或 `/print` 的二维码/条码就是一张破图（接口 403）。
+            ["PrintBarcode.Svg"] = ["print_barcode:list", "sys_print_template:list"],
+            ["PrintBarcode.Render"] = ["print_barcode:list", "sys_print_template:list"],
+            // CPCL 指令测试：把浏览器生成的指令留档到文件管理，能看模板列表的人即可自测
+            ["UiPrintCpcl.Test"] = ["sys_print_template:list"],
+            // 消息中心（模板/订阅/渠道/日志/站内信/外部发信）的语义动作不写在这里：
+            // 它们由 BaseCore.Messaging 自己的 MessageCenterServiceCollectionExtensions.RegisterPermissionCodes()
+            // 登记到 PermissionMapRegistry（模块自治，Core 不需要知道业务模块的动作名）。
+            // 同理，凡是「页面上有按钮」的动作都靠动词推导或菜单按钮承载，不再集中堆在这张表里。
         };
 
         /// <summary>
@@ -589,10 +691,17 @@ namespace BaseCore.Core.Middle
         /// <c>UiGrid</c>（网格列宽/偏好）、<c>UiQueryPref</c>（查询偏好）、<c>UiDict</c>（字典下拉）
         /// 是每个登录用户都要用的自服务接口，没有对应的管理菜单可授权；Strict 模式下必须有明确出口，
         /// 否则普通角色连表格都渲染不出来。**仍然要求登录**（<see cref="JwtHandler"/> 只放行权限码校验）。
+        /// <para>
+        /// <c>UiProfile</c>（顶栏「个人信息」：读自己的资料 / 保存昵称邮箱手机号头像 / 自助改密）同理——
+        /// 每个登录账号都要能改自己的资料，而请求体里没有“改谁”，服务只用令牌里的用户 ID 定位行。
+        /// </para>
         /// </remarks>
         private static readonly HashSet<string> SelfServiceControllers = new(StringComparer.OrdinalIgnoreCase)
         {
-            "UiGrid", "UiQueryPref", "UiDict",
+            "UiGrid", "UiQueryPref", "UiDict", "UiProfile",
+            // 个人头像上传：文件以 BizType=avatar 落库并写回当前用户那一行，
+            // 普通账号没有 file:upload 权限也得能换自己的头像，所以整类免校验。
+            "UiAvatar",
         };
 
         /// <summary>
@@ -603,8 +712,23 @@ namespace BaseCore.Core.Middle
             "UiBranding.Load", "UiBranding.LoadTenant",
             "UiLoginSetting.Load",
             "UiTenantSetting.Load", "UiTenantSetting.IsSingleLoginEnabledAsync",
+            // 消息中心顶栏通知栏与「我的消息」：每个登录用户都要拉自己的未读数、点开时标已读，
+            // 这些接口只操作当前登录用户自己的数据（服务内部按 HttpContextHelper.UserId 过滤），
+            // 没有对应的管理菜单可授权；管理面（模板/订阅/渠道/日志）仍走 UiMessage* 的权限码。
+            "UiMessage.List", "UiMessage.UnreadCount", "UiMessage.MarkRead", "UiMessage.MarkAllRead", "UiMessage.Dels",
+            // 打印服务页面（BaseCore.PrintHost）读「打印预览」开关：能打开打印页的登录用户都要读，
+            // 这些账号通常没有 sys_tenant_config:upd；Save 仍在 CustomActionPermissions 里按权限码校验。
+            "UiPrintSetting.Load",
             "Ui.SessionAlive",
             "ExtAppTicket.Create",
+            // 导航菜单是「我的菜单」：后台外壳（含登录时拉一次导航树）每个登录用户都要读，
+            // 内容本来就只含本人被授权的菜单。挂到 plat_menu:list / sys_menu:list 上会让
+            // 「没有菜单管理权限」的普通账号连后台都进不去（403 → 外壳误判会话失效，一直弹重新登录）。
+            "PlatMenu.MyMenus", "SysMenu.MyMenus",
+            // 「编号规则」候选：后台所有网格的「列设置 → 编号规则」下拉都要读它（只用来选一个编码），
+            // 属于界面公用查询，没有对应的管理菜单可单独授权。管理页（SysNumberRule）的
+            // add/upd/del 以及 Preview/Generate 仍然各要各的权限码。
+            "SysNumberRule.List",
         };
 
         /// <summary>
@@ -717,42 +841,10 @@ namespace BaseCore.Core.Middle
         }
 
         /// <summary>
-        /// 动作名前缀 → 权限码动作类别（按前缀长度倒序，保证 <c>Update</c> 先于 <c>Upd</c>、<c>Delete</c> 先于 <c>Del</c>）
+        /// 动作名前缀 → 权限码动作类别：映射表与推导规则收口在 <see cref="PermissionCodeRules"/>，
+        /// 与「接口令牌授权范围」清单共用一份，避免界面显示的码和这里校验的码不一致。
         /// </summary>
-        /// <remarks>
-        /// 旧实现是<b>精确匹配</b>一张动词表：<c>GetByIds</c>、<c>UpdStatus</c>、<c>FindByName</c> 这种
-        /// 「动词 + 后缀」的写法全部落空，返回 null 等于<b>接口完全不校验权限</b>（fail-open）。
-        /// 这里改成前缀匹配：只要动作以约定的动词开头就归到对应类别，覆盖 <c>Export</c> 之外的绝大多数命名。
-        /// 仍然推导不出来的（业务语义动作），见 <see cref="BuildPermissionCode"/> 里的 Lenient/Strict 分支。
-        /// </remarks>
-        private static readonly (string Prefix, string Verb)[] ActionVerbPrefixes =
-            new (string Prefix, string Verb)[]
-            {
-                ("Get", "list"),
-                ("Find", "list"),
-                ("Fetch", "list"),
-                ("Query", "list"),
-                ("List", "list"),
-                ("Page", "list"),
-                ("Add", "add"),
-                ("Create", "add"),
-                ("Insert", "add"),
-                ("Submit", "add"),
-                ("Import", "add"),
-                ("Upd", "upd"),
-                ("Update", "upd"),
-                ("Modify", "upd"),
-                ("Save", "upd"),
-                ("Set", "upd"),
-                ("Sync", "upd"),
-                ("Del", "del"),
-                ("Delete", "del"),
-                ("Remove", "del"),
-                ("Purge", "del"),
-                ("Clear", "del"),
-            }
-            .OrderByDescending(x => x.Prefix.Length)
-            .ToArray();
+        private static (string Prefix, string Verb)[] ActionVerbPrefixes => PermissionCodeRules.ActionVerbPrefixes;
 
         /// <summary>
         /// 按约定把控制器+动作映射为权限码：“蛇形(控制器名):动作类别”
@@ -765,47 +857,41 @@ namespace BaseCore.Core.Middle
                 return null;
             }
 
-            var controller = ToSnakeCase(controllerName);
-
-            foreach (var (prefix, verb) in ActionVerbPrefixes)
+            var byVerb = PermissionCodeRules.TryBuildByVerb(controllerName, actionName);
+            if (!string.IsNullOrWhiteSpace(byVerb))
             {
-                if (actionName.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-                {
-                    return $"{controller}:{verb}";
-                }
+                return byVerb;
             }
 
             // 推导不出来：
             //   Lenient（默认）= 历史行为，不校验（宁可少拦，避免升级后存量按钮集体 403）；
             //   Strict        = 返回稳定编码「控制器:动作蛇形」，界面上可以按它授权（fail-closed）。
-            return BaseCoreRuntime.IsPermissionStrict ? $"{controller}:{ToSnakeCase(actionName)}" : null;
+            return BaseCoreRuntime.IsPermissionStrict ? PermissionCodeRules.BuildStrict(controllerName, actionName) : null;
         }
 
         /// <summary>
         /// 大驼峰/帕斯卡命名转蛇形：SysUser → sys_user，SysUserPermission → sys_user_permission
         /// </summary>
-        private static string ToSnakeCase(string name)
-        {
-            var builder = new StringBuilder(name.Length + 8);
-            for (var i = 0; i < name.Length; i++)
-            {
-                var current = name[i];
-                if (char.IsUpper(current))
-                {
-                    if (i > 0)
-                    {
-                        builder.Append('_');
-                    }
+        private static string ToSnakeCase(string name) => PermissionCodeRules.ToSnakeCase(name);
 
-                    builder.Append(char.ToLowerInvariant(current));
-                }
-                else
-                {
-                    builder.Append(current);
-                }
+        /// <summary>
+        /// 供「接口令牌授权范围」清单显示：这个控制器动作在鉴权时会校验哪些权限码（第一个为主码）。
+        /// </summary>
+        /// <remarks>
+        /// 走的是与鉴权完全相同的解析顺序（免校验 → 运行期注册表 → 内置语义映射 → 动词推导），
+        /// 所以清单里显示的权限码就是真正会拦人的那个；取不到（免校验/Shadow 下无法推导）时回落 Strict 码。
+        /// </remarks>
+        public static IReadOnlyList<string> ResolvePermissionCodesFor(string controllerName, string actionName)
+        {
+            var codes = ResolvePermissionCodes(controllerName, actionName);
+            if (codes.Count > 0)
+            {
+                return codes;
             }
 
-            return builder.ToString();
+            return IsPermissionExempt(controllerName, actionName)
+                ? Array.Empty<string>()
+                : new[] { PermissionCodeRules.BuildStrict(controllerName, actionName) };
         }
 
         #endregion

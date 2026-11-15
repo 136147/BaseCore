@@ -62,7 +62,7 @@ namespace BaseCore.Biz.Application.Controller
         /// 可授权的平台接口清单（只有 <c>Plat*</c> 控制器）
         /// </summary>
         [HttpPost]
-        public async Task<List<SysApiScopeItem>> Apis()
+        public async Task<List<SysApiScopeGroupDto>> Apis()
         {
             return await ISysApiTokenService.GetAvailableApisAsync();
         }
@@ -119,6 +119,24 @@ namespace BaseCore.Biz.Application.Controller
         public async Task<bool> SetStatus(SysApiTokenSetStatusRequest data)
         {
             return await ISysApiTokenService.SetStatusAsync(data.Id, data.Enabled);
+        }
+
+        /// <summary>
+        /// 可绑定的运行账号（令牌界面「运行账号」下拉；平台令牌只列平台用户，租户令牌只列本租户用户）
+        /// </summary>
+        [HttpPost]
+        public async Task<List<SysApiTokenUserOptionDto>> Users()
+        {
+            return await ISysApiTokenService.GetRunUserOptionsAsync();
+        }
+
+        /// <summary>
+        /// 绑定 / 解绑运行账号：填了就以该账号身份调接口，留空 = 沿用签发人
+        /// </summary>
+        [HttpPost]
+        public async Task<bool> SetRunUser(SysApiTokenSetRunUserRequest data)
+        {
+            return await ISysApiTokenService.SetRunUserAsync(data.Id, data.RunUserCode);
         }
 
         /// <summary>
