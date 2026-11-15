@@ -1,0 +1,21 @@
+{
+  "Logging": {
+    "LogLevel": {
+      "Default": "Information",
+      "Microsoft.AspNetCore": "Warning"
+    }
+  },
+  "PrintHost": {
+    "Enabled": false,
+    "AutoStart": false,
+    "Launch": false,
+    "LaunchFolder": "Print",
+    "Urls": "http://127.0.0.1:5399",
+    "PublicUrl": "http://127.0.0.1:5399",
+    "BaseCoreBaseUrl": "http://127.0.0.1:5199",
+    "JwtFile": "jwt.json",
+    "PollSeconds": 5,
+    "PendingBatchSize": 20,
+    "RequestTimeoutSeconds": 30
+  }
+}

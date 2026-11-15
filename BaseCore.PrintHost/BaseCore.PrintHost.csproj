@@ -1,0 +1,51 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);1591</NoWarn>
+    <RootNamespace>BaseCore.PrintHost</RootNamespace>
+    <AssemblyName>BaseCore.PrintHost</AssemblyName>
+    <UserSecretsId>basecore-printhost</UserSecretsId>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!--
+      只为一个用途保留：它传递引用 System.IdentityModel.Tokens.Jwt / Microsoft.IdentityModel.Tokens，
+      PrintHostJwtValidator 直接用到这些类型（验签 BaseCore 签发的 JWT）。宿主已不注册 JwtBearer 处理器，
+      令牌校验全部在 PrintHostAuthMiddleware + PrintHostJwtValidator 里完成。
+      （本仓库的 Directory.Packages.props 没有 IdentityModel 相关条目，不能改成直接引子包。）
+    -->
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 页面外壳不放到 wwwroot：避免被 StaticWebAssets 收进任何静态资源清单。
+         /print、/design 已改为 Razor 组件页（Components/Pages），这里只剩登录页这一份纯 HTML，
+         由 PrintHostEndpoints 读盘返回。 -->
+    <None Update="Pages\*.html">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+
+  <ItemGroup>
+    <!--
+      jwt.json 由 Web SDK 默认的 **/*.json（Content, PreserveNewest）规则复制到输出目录。
+      这里显式禁掉「发布复制」：BaseCore 通过 BaseCore.Core 也会往发布目录放同名 jwt.json，
+      两份不同来源的同名文件会让 BaseCore 的 dotnet publish 撞 NETSDK1152。
+      独立发布 PrintHost 时的复制由下面的 PrintHostCopyJwtToPublishDir 目标补回来。
+    -->
+    <Content Update="jwt.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>Never</CopyToPublishDirectory>
+    </Content>
+  </ItemGroup>
+
+  <Target Name="PrintHostCopyJwtToPublishDir" AfterTargets="Publish" Condition="Exists('$(MSBuildProjectDirectory)\jwt.json')">
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\jwt.json" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
+  </Target>
+
+</Project>

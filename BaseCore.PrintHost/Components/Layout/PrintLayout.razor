@@ -1,0 +1,75 @@
+@inherits LayoutComponentBase
+@inject NavigationManager Navigation
+@* 打印服务两页共用的外壳：页头只在本服务内导航（不再挂后台管理入口），内容由 @Body 注入，右下角是 Toast 容器。
+
+   「打印模板」(/print) 与「模板设计器」(/design) 是同一个工作台的两个页签，外观只能有一套：
+   页签的选中态按当前路由算（打印 → 第一颗、设计 → 第二颗），打 is-active + aria-current="page"。
+   不要改回「两颗一样灰的链接」——那样点进去看不出自己站在哪一页（这就是之前的毛病）。
+   样式在 wwwroot/print.css 的「工作台页签」小节，别在页面里另写。 *@
+
+@{
+    var relativePath = Navigation.ToBaseRelativePath(Navigation.Uri);
+    var cutIndex = relativePath.IndexOfAny(new[] { '?', '#' });
+    if (cutIndex >= 0)
+    {
+        relativePath = relativePath[..cutIndex];
+    }
+
+    var currentPath = "/" + relativePath.Trim();
+    var isPrintView = currentPath.StartsWith("/print", StringComparison.OrdinalIgnoreCase);
+    var isDesignView = currentPath.StartsWith("/design", StringComparison.OrdinalIgnoreCase);
+}
+
+<div class="bc-print-shell">
+    <header class="bc-print-head">
+        <div class="bc-print-brand">
+            <span class="bc-print-logo">🖨</span>
+            <div>
+                <h1>打印服务</h1>
+                <p>模板设计、参数填报与网页预览打印</p>
+            </div>
+        </div>
+        <nav class="bc-print-nav" aria-label="打印服务工作台">
+            <div class="bc-print-tabs">
+                <a href="/print" class="bc-print-nav-item @(isPrintView ? "is-active" : string.Empty)"
+                   aria-current="@(isPrintView ? "page" : null)" data-enhance-nav="false">
+                    <span class="bc-print-nav-icon" aria-hidden="true">▤</span>
+                    <span>打印模板</span>
+                </a>
+                <a href="/design" class="bc-print-nav-item @(isDesignView ? "is-active" : string.Empty)"
+                   aria-current="@(isDesignView ? "page" : null)" data-enhance-nav="false">
+                    <span class="bc-print-nav-icon" aria-hidden="true">✎</span>
+                    <span>模板设计器</span>
+                </a>
+            </div>
+        </nav>
+        <div class="bc-print-user">
+            @* 只有平台身份（可见全部租户）才显示：选定的「数据租户」决定列表/新增/复制/删除/设计作用在哪个租户
+               （服务端写 bc_printhost_tenant Cookie，代理接口带 X-Print-Tenant）。租户身份下由脚本隐藏。 *@
+            <select id="printTenantSelect" class="form-select form-select-sm" title="数据租户（平台身份）" hidden></select>
+            <span id="printUserText">—</span>
+            <button type="button" class="btn btn-outline-secondary btn-sm" id="printLogoutBtn">退出登录</button>
+        </div>
+    </header>
+    <main class="bc-print-main">
+        @Body
+    </main>
+    @* 退出登录确认弹窗：嵌入后台 iframe 时 sandbox 没有 allow-modals，window.confirm 会被浏览器静默忽略
+       （直接返回 false，表现为「点了没反应」），所以确认必须用页面内遮罩；
+       由 wwwroot/print-shell.js 的 bcPrintShell.confirm() 显示并回 true/false。 *@
+    <div class="bc-modal-mask" id="printConfirmMask">
+        <div class="bc-modal bc-print-modal" role="dialog" aria-modal="true" aria-labelledby="printConfirmTitle">
+            <div class="bc-modal-head">
+                <div>
+                    <h3 id="printConfirmTitle">退出登录</h3>
+                    <p class="bc-print-modal-sub" id="printConfirmText">退出后需要重新登录，确定退出吗？</p>
+                </div>
+            </div>
+            <div class="bc-modal-foot">
+                <button type="button" class="btn btn-outline-secondary" id="printConfirmCancel">取消</button>
+                <button type="button" class="btn btn-primary" id="printConfirmOk">确定退出</button>
+            </div>
+        </div>
+    </div>
+    <div class="bc-job-toast-wrap" id="printToastWrap"></div>
+</div>

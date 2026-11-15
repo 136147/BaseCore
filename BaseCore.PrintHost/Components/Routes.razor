@@ -1,0 +1,14 @@
+@namespace BaseCore.PrintHost.Components
+@* 打印宿主只有两个页面（/print、/design），都是静态 SSR + 页面内 JS 交互：
+   这里不加 AuthorizeRouteView，登录态由 PrintHostAuthMiddleware 与 ticket.js 负责。 *@
+<Router AppAssembly="typeof(Routes).Assembly">
+    <Found Context="routeData">
+        <RouteView RouteData="routeData" DefaultLayout="typeof(PrintLayout)" />
+        <FocusOnNavigate RouteData="routeData" Selector="h1" />
+    </Found>
+    <NotFound>
+        <LayoutView Layout="typeof(PrintLayout)">
+            <p class="bc-muted">页面不存在：打印服务只提供「打印模板」（/print）与「模板设计器」（/design）两页。</p>
+        </LayoutView>
+    </NotFound>
+</Router>

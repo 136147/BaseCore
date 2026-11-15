@@ -1,0 +1,358 @@
+@page "/design"
+<PageTitle>模板设计器 · 打印服务</PageTitle>
+
+<div id="designApp" class="bc-design-layout">
+    <section class="bc-print-card bc-design-card">
+        <div class="bc-print-toolbar bc-design-toolbar">
+            <div class="bc-design-meta">
+                <label class="bc-print-field">
+                    <span>编码</span>
+                    <input type="text" class="form-control" id="designCode" maxlength="20" placeholder="如 SALE_ORDER" />
+                </label>
+                <label class="bc-print-field">
+                    <span>名称</span>
+                    <input type="text" class="form-control" id="designName" maxlength="20" placeholder="如 销售单" />
+                </label>
+                <label class="bc-print-field">
+                    <span>分类</span>
+                    <input type="text" class="form-control" id="designCategory" maxlength="50" placeholder="如 销售" />
+                </label>
+                @* 模板类型：同一份 .rtpf 既能走浏览器 window.print（网页打印），也能转 CPCL 指令走蓝牙打印机。
+                   设计时只是存一个类型标记，真正的差异在打印环节（网页打印按纸张出图，蓝牙打印转点阵指令）。 *@
+                <label class="bc-print-field">
+                    <span>模板类型</span>
+                    <select class="form-select" id="designTemplateType">
+                        <option value="0" selected>网页打印（PC）</option>
+                        <option value="1">蓝牙打印（CPCL）</option>
+                    </select>
+                </label>
+            </div>
+            <div class="bc-print-tools bc-design-tools">
+                <a class="btn btn-outline-secondary bc-design-back" href="/print" data-enhance-nav="false">返回列表</a>
+                <button type="button" class="btn btn-outline-secondary bc-design-exit" id="designExitBtn" title="关闭本页并回到后台管理">返回系统</button>
+                <span class="bc-design-sep" aria-hidden="true"></span>
+                @* 撤销/重做：历史只记模板结构（.rtpf 的 elements/page/params），不记网格开关这类看图偏好 *@
+                <button type="button" class="btn btn-outline-secondary" id="designUndoBtn" title="撤销（Ctrl+Z）" disabled>撤销</button>
+                <button type="button" class="btn btn-outline-secondary" id="designRedoBtn" title="重做（Ctrl+Y / Ctrl+Shift+Z）" disabled>重做</button>
+                <span class="bc-design-sep" aria-hidden="true"></span>
+                <button type="button" class="btn btn-outline-secondary bc-design-toggle is-on" id="designGridBtn" aria-pressed="true" title="显示 5mm 网格">网格</button>
+                <span class="bc-design-sep" aria-hidden="true"></span>
+                @* 画布缩放：默认「适应整页」——按当前纸面和可视区自动算比例；看不清字号时切「适应宽度」
+                    （只铺满横向，纵向靠滚动），或 ± 手动调、按住 Ctrl 滚轮缩放。
+                    「整页 / 宽度」是两档自动档，任选一档后换纸张/改窗口会自动重算；手动调比例则两档都灭。
+                    缩放只作用在 #designPage 上（CSS zoom），元素坐标始终是毫米，保存内容不受影响。 *@
+                <span class="bc-design-zoom">
+                    <button type="button" class="btn btn-outline-secondary" id="designZoomOut" title="缩小（Ctrl + 滚轮）">－</button>
+                    <span class="bc-design-zoom-text" id="designZoomText" title="当前缩放比例">100%</span>
+                    <button type="button" class="btn btn-outline-secondary" id="designZoomIn" title="放大（Ctrl + 滚轮）">＋</button>
+                    <button type="button" class="btn btn-outline-secondary bc-design-toggle is-on" id="designZoomFit" aria-pressed="true" title="自动适应整页：整张纸完整显示在画布内">适应整页</button>
+                    <button type="button" class="btn btn-outline-secondary bc-design-toggle" id="designZoomWidth" aria-pressed="false" title="自动适应宽度：纸面横向铺满画布，纵向超出部分靠滚动">适应宽度</button>
+                </span>
+                <span class="bc-design-sep" aria-hidden="true"></span>
+                <button type="button" class="btn btn-outline-secondary" id="designPageSetupBtn" title="纸张尺寸与页边距">页面设置</button>
+                <button type="button" class="btn btn-outline-secondary" id="designParamsBtn" title="打印前弹窗要收集的参数">参数定义</button>
+                <button type="button" class="btn btn-outline-secondary" id="designPreviewBtn" title="用默认参数渲染当前模板">预览</button>
+                <button type="button" class="btn btn-primary" id="designSaveBtn">保存模板</button>
+            </div>
+        </div>
+
+        <div class="bc-design-body">
+            <aside class="bc-design-palette">
+                <div class="bc-design-palette-group">
+                    <h4 class="bc-design-palette-title"><span class="bc-design-group-dot" data-tone="text"></span>文本</h4>
+                    <div class="bc-design-palette-grid">
+                        <button type="button" class="bc-design-palette-item" data-add="text" draggable="true" title="文本：拖到画布上的目标位置，或点一下按默认位置新增">
+                            <i class="bc-design-glyph" aria-hidden="true">T</i><span class="bc-design-name">文本</span>
+                        </button>
+                    </div>
+                </div>
+
+                <div class="bc-design-palette-group">
+                    <h4 class="bc-design-palette-title"><span class="bc-design-group-dot" data-tone="data"></span>数据</h4>
+                    <div class="bc-design-palette-grid">
+                        <button type="button" class="bc-design-palette-item" data-add="field" draggable="true" title="字段：绑定一个模板参数">
+                            <i class="bc-design-glyph" aria-hidden="true">{}</i><span class="bc-design-name">字段</span>
+                        </button>
+                        <button type="button" class="bc-design-palette-item" data-add="table" draggable="true" title="表格：按数据源分页重复">
+                            <i class="bc-design-glyph" aria-hidden="true">▦</i><span class="bc-design-name">表格</span>
+                        </button>
+                    </div>
+                </div>
+
+                <div class="bc-design-palette-group">
+                    <h4 class="bc-design-palette-title"><span class="bc-design-group-dot" data-tone="shape"></span>图形</h4>
+                    <div class="bc-design-palette-grid">
+                        <button type="button" class="bc-design-palette-item" data-add="image" draggable="true" title="图片：绑定图片地址或参数">
+                            <i class="bc-design-glyph" aria-hidden="true">▧</i><span class="bc-design-name">图片</span>
+                        </button>
+                        <button type="button" class="bc-design-palette-item" data-add="qrcode" draggable="true" title="二维码：内容里可用 {参数名}">
+                            <i class="bc-design-glyph" aria-hidden="true">▩</i><span class="bc-design-name">二维码</span>
+                        </button>
+                        <button type="button" class="bc-design-palette-item" data-add="barcode" draggable="true" title="条形码：内容里可用 {参数名}">
+                            <i class="bc-design-glyph" aria-hidden="true">‖</i><span class="bc-design-name">条形码</span>
+                        </button>
+                    </div>
+                </div>
+
+                <div class="bc-design-palette-group">
+                    <h4 class="bc-design-palette-title"><span class="bc-design-group-dot" data-tone="layout"></span>布局</h4>
+                    <div class="bc-design-palette-grid">
+                        <button type="button" class="bc-design-palette-item" data-add="line" draggable="true" title="线条：水平分隔线">
+                            <i class="bc-design-glyph" aria-hidden="true">—</i><span class="bc-design-name">线条</span>
+                        </button>
+                        <button type="button" class="bc-design-palette-item" data-add="rect" draggable="true" title="矩形：边框或色块">
+                            <i class="bc-design-glyph" aria-hidden="true">▭</i><span class="bc-design-name">矩形</span>
+                        </button>
+                        <button type="button" class="bc-design-palette-item" data-add="pageinfo" draggable="true" title="页码：第 N 页 / 共 N 页">
+                            <i class="bc-design-glyph" aria-hidden="true">#</i><span class="bc-design-name">页码</span>
+                        </button>
+                    </div>
+                </div>
+
+                <div class="bc-design-palette-group">
+                    <h4 class="bc-design-palette-title">参数</h4>
+                    <div class="bc-design-params" id="designParamList"></div>
+                </div>
+
+                <p class="bc-design-tip">点按钮按默认位置新增，或把按钮拖到画布上目标位置松手；画布上拖动元素移动，八个手柄调整大小；
+                    按住 Ctrl/⌘ 点元素可多选，空白处拖动框选，右键打开对齐/层级/复制菜单；方向键微调，Delete 删除。</p>
+            </aside>
+
+            <div class="bc-design-stage-wrap">
+                @* 坐标标尺：调版式时要能直接读出「这个元素在纸面哪个位置」，不能只靠右侧属性面板的输入框。
+                   横尺贴上沿、竖尺贴左沿，刻度按毫米、以纸面左上角为原点，跟着纸面滚动/缩放重画（canvas 绘制，
+                   比几十个 DOM 刻度节点轻）；左上角格子标单位，左下角读数跟指针走，纸外一律显示「—」。
+                   尺子是看图辅助：不写进 .rtpf，也不进历史与 dirty。 *@
+                <div class="bc-design-ruler-corner" aria-hidden="true">mm</div>
+                <div class="bc-design-ruler bc-design-ruler-h" id="designRulerH" title="横向坐标（毫米），纸面左边缘为 0">
+                    <canvas class="bc-design-ruler-canvas" aria-hidden="true"></canvas>
+                    <i class="bc-design-ruler-band" id="designRulerHBand"></i>
+                    <i class="bc-design-ruler-cursor" id="designRulerHCursor"></i>
+                </div>
+                <div class="bc-design-ruler bc-design-ruler-v" id="designRulerV" title="纵向坐标（毫米），纸面上边缘为 0">
+                    <canvas class="bc-design-ruler-canvas" aria-hidden="true"></canvas>
+                    <i class="bc-design-ruler-band" id="designRulerVBand"></i>
+                    <i class="bc-design-ruler-cursor" id="designRulerVCursor"></i>
+                </div>
+                <div class="bc-design-stage" id="designStage">
+                    <div class="bc-design-page" id="designPage"></div>
+                </div>
+                <div class="bc-design-coords" id="designCoords" title="指针在纸面上的毫米坐标（纸面左上角为 0,0）">
+                    <span class="bc-design-coords-axis">X</span><b id="designCoordX">—</b>
+                    <span class="bc-design-coords-axis">Y</span><b id="designCoordY">—</b>
+                    <span class="bc-design-coords-unit">mm</span>
+                </div>
+                @* 右下角缩略图：整页缩略 + 当前可视区域框。拖动缩略图平移画布，滚轮缩放/改纸张时自动更新。 *@
+                <div class="bc-design-minimap" id="designMinimap" title="拖动缩略图移动画布可视区">
+                    <div class="bc-design-minimap-sheet" id="designMinimapSheet">
+                        <div class="bc-design-minimap-view" id="designMinimapView"></div>
+                    </div>
+                </div>
+
+                @* 底部快捷条：选中元素后才出现（has-selection / has-multi 由 designer.js 的 syncQuickbar 切）。
+                   按钮只带 data-cmd，行为集中在 designer.js 的 COMMANDS 表里，加按钮不用再写事件。
+                   单选时对齐的是「可打印区」，多选时对齐选中集的包围盒。 *@
+                <div class="bc-design-quickbar" id="designQuickbar" aria-hidden="true">
+                    <span class="bc-design-quickbar-info" id="designSelectionText">未选中元素</span>
+                    <span class="bc-design-sep" aria-hidden="true"></span>
+                    <button type="button" class="bc-design-quick" data-cmd="align-left" data-need="single" title="左对齐：多选时以第一个选中的元素为准">左对齐</button>
+                    <button type="button" class="bc-design-quick" data-cmd="align-hcenter" data-need="single" title="水平居中：以纸面为准，每个元素各自摆到水平正中">水平居中</button>
+                    <button type="button" class="bc-design-quick" data-cmd="align-right" data-need="single" title="右对齐：多选时以第一个选中的元素为准">右对齐</button>
+                    <span class="bc-design-sep" aria-hidden="true"></span>
+                    <button type="button" class="bc-design-quick" data-cmd="align-top" data-need="single" title="顶对齐：多选时以第一个选中的元素为准">顶对齐</button>
+                    <button type="button" class="bc-design-quick" data-cmd="align-vcenter" data-need="single" title="垂直居中：以纸面为准，每个元素各自摆到垂直正中">垂直居中</button>
+                    <button type="button" class="bc-design-quick" data-cmd="align-bottom" data-need="single" title="底对齐：多选时以第一个选中的元素为准">底对齐</button>
+                    <span class="bc-design-sep" aria-hidden="true"></span>
+                    <button type="button" class="bc-design-quick" data-cmd="distribute-h" data-need="multi" title="水平方向等间距（至少 3 个元素）">水平等距</button>
+                    <button type="button" class="bc-design-quick" data-cmd="distribute-v" data-need="multi" title="垂直方向等间距（至少 3 个元素）">垂直等距</button>
+                    <button type="button" class="bc-design-quick" data-cmd="same-size" data-need="multi" title="以第一个选中的元素为准，统一宽高">同大小</button>
+                    <span class="bc-design-sep" aria-hidden="true"></span>
+                    <button type="button" class="bc-design-quick" data-cmd="front" data-need="single" title="置于顶层">置顶</button>
+                    <button type="button" class="bc-design-quick" data-cmd="back" data-need="single" title="置于底层">置底</button>
+                    <span class="bc-design-sep" aria-hidden="true"></span>
+                    <button type="button" class="bc-design-quick" data-cmd="duplicate" data-need="single" title="再制一份（Ctrl+D）">再制</button>
+                    <button type="button" class="bc-design-quick bc-design-quick-danger" data-cmd="delete" data-need="single" title="删除（Delete）">删除</button>
+                </div>
+            </div>
+
+            <aside class="bc-design-props">
+                <h4>属性</h4>
+                <div id="designProps">
+                    <p class="bc-design-tip">未选中元素。点击画布上的元素后可在这里调整坐标、尺寸、字体与内容。</p>
+                </div>
+            </aside>
+        </div>
+
+                <div class="bc-modal-mask" id="designPageMask">
+            <div class="bc-modal bc-print-modal">
+                <div class="bc-modal-head">
+                    <div><h3>页面设置</h3><p class="bc-print-modal-sub">单位毫米；默认 B5 横向 250×176</p></div>
+                    <button type="button" class="bc-modal-x" id="designPageClose">×</button>
+                </div>
+                <div class="bc-modal-body">
+                    <div class="bc-print-form">
+                        <label class="bc-print-field"><span>纸张（预设）</span>
+                            <select class="form-select" id="designPagePreset">
+                                <optgroup label="常用纸张">
+                                    <option value="250x176">B5 横向 250×176（默认）</option>
+                                    <option value="176x250">B5 纵向 176×250</option>
+                                    <option value="210x297">A4 纵向 210×297</option>
+                                    <option value="297x210">A4 横向 297×210</option>
+                                    <option value="148x210">A5 纵向 148×210</option>
+                                    <option value="105x148">A6 纵向 105×148</option>
+                                    <option value="241x140">241×140（针式）</option>
+                                </optgroup>
+                                @* 条码/标签纸常用规格（宽×高 mm）：卷筒热敏标签的主流尺寸，
+                                   快递面单 100×150（4×6 英寸）、100×180，货架/商品标 100×80 / 80×60 / 60×40，
+                                   小价签 50×30 / 40×30 / 30×20。改这里要同步 rtpf-render.js 的 PAGE_PRESETS，
+                                   否则按尺寸反查预设名会落到「自定义」。 *@
+                                <optgroup label="条码标签纸（宽×高）">
+                                    <option value="100x150">100×150 快递面单（4×6 英寸）</option>
+                                    <option value="100x180">100×180 快递面单（大）</option>
+                                    <option value="100x100">100×100 方标</option>
+                                    <option value="100x80">100×80 条码标签</option>
+                                    <option value="80x60">80×60 条码标签</option>
+                                    <option value="70x50">70×50 条码标签</option>
+                                    <option value="60x40">60×40 条码标签</option>
+                                    <option value="50x30">50×30 条码标签</option>
+                                    <option value="50x20">50×20 条码标签</option>
+                                    <option value="40x30">40×30 条码标签</option>
+                                    <option value="40x20">40×20 条码标签</option>
+                                    <option value="30x20">30×20 价签</option>
+                                    <option value="30x15">30×15 价签</option>
+                                </optgroup>
+                                <optgroup label="其它">
+                                    <option value="custom">自定义</option>
+                                </optgroup>
+                            </select>
+                        </label>
+                        <label class="bc-print-field"><span>宽度 mm</span><input type="number" class="form-control" id="designPageWidth" min="10" max="600" /></label>
+                        <label class="bc-print-field"><span>高度 mm</span><input type="number" class="form-control" id="designPageHeight" min="10" max="1000" /></label>
+                        <label class="bc-print-field"><span>上边距</span><input type="number" class="form-control" id="designPageMt" min="0" max="50" /></label>
+                        <label class="bc-print-field"><span>下边距</span><input type="number" class="form-control" id="designPageMb" min="0" max="50" /></label>
+                        <label class="bc-print-field"><span>左边距</span><input type="number" class="form-control" id="designPageMl" min="0" max="50" /></label>
+                        <label class="bc-print-field"><span>右边距</span><input type="number" class="form-control" id="designPageMr" min="0" max="50" /></label>
+                    </div>
+                </div>
+                <div class="bc-modal-foot">
+                    <button type="button" class="btn btn-outline-secondary" id="designPageCancel">取消</button>
+                    <button type="button" class="btn btn-primary" id="designPageOk">应用</button>
+                </div>
+            </div>
+        </div>
+
+                <div class="bc-modal-mask" id="designParamsMask">
+            <div class="bc-modal bc-print-modal bc-print-modal-wide">
+                <div class="bc-modal-head">
+                    <div><h3>参数定义</h3><p class="bc-print-modal-sub">打印前弹窗按这里定义生成表单；模板正文用 {{参数名}} 取值</p></div>
+                    <button type="button" class="bc-modal-x" id="designParamsClose">×</button>
+                </div>
+                <div class="bc-modal-body">
+                    <div class="bc-table-wrap bc-print-table-wrap">
+                        <table class="table table-sm table-hover bc-table bc-print-table">
+                            <thead>
+                                <tr><th style="width:18%">参数名</th><th style="width:20%">显示名称</th><th style="width:12%">类型</th><th style="width:32%">默认值</th><th style="width:8%">必填</th><th style="width:10%"></th></tr>
+                            </thead>
+                            <tbody id="designParamsTbody"></tbody>
+                        </table>
+                    </div>
+                    <button type="button" class="btn btn-outline-secondary btn-sm" id="designParamsAdd">+ 添加参数</button>
+                </div>
+                <div class="bc-modal-foot">
+                    <button type="button" class="btn btn-outline-secondary" id="designParamsCancel">取消</button>
+                    <button type="button" class="btn btn-primary" id="designParamsOk">确定</button>
+                </div>
+            </div>
+        </div>
+
+        @* 默认值的「多行查看 / 编辑」小窗：参数定义表里的默认值只有一格宽，JSON 数组那种长值看不全；
+           这里给一个 40vh 高的 textarea（值多行显示、可全选复制粘贴），确定后写回表格那一格。 *@
+        <div class="bc-modal-mask" id="designParamTextMask">
+            <div class="bc-modal bc-print-modal">
+                <div class="bc-modal-head">
+                    <div><h3 id="designParamTextTitle">默认值</h3><p class="bc-print-modal-sub">多行文本，可直接复制粘贴；确定后写回表格里的默认值。</p></div>
+                    <button type="button" class="bc-modal-x" id="designParamTextClose" aria-label="关闭">×</button>
+                </div>
+                <div class="bc-modal-body">
+                    <textarea class="form-control bc-param-textarea" id="designParamTextArea" spellcheck="false" placeholder="留空表示没有默认值"></textarea>
+                </div>
+                <div class="bc-modal-foot">
+                    <button type="button" class="btn btn-outline-secondary" id="designParamTextCancel">取消</button>
+                    <button type="button" class="btn btn-primary" id="designParamTextOk">确定</button>
+                </div>
+            </div>
+        </div>
+
+                <div class="bc-modal-mask" id="designPreviewMask">
+            <div class="bc-modal bc-print-preview-modal">
+                <div class="bc-modal-head">
+                    <div><h3>预览</h3><p class="bc-print-modal-sub">用默认参数渲染当前模板</p></div>
+                    <button type="button" class="bc-modal-x" id="designPreviewClose">×</button>
+                </div>
+                <div class="bc-modal-body bc-print-preview-body">
+                    @* 缩放工具条：默认「适应整页」，看不清字时可切「适应宽度 / 100%」或按 ± 步进，
+                       放大后滚动由 .bc-print-preview-stage 的 overflow:auto 承担（打印前内联 zoom 会被清掉）。 *@
+                    <div class="bc-print-preview-tools">
+                        <span class="bc-print-copies">
+                            <button type="button" class="btn btn-sm btn-outline-secondary" id="designPreviewZoomOut" title="缩小">－</button>
+                            <span id="designPreviewZoomText">适应宽度</span>
+                            <button type="button" class="btn btn-sm btn-outline-secondary" id="designPreviewZoomIn" title="放大">＋</button>
+                        </span>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" id="designPreviewZoomFit">适应整页</button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" id="designPreviewZoomWidth">适应宽度</button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" id="designPreviewZoomActual">100%</button>
+                        <span class="bc-print-preview-hint" id="designPreviewHint"></span>
+                    </div>
+                    <div class="bc-print-preview-stage" id="designPreviewStage"></div>
+                </div>
+                <div class="bc-modal-foot">
+                    <button type="button" class="btn btn-outline-secondary" id="designPreviewCancel">关闭</button>
+                    <button type="button" class="btn btn-primary" id="designPreviewPrint">打印</button>
+                </div>
+            </div>
+        </div>
+
+        @* 离开确认（「返回系统」/「返回列表」/浏览器关闭前的兜底）：用自己的弹窗，不用浏览器的
+           beforeunload 系统对话框。「保存并离开」先存再关；「不保存离开」也只关本页，
+           改动同时留在本机草稿里，下次打开设计器可以恢复。 *@
+        <div class="bc-modal-mask" id="designLeaveMask">
+            <div class="bc-modal bc-print-modal">
+                <div class="bc-modal-head">
+                    <div><h3 id="designLeaveTitle">离开前要保存吗？</h3><p class="bc-print-modal-sub" id="designLeaveSub">当前模板还有未保存的修改。</p></div>
+                    <button type="button" class="bc-modal-x" id="designLeaveClose" aria-label="关闭">×</button>
+                </div>
+                <div class="bc-modal-body">
+                    <p class="bc-design-tip" id="designLeaveBody">选择「不保存离开」后，这次的改动会留在本机草稿里，下次打开可以恢复。</p>
+                </div>
+                <div class="bc-modal-foot">
+                    <button type="button" class="btn btn-outline-secondary" id="designLeaveCancel">取消</button>
+                    <button type="button" class="btn btn-outline-danger" id="designLeaveDiscard">不保存离开</button>
+                    <button type="button" class="btn btn-primary" id="designLeaveSave">保存并离开</button>
+                </div>
+            </div>
+        </div>
+
+        @* 草稿恢复：上次没保存就关掉页面时，这里提示是不是接着上次的改动 *@
+        <div class="bc-modal-mask" id="designDraftMask">
+            <div class="bc-modal bc-print-modal">
+                <div class="bc-modal-head">
+                    <div><h3>发现未保存的草稿</h3><p class="bc-print-modal-sub" id="designDraftSub">上次离开设计器时还有没保存的改动。</p></div>
+                    <button type="button" class="bc-modal-x" id="designDraftClose" aria-label="关闭">×</button>
+                </div>
+                <div class="bc-modal-body">
+                    <p class="bc-design-tip">恢复会用草稿覆盖当前画布；草稿只存在这台电脑的浏览器里，不会写库。</p>
+                </div>
+                <div class="bc-modal-foot">
+                    <button type="button" class="btn btn-outline-secondary" id="designDraftCloseBtn">丢弃草稿</button>
+                    <button type="button" class="btn btn-primary" id="designDraftRestore">恢复草稿</button>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    @* 画布右键菜单：内容由 designer.js 的 openContextMenu 现填（按选中情况裁剪菜单项），
+       容器常驻在布局里，只切 .show，不每次重建节点，位置也才好量。 *@
+    <div class="bc-design-menu" id="designContextMenu" role="menu" aria-hidden="true"></div>
+</div>
+    
+<script src="/designer.js" defer></script>

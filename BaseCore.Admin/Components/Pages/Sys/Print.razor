@@ -1,0 +1,205 @@
+@page "/admin/sys/print"
+@inject UiApiClient Api
+@inject IConfiguration Configuration
+@inject IJSRuntime JS
+@inject UiToastService Toast
+
+@* 打印模板：网格维护元数据（编码/名称/分类/参数定义），正文 .rtpf 在打印服务的网页设计器里编辑。
+   操作列的「设计」「预览打印」按一次性票据跳到 BaseCore.PrintHost —— 那边是独立站点，
+   设计界面不显示退出登录等后台操作，票据只能兑换一次、绑定目标站点来源。
+   「新增模板」也不再弹后台表单：直接跳设计器（new=1）建模板，票据里带着当前用户的 JWT，
+   保存时 BaseCore 的 Add 接口按令牌自动写创建人。 *@
+<EntityCrud @ref="_crud"
+            Title="打印模板"
+            Description="SYS_PRINT_TEMPLATE 元数据；正文 .rtpf 由打印服务的网页设计器生成。新增模板直接进设计器，改完在那边保存即可。"
+            Controller="SysPrintTemplate"
+            Entity="SysPrintTemplate"
+            PermissionPrefix="sys_print_template"
+            SearchField="code"
+            SearchPlaceholder="按编码模糊查询（列头筛选可查名称/分类/标题/类型）"
+            DeleteAction="Dels"
+            PageSize="20"
+            Fields="@Columns"
+            FormFields="@FormColumns"
+            Hidden="@HiddenColumns"
+            AddText="新增模板"
+            OnAddClick="OpenNewTemplateAsync"
+            RowActions="@Actions" />
+
+@code {
+    private EntityCrud? _crud;
+
+    /// <summary>列表列（不含正文，正文可能几十 KB，列表不带）</summary>
+    private static readonly string[] Columns =
+    {
+        "code|编码", "name|名称", "category|分类", "title|标题",
+        // 类型列用字典：列表显示「网页打印 / 蓝牙打印」，表头筛选行也是同一个字典下拉（不会再出现数字 0/1）
+        "templateType|类型|select|||||dict:PRINT_TEMPLATE_TYPE",
+        "version|版本", "fileSize|文件大小", "createdTime|创建时间"
+    };
+
+    /// <summary>新增/编辑表单字段</summary>
+    private static readonly string[] FormColumns =
+    {
+        "code|编码", "name|名称", "category|分类", "title|标题",
+        // 类型下拉走数据字典 PRINT_TEMPLATE_TYPE（新增模板在打印服务设计器里，那里也有同样的下拉）
+        "templateType|类型|select||required||dict:PRINT_TEMPLATE_TYPE",
+        "paramsDef|参数定义|textarea", "remark|备注"
+    };
+
+    /// <summary>列表不展示的列（正文与文件句柄由服务端维护）</summary>
+    private static readonly string[] HiddenColumns =
+    {
+        "paramsDef", "content", "fileId", "fileKey"
+    };
+
+    /// <summary>打印服务站点地址（与菜单/应用配置同源，取不到回落到本机 5399）</summary>
+    private string PrintHostBase
+    {
+        get
+        {
+            var configured = Configuration["PrintHost:PublicUrl"];
+            if (string.IsNullOrWhiteSpace(configured))
+            {
+                return "http://127.0.0.1:5399";
+            }
+
+            return configured.Trim().TrimEnd('/');
+        }
+    }
+
+    /// <summary>操作列：设计（打开独立设计界面）/ 预览打印 / 复制</summary>
+    private RenderFragment<Dictionary<string, JsonElement>> Actions => row =>
+        @<div class="bc-row-actions">
+            <button type="button" class="btn btn-sm btn-outline-primary"
+                    @onclick="() => OpenAsync(row, true)">设计</button>
+            <button type="button" class="btn btn-sm btn-outline-secondary"
+                    @onclick="() => OpenAsync(row, false)">预览打印</button>
+            <button type="button" class="btn btn-sm btn-outline-secondary"
+                    @onclick="() => CopyTemplateAsync(row)">复制</button>
+        </div>;
+
+    /// <summary>
+    /// 复制模板：服务端克隆元数据 + 正文并另存一份 .rtpf 文件，新编码由服务端生成（源编码 + 4 位随机）。
+    /// </summary>
+    private async Task CopyTemplateAsync(Dictionary<string, JsonElement> row)
+    {
+        if (!row.TryGetValue("code", out var codeValue))
+        {
+            Toast.Show("这一行没有模板编码，无法复制。", UiToastLevel.Info, 3);
+            return;
+        }
+
+        var code = UiFieldCatalog.RawOf(codeValue);
+        if (string.IsNullOrWhiteSpace(code))
+        {
+            Toast.Show("这一行没有模板编码，无法复制。", UiToastLevel.Info, 3);
+            return;
+        }
+
+        // 平台管理员能看到所有租户的行：把行的 tenantId 一并提交，服务端才不会按 Code 命中别的租户的同名模板
+        var tenantId = row.TryGetValue("tenantId", out var tenantValue) ? UiFieldCatalog.RawOf(tenantValue) : null;
+        var result = await Api.PostAsync<JsonElement>("/api/SysPrintTemplate/Copy", new { code, tenantId });
+        if (!result.Succeeded)
+        {
+            Toast.Show(string.IsNullOrWhiteSpace(result.Message) ? "复制模板失败，请稍后重试。" : result.Message,
+                UiToastLevel.Danger, 4);
+            return;
+        }
+
+        var newCode = string.Empty;
+        if (result.Data.ValueKind == JsonValueKind.Object
+            && result.Data.TryGetProperty("code", out var newCodeValue))
+        {
+            newCode = UiFieldCatalog.RawOf(newCodeValue);
+        }
+
+        Toast.Show(string.IsNullOrWhiteSpace(newCode) ? "模板已复制。" : $"模板已复制：{newCode}", UiToastLevel.Success, 3);
+        if (_crud is not null)
+        {
+            await _crud.RefreshAsync();
+        }
+    }
+
+    /// <summary>
+    /// 「新增模板」：不弹后台表单，直接打开打印服务的设计器（new=1），由设计器里填编码/名称后保存。
+    /// </summary>
+    /// <remarks>
+    /// 保存链路是「设计器 → PrintHost /api/print/templates/save → 转发到 BaseCore /api/SysPrintTemplate/Add」，
+    /// PrintCoreProxy 会把本页会话的 Bearer 令牌原样带过去，所以 <c>CreatedId</c> 由服务端按令牌自动写，
+    /// 前端不需要（也不该）自己传创建人。
+    /// </remarks>
+    private async Task OpenNewTemplateAsync()
+    {
+        var ticket = await CreateTicketAsync();
+        if (ticket is null)
+        {
+            return;
+        }
+
+        var url = PrintHostBase + "/design?new=1&ticket=" + Uri.EscapeDataString(ticket) + "&embed=1";
+        await JS.InvokeVoidAsync("open", url, "_blank");
+    }
+
+    /// <summary>申请打印服务的一次性票据（60 秒有效、只能用一次、绑定目标站点来源）</summary>
+    private async Task<string?> CreateTicketAsync()
+    {
+        var ticketResult = await Api.PostAsync<ExtAppTicketCreateResult>("/api/ExtAppTicket/Create", new
+        {
+            appCode = "printhost",
+            menuCode = "sys_print_template"
+        });
+
+        if (!ticketResult.Succeeded || ticketResult.Data is null || string.IsNullOrWhiteSpace(ticketResult.Data.Ticket))
+        {
+            Toast.Show(string.IsNullOrWhiteSpace(ticketResult.Message) ? "申请打印服务票据失败，请稍后重试。" : ticketResult.Message,
+                UiToastLevel.Danger, 4);
+            return null;
+        }
+
+        return ticketResult.Data.Ticket;
+    }
+
+    /// <summary>
+    /// 申请一次性票据并打开打印服务页面。
+    /// </summary>
+    /// <param name="row">网格行（必须有 code）</param>
+    /// <param name="designer">true = 模板设计器（embed=1，隐藏页头/退出登录）；false = 预览打印</param>
+    private async Task OpenAsync(Dictionary<string, JsonElement> row, bool designer)
+    {
+        if (!row.TryGetValue("code", out var codeValue))
+        {
+            Toast.Show("这一行没有模板编码，无法打开打印服务。", UiToastLevel.Info, 3);
+            return;
+        }
+
+        var code = UiFieldCatalog.RawOf(codeValue);
+        if (string.IsNullOrWhiteSpace(code))
+        {
+            Toast.Show("这一行没有模板编码，无法打开打印服务。", UiToastLevel.Info, 3);
+            return;
+        }
+
+        // 票据 60 秒内有效、只能兑换一次，并且绑定目标站点来源：外部页面必须由浏览器直连兑换
+        var ticket = await CreateTicketAsync();
+        if (ticket is null)
+        {
+            return;
+        }
+
+        var query = "?code=" + Uri.EscapeDataString(code) + "&ticket=" + Uri.EscapeDataString(ticket);
+        // 平台身份进打印服务时，这一行的租户就是「工作租户」：列表/保存/复制/删除都收窄到它，
+        // 否则平台令牌没有租户过滤，会把所有租户的模板混在一起（打印服务端会记住这个 tenant）。
+        var tenantId = row.TryGetValue("tenantId", out var tenantValue) ? UiFieldCatalog.RawOf(tenantValue) : string.Empty;
+        if (!string.IsNullOrWhiteSpace(tenantId))
+        {
+            query += "&tenant=" + Uri.EscapeDataString(tenantId);
+        }
+
+        var url = designer
+            ? PrintHostBase + "/design" + query + "&embed=1"
+            : PrintHostBase + "/print" + query + "&preview=1&embed=1";
+
+        await JS.InvokeVoidAsync("open", url, "_blank");
+    }
+}

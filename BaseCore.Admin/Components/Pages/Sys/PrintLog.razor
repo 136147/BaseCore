@@ -1,0 +1,37 @@
+@page "/admin/sys/print-log"
+
+<PageTitle>打印日志</PageTitle>
+
+@* 只读页：日志由打印链路自己写（外部接口 invoke/claim/cancel，打印服务页面 preview/print/fail），
+   后台既不新增也不改，所以三个开关一起关掉——放出来只会让人误以为可以补录。 *@
+<EntityCrud Title="打印日志"
+            Description="打印链路两段都留痕：外部系统调 PrintJob/Invoke 生成任务、打印终端认领/取消；用户在预览窗口里点预览或打印也会回填。按动作（invoke/claim/print/preview/cancel/fail）区分，一条日志只记一件已经发生过的事。"
+            Controller="PrintLog"
+            Entity="SysPrintLog"
+            PermissionPrefix="print_log"
+            SearchField="templateCode"
+            SearchPlaceholder="按模板编码查询"
+            PageSize="20"
+            AllowCreate="false"
+            AllowEdit="false"
+            AllowDelete="false"
+            Fields="@Columns" />
+
+@code {
+    /// <summary>
+    /// 表格列：字段名与 SysPrintLog / SysPrintLogOutDto 严格同名（camelCase）。
+    /// </summary>
+    /// <remarks>
+    /// <c>action</c> / <c>success</c> 是库里的原始列（动作英文码 + 布尔结果），列规格带 <c>dict:</c>：
+    /// 单元格按字典显示中文、表头查询行出同一份下拉，服务端拿到的仍是 <c>invoke</c> 这类稳定英文码，
+    /// 所以不再需要 <c>actionText</c> / <c>resultText</c> 两个计算属性。
+    /// <c>params</c>（打印参数 JSON 原文）不出列，需要复盘时按任务号查库。
+    /// </remarks>
+    private static readonly string[] Columns =
+    {
+        "taskNo|任务号", "templateCode|模板编码", "templateTitle|模板名称",
+        "action|动作|select|||||dict:PRINT_LOG_ACTION", "copies|份数", "source|来源",
+        "userName|操作人", "clientIp|客户端 IP",
+        "success|结果|select|||||dict:PRINT_LOG_RESULT", "message|说明", "createdTime|时间"
+    };
+}

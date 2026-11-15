@@ -1,0 +1,241 @@
+@page "/print"
+<PageTitle>打印模板 · 打印服务</PageTitle>
+
+<div id="printApp" class="bc-print-page">
+    @* 预览模式（从后台「预览打印」或 /print?code=…&preview=1 进来）只保留一条窄横幅：
+       模板列表、查询条、分页、待打印任务都不显示，页面直接进入「填参数 → 预览 → 打印」。
+       判定与开关都在 print-page.js（给 <html> 打 data-print-preview="1"），CSS 见 print.css。 *@
+    <div class="bc-print-preview-banner" id="printPreviewBanner">
+        <span class="bc-print-preview-banner-title" id="printPreviewBannerText">预览打印</span>
+        <span class="bc-print-preview-banner-hint">填好参数点「生成预览」，确认无误后直接打印；打印完成可关闭本页。</span>
+        <button type="button" class="btn btn-outline-secondary btn-sm" id="printPreviewModeExit">关闭页面</button>
+    </div>
+
+    <section class="bc-print-card bc-print-list-card">
+        <div class="bc-print-toolbar bc-toolbar">
+            <div class="bc-print-search">
+                <input type="text" id="printKeyword" class="form-control" placeholder="编码 / 名称 / 分类" />
+                <select id="printCategory" class="form-select">
+                    <option value="">全部分类</option>
+                </select>
+                <select id="printType" class="form-select" title="按模板类型筛选">
+                    <option value="">全部类型</option>
+                    <option value="0">网页打印</option>
+                    <option value="1">蓝牙打印</option>
+                </select>
+                <button type="button" class="btn btn-primary" id="printQueryBtn">查询</button>
+                <button type="button" class="btn btn-outline-secondary" id="printResetBtn">重置</button>
+            </div>
+            <div class="bc-print-tools">
+                <label class="bc-print-check" title="开启后定时拉取外部调用产生的待打印任务，自动弹预览">
+                    <input type="checkbox" id="printAutoPoll" checked />
+                    <span>自动接单</span>
+                </label>
+                <button type="button" class="btn btn-outline-secondary" id="printTasksBtn">待打印任务</button>
+                <button type="button" class="btn btn-outline-secondary" id="printLogsBtn">打印日志</button>
+                <button type="button" class="btn btn-outline-secondary" id="printImportBtn">导入 .rtpf</button>
+                <input type="file" id="printImportFile" accept=".rtpf,application/json" hidden />
+                <a class="btn btn-success" href="/design" data-enhance-nav="false">+ 新建模板</a>
+            </div>
+        </div>
+
+        <div class="bc-table-wrap bc-print-table-wrap">
+            <table class="table table-sm table-hover bc-table bc-print-table">
+                <thead>
+                    <tr>
+                        <th style="width:13%">编码</th>
+                        <th style="width:17%">名称</th>
+                        <th style="width:10%">分类</th>
+                        <th style="width:8%">类型</th>
+                        <th style="width:6%">参数</th>
+                        <th style="width:6%">版本</th>
+                        <th style="width:14%">更新时间</th>
+                        <!-- 蓝牙模板有 6 颗按钮（多一颗「CPCL 自测」），26% 会被裁掉，给到 26% 并允许换行 -->
+                        <th class="bc-col-actions bc-print-col-actions" style="width:26%">操作</th>
+                    </tr>
+                </thead>
+                <tbody id="printTbody">
+                    <tr><td colspan="8" class="bc-print-empty-cell">正在加载…</td></tr>
+                </tbody>
+            </table>
+        </div>
+
+        <div class="bc-pager bc-print-pager">
+            <span class="bc-muted" id="printTotalText">共 0 条</span>
+            <label class="bc-page-size bc-print-page-size">
+                <span>每页</span>
+                <select id="printPageSize" class="form-select">
+                    <option value="10">10</option>
+                    <option value="15" selected>15</option>
+                    <option value="30">30</option>
+                    <option value="100">100</option>
+                    <option value="200">200</option>
+                </select>
+            </label>
+            <span class="bc-print-pager-btns">
+                <button type="button" class="btn btn-outline-secondary btn-sm" id="printPrevBtn" disabled>上一页</button>
+                <span class="bc-muted" id="printPageInfo">1 / 1</span>
+                <button type="button" class="btn btn-outline-secondary btn-sm" id="printNextBtn" disabled>下一页</button>
+            </span>
+        </div>
+    </section>
+
+        <div class="bc-modal-mask" id="printParamsMask">
+        <div class="bc-modal bc-print-modal">
+            <div class="bc-modal-head">
+                <div>
+                    <h3 id="printParamsTitle">填写打印参数</h3>
+                    <p class="bc-print-modal-sub" id="printParamsSub"></p>
+                </div>
+                <button type="button" class="bc-modal-x" id="printParamsClose" aria-label="关闭">×</button>
+            </div>
+            <div class="bc-modal-body">
+                <div class="bc-print-form" id="printParamsForm"></div>
+            </div>
+            <div class="bc-modal-foot">
+                <button type="button" class="btn btn-outline-secondary" id="printParamsCancel">取消</button>
+                <button type="button" class="btn btn-primary" id="printParamsOk">生成预览</button>
+            </div>
+        </div>
+    </div>
+
+        <div class="bc-modal-mask" id="printPreviewMask">
+        <div class="bc-modal bc-print-preview-modal">
+            <div class="bc-modal-head">
+                <div>
+                    <h3 id="printPreviewTitle">打印预览</h3>
+                    <p class="bc-print-modal-sub" id="printPreviewSub"></p>
+                </div>
+                <button type="button" class="bc-modal-x" id="printPreviewClose" aria-label="关闭">×</button>
+            </div>
+            <div class="bc-modal-body bc-print-preview-body">
+                <div class="bc-print-preview-tools">
+                    <label class="bc-print-copies">份数 <input type="number" class="form-control" id="printCopies" min="1" max="99" value="1" /></label>
+                    @* 预览缩放：多页 A4 缩到整页时字很小，用这几颗按钮放大看细节
+                       （class 沿用设计器预览工具条那套，打印/存 PDF 仍按真实毫米走） *@
+                    <span class="bc-print-copies">
+                        <button type="button" class="btn btn-sm btn-outline-secondary" id="printPreviewZoomOut" title="缩小">－</button>
+                        <span id="printPreviewZoomText">适应宽度</span>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" id="printPreviewZoomIn" title="放大">＋</button>
+                    </span>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" id="printPreviewZoomFit">适应整页</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" id="printPreviewZoomWidth">适应宽度</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" id="printPreviewZoomActual">100%</button>
+                    <span class="bc-print-preview-hint" id="printPreviewHint"></span>
+                    <button type="button" class="btn btn-outline-secondary" id="printPreviewBluetooth" hidden
+                            title="把当前模板转成 CPCL 指令，通过 Web Bluetooth 发到标签打印机">蓝牙打印</button>
+                    <button type="button" class="btn btn-outline-secondary" id="printPreviewCpcl" hidden
+                            title="把本次要发给蓝牙打印机的 CPCL 指令上传到文件管理，便于逐条核对指令是否正确">留档 CPCL</button>
+                    <button type="button" class="btn btn-primary" id="printPreviewPrint">打印</button>
+                </div>
+                <div class="bc-print-preview-stage" id="printPreviewStage"></div>
+            </div>
+            <div class="bc-modal-foot">
+                <button type="button" class="btn btn-outline-secondary" id="printPreviewCancel">关闭</button>
+                <button type="button" class="btn btn-primary" id="printPreviewDone">确认打印完成</button>
+            </div>
+        </div>
+    </div>
+
+        <div class="bc-modal-mask" id="printTaskMask">
+        <div class="bc-modal bc-print-task-modal">
+            <div class="bc-modal-head">
+                <div>
+                    <h3>待打印任务</h3>
+                    <p class="bc-print-modal-sub">外部系统调用 <code>/api/PrintJob/Invoke</code> 生成，认领后在浏览器里预览并打印。</p>
+                </div>
+                <button type="button" class="bc-modal-x" id="printTaskClose" aria-label="关闭">×</button>
+            </div>
+            <div class="bc-modal-body">
+                <div class="bc-table-wrap bc-print-table-wrap">
+                    <table class="table table-sm table-hover bc-table bc-print-table">
+                        <thead>
+                            <tr>
+                                <th style="width:18%">任务号</th>
+                                <th style="width:16%">模板</th>
+                                <th style="width:24%">参数</th>
+                                <th style="width:14%">来源</th>
+                                <th style="width:7%">份数</th>
+                                <th style="width:16%">提交时间</th>
+                                <th style="width:10%">操作</th>
+                            </tr>
+                        </thead>
+                        <tbody id="printTaskTbody">
+                            <tr><td colspan="7" class="bc-print-empty-cell">正在加载…</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+            <div class="bc-modal-foot">
+                <button type="button" class="btn btn-outline-secondary" id="printTaskRefresh">刷新</button>
+                <button type="button" class="btn btn-outline-secondary" id="printTaskCancel">关闭</button>
+            </div>
+        </div>
+    </div>
+
+        <div class="bc-modal-mask" id="printLogMask">
+        <div class="bc-modal bc-print-modal bc-print-log-modal">
+            <div class="bc-modal-head">
+                <div>
+                    <h3>打印日志</h3>
+                    <p class="bc-print-modal-sub">接口调用、任务认领、预览与打印都会记账；只读，不能删改。</p>
+                </div>
+                <button type="button" class="bc-modal-x" id="printLogClose" aria-label="关闭">×</button>
+            </div>
+            <div class="bc-modal-body">
+                <div class="bc-print-search bc-print-log-search">
+                    <input type="text" class="form-control" id="printLogTemplateCode" placeholder="模板编码" />
+                    <select class="form-select" id="printLogAction">
+                        <option value="">全部动作</option>
+                        <option value="invoke">接口调用</option>
+                        <option value="claim">认领任务</option>
+                        <option value="print">打印</option>
+                        <option value="preview">预览</option>
+                        <option value="cancel">取消</option>
+                        <option value="fail">失败</option>
+                    </select>
+                    <button type="button" class="btn btn-primary" id="printLogQueryBtn">查询</button>
+                </div>
+                <div class="bc-table-wrap bc-print-table-wrap">
+                    <table class="table table-sm table-hover bc-table bc-print-table">
+                        <thead>
+                            <tr>
+                                @* 9 列定宽：表格是 table-layout:fixed（后台 .bc-table-wrap .bc-table 的规则），
+                                   用百分比在 1080px 里会把 19 字符的时间戳和任务号截断，所以定宽、
+                                   「说明」列不给宽度吃掉剩余空间，窄屏由 .bc-print-log-modal 的 min-width:1080px 横向滚动兜底。 *@
+                                <th style="width:156px">时间</th>
+                                <th style="width:168px">任务号</th>
+                                <th style="width:104px">模板编码</th>
+                                <th style="width:150px">模板名称</th>
+                                <th style="width:76px">动作</th>
+                                <th style="width:52px">份数</th>
+                                <th style="width:84px">操作人</th>
+                                <th style="width:76px">来源</th>
+                                <th>说明</th>
+                            </tr>
+                        </thead>
+                        <tbody id="printLogTbody">
+                            <tr><td colspan="9" class="bc-print-empty-cell">正在加载…</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+                <div class="bc-pager bc-print-pager">
+                    <span class="bc-muted" id="printLogTotalText">共 0 条</span>
+                    <span class="bc-print-pager-btns">
+                        <button type="button" class="btn btn-outline-secondary btn-sm" id="printLogPrevBtn" disabled>上一页</button>
+                        <span class="bc-muted" id="printLogPageInfo">1 / 1</span>
+                        <button type="button" class="btn btn-outline-secondary btn-sm" id="printLogNextBtn" disabled>下一页</button>
+                    </span>
+                </div>
+            </div>
+            <div class="bc-modal-foot">
+                <button type="button" class="btn btn-outline-secondary" id="printLogCancel">关闭</button>
+            </div>
+        </div>
+    </div>
+</div>
+    
+@* 蓝牙打印：rtpf-render.js 已在 App.razor 里全局加载过，这里只补 CPCL 生成器与蓝牙收发，最后是页面逻辑 *@
+<script src="/cpcl.js" defer></script>
+<script src="/bluetooth-printer.js" defer></script>
+<script src="/print-page.js" defer></script>

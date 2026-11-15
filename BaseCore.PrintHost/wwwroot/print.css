@@ -1,0 +1,1345 @@
+/*!
+ * print.css — BaseCore 打印服务（BaseCore.PrintHost）页面样式
+ * ---------------------------------------------------------------------------
+ * 外观基线直接复用后台的 app.css（.btn / .form-control / .bc-modal / .bc-table 等），
+ * 这里只补打印服务特有的骨架：整页定高布局、模板列表、参数表单、预览台、设计器。
+ */
+
+/* 变量、整屏骨架、页头/页签、卡片/工具条/分页这些「工作台外壳」样式已移到
+   BaseCore.Admin/wwwroot/workbench.css（`/_content/BaseCore.Admin/workbench.css`）——
+   打印服务（/print、/design）与定时任务（/jobs）共用同一套外观，各写一套必然漂开。
+   本文件只保留打印服务专属的样式：参数表单、预览台、设计器、类型胶囊、接单勾选框等。 */
+
+/* 整页一屏的 html/body 规则与页头骨架（.bc-print-shell/.bc-print-head/.bc-print-brand/
+   .bc-print-logo/.bc-print-nav/.bc-print-tabs/.bc-print-user/.bc-print-main）在 workbench.css。 */
+
+/* 工作台页签（.bc-print-nav/.bc-print-tabs/.bc-print-nav-item）、右上角用户区（.bc-print-user）、
+   主区（.bc-print-main）以及「嵌入后台时隐藏页头」的覆盖，同样在 workbench.css。 */
+
+/* 设计器从后台进来（/design?code=…&ticket=…&embed=1）时，页头是被隐藏的，
+   工具栏上那个「返回列表」等于把用户丢回一个他本来就不该看到的列表页 —— 换成「返回系统」，
+   点了弹代码写的确认弹窗（designer.js 的 designLeaveMask），确认后关掉本页。 */
+html[data-printhost-embedded="1"] .bc-design-back {
+    display: none;
+}
+
+html[data-printhost-embedded="1"] .bc-design-exit {
+    display: inline-flex;
+}
+
+/* 「返回系统」只在「外部打开」形态（后台 iframe / 带 embed=1 或 ticket=… 直接开新页）出现；
+   自己从 5399 登录页进来的独立形态只留「返回列表」。
+   必须挂 html:not([data-printhost-embedded="1"]) 前缀：下面 .bc-design-tools .btn 的
+   display:inline-flex 是两类的选择器，单写 .bc-design-exit 压不住，会两颗按钮并排出现。 */
+html:not([data-printhost-embedded="1"]) .bc-design-exit {
+    display: none;
+}
+
+/* ---------- 预览打印的独立形态（/print?code=…&preview=1） ----------
+   后台「预览打印」按钮已经选好了模板：列表、查询条、分页、接单/日志/新建这些列表页工具
+   全都不显示，只留一条横幅说明当前在打印哪个模板 + 一个「关闭页面」。 */
+html[data-print-preview="1"] .bc-print-list-card {
+    display: none;
+}
+
+.bc-print-preview-banner {
+    display: none;
+}
+
+html[data-print-preview="1"] .bc-print-preview-banner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .6rem;
+    padding: .5rem .75rem;
+    background: #eff6ff;
+    border: 1px solid #bfdbfe;
+    border-radius: var(--print-radius);
+    font-size: .84rem;
+    color: #1e40af;
+}
+
+.bc-print-preview-banner-title {
+    font-weight: 600;
+}
+
+.bc-print-preview-banner-hint {
+    color: #475569;
+    font-size: .78rem;
+}
+
+.bc-print-preview-banner .btn {
+    margin-left: auto;
+}
+
+/* ---------- 卡片 / 工具条 ----------
+   .bc-print-page / .bc-print-card / .bc-print-list-card / .bc-print-toolbar / .bc-print-search /
+   .bc-print-tools 这些列表骨架在 workbench.css（与定时任务共用）。下面只保留打印服务专属的控件尺寸。 */
+
+/* 工具条控件的高度/内边距由 app.css 的 .bc-toolbar .form-control（1.9rem 一档）统一；
+   日志弹窗里的查询条不在 .bc-toolbar 内，单独对齐同一档 */
+.bc-print-log-search .form-control,
+.bc-print-log-search .form-select {
+    height: 1.9rem;
+    padding: .12rem .45rem;
+    font-size: .82rem;
+}
+
+.bc-print-search #printKeyword {
+    width: 15rem;
+}
+
+.bc-print-search #printCategory {
+    width: 9rem;
+}
+
+/* 类型下拉：不加宽度时 Bootstrap 的 .form-select{width:100%} 会撑满一行，
+   查询条被挤成「关键字/分类一行、类型一行、按钮一行」——必须和分类一样给固定宽度 */
+.bc-print-search #printType {
+    width: 8.5rem;
+}
+
+/* 操作列：蓝牙模板最多 6 颗按钮，列宽不够时要换行而不是被单元格裁掉
+   （表格是 table-layout:fixed，td 上的 nowrap 会把超出部分直接切掉） */
+.bc-print-table td.bc-col-actions,
+.bc-print-table th.bc-col-actions {
+    white-space: normal;
+}
+
+.bc-print-table td.bc-col-actions .btn {
+    margin: .1rem .18rem .1rem 0;
+}
+
+/* 打印日志弹窗的查询条（沿用 .bc-print-search 的高度/间距，只约束两个控件的宽度） */
+.bc-print-log-search {
+    margin-bottom: .6rem;
+}
+
+/* 日志表有 9 列：比通用弹窗宽一档（后台弹窗是 560px），否则「说明」列会挤成竖排。
+   1440 宽下弹窗 1120px，正文区约 1083px，正好铺开 9 列而不换行。
+   选择器必须带上 .bc-modal：它和 .bc-print-modal 同为单类特异度，而后者声明在后且也是 560px。 */
+.bc-modal.bc-print-log-modal {
+    width: min(70rem, 94vw);
+    max-width: none;
+}
+
+.bc-print-log-modal .bc-print-pager {
+    margin-top: .55rem;
+}
+
+/* 窄屏兜底：9 列定宽放不下时横向滚动（.bc-table-wrap 本身就是 overflow:auto），不压缩列宽 */
+.bc-print-log-modal .bc-print-table {
+    min-width: 1080px;
+}
+
+.bc-print-log-search #printLogTemplateCode {
+    width: 12rem;
+}
+
+.bc-print-log-search #printLogAction {
+    width: 8rem;
+}
+
+.bc-print-check {
+    display: inline-flex;
+    align-items: center;
+    gap: .35rem;
+    font-size: .78rem;
+    color: var(--print-muted);
+    cursor: pointer;
+    user-select: none;
+}
+
+.bc-print-check input[type="checkbox"] {
+    width: 15px;
+    height: 15px;
+    margin: 0;
+    accent-color: var(--print-primary);
+    cursor: pointer;
+}
+
+/* ---------- 表格 ----------
+   结构与类名直接复用后台网格：<div class="bc-table-wrap bc-print-table-wrap"> >
+   <table class="table table-sm table-hover bc-table bc-print-table">。
+   表头灰底 + 吸顶、行悬停、斑马纹、边框、字号、操作列 sticky 全部由 app.css 提供，
+   .bc-print-table-wrap / .bc-print-table（最小宽度）/ .bc-print-empty-cell 在 workbench.css。 */
+
+/* 操作列：宽度交给表头 <th style="width:22%">；按钮尺寸/间距沿用 app.css 的 .bc-col-actions .btn
+   （.16rem .5rem / .78rem）与相邻兄弟 .25rem，与后台网格完全一致 */
+.bc-print-col-actions {
+    white-space: nowrap;
+}
+
+/* .bc-print-empty-cell 与 .bc-print-pager-btns 在 workbench.css（与定时任务共用分页条排布）。 */
+
+.bc-print-tag {
+    display: inline-block;
+    padding: .05rem .4rem;
+    border-radius: .3rem;
+    background: #f1f5f9;
+    color: #475569;
+    font-size: .72rem;
+}
+
+/* 列表「类型」列：与分类胶囊同一形状，只靠配色区分（网页打印=蓝、蓝牙打印=绿） */
+.bc-print-tag.is-web {
+    background: #eff4ff;
+    color: #1d4ed8;
+}
+
+.bc-print-tag.is-bluetooth {
+    background: #ecfdf3;
+    color: #15803d;
+}
+
+/* ---------- 分页条 ----------
+   页面里是 <div class="bc-pager bc-print-pager">，间距/换行/按钮尺寸/「每页 … 条」选择器
+   由 app.css 提供；右侧三段的排布在 workbench.css 的 .bc-print-pager-btns。 */
+
+/* ---------- 弹窗（app.css 里 .bc-modal-mask 是「渲染即显示」，这里改成默认隐藏） ---------- */
+.bc-modal-mask {
+    display: none;
+    position: fixed;
+    inset: 0;
+    z-index: 1000;
+    background: rgba(15, 23, 42, .42);
+    overflow: auto;
+    padding: 3rem 1rem;
+}
+
+/* 居中而不是贴顶：以前 align-items:flex-start，弹窗永远从视觉上「坐在上面」。
+   safe center 是关键——弹窗比视口还高时退回顶部对齐，否则上半截会跑到负向溢出区、滚不上去。 */
+.bc-modal-mask.show {
+    display: flex;
+    align-items: safe center;
+    justify-content: safe center;
+}
+
+.bc-print-modal {
+    width: 100%;
+    max-width: 560px;
+}
+
+.bc-print-modal-wide {
+    max-width: 780px;
+}
+
+/* ---------- 参数定义弹窗（设计器 id=designParamsMask）----------
+   固定 60vh、垂直居中；表格不再撑出横向滚动条：
+   workbench.css 给 .bc-print-table 的 min-width:780px 是「列表页」口径（列多时宁可横向滚），
+   这里是弹窗里的编辑表，改成 min-width:0 + table-layout:fixed，列宽按表头百分比分，
+   窗口再窄也只是把输入框压窄，不会冒出横向滚动条。 */
+#designParamsMask .bc-print-modal {
+    max-width: 960px;
+    height: 60vh;
+    min-height: 20rem;
+}
+
+#designParamsMask .bc-print-modal .bc-modal-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: hidden;
+}
+
+#designParamsMask .bc-print-table-wrap {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: auto;
+}
+
+#designParamsMask .bc-print-table {
+    min-width: 0;
+    table-layout: fixed;
+}
+
+#designParamsMask .bc-print-table td {
+    vertical-align: middle;
+}
+
+/* 默认值单元格：输入框 + 「多行」按钮（值是 JSON/多行文本时点开大窗看全，可复制粘贴） */
+.bc-param-default {
+    display: flex;
+    align-items: center;
+    gap: .3rem;
+    min-width: 0;
+}
+
+.bc-param-default .form-control {
+    min-width: 0;
+}
+
+/* 表格里的默认值是真的 textarea（rows=1）：外观按单行输入框收，换行仍留在 value 里，
+   整段文本要一次看全 / 复制粘贴时点右边的「多行」。 */
+#designParamsMask .bc-param-value {
+    height: 1.9rem;
+    min-height: 1.9rem;
+    padding: .28rem .5rem;
+    line-height: 1.35;
+    resize: none;
+    overflow: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.bc-param-multiline {
+    flex: 0 0 auto;
+    height: 1.9rem;
+    padding: 0 .42rem;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid #cbd5e1;
+    border-radius: .35rem;
+    background: #f8fafc;
+    color: #475569;
+    font-size: .72rem;
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.bc-param-multiline:hover {
+    background: #eef2f7;
+    border-color: #b6c2d1;
+    color: #1f2937;
+}
+
+/* 默认值「多行查看/编辑」弹窗：叠在参数定义弹窗之上 */
+#designParamTextMask {
+    z-index: 1200;
+    background: rgba(15, 23, 42, .38);
+}
+
+#designParamTextMask .bc-print-modal {
+    max-width: 660px;
+}
+
+/* 40vh 的可视高度：一屏能扫到大部分内容，又不会把下面的按钮顶出视口 */
+#designParamTextMask .bc-param-textarea {
+    height: 40vh;
+    min-height: 8rem;
+    resize: vertical;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Courier New", monospace;
+    font-size: .8rem;
+    line-height: 1.55;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    overflow: auto;
+    tab-size: 2;
+}
+
+.bc-print-modal .bc-modal-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: .75rem;
+}
+
+.bc-print-modal-sub {
+    margin: .15rem 0 0;
+    font-size: .74rem;
+    color: var(--print-muted);
+    line-height: 1.55;
+}
+
+.bc-modal-x {
+    flex: 0 0 auto;
+    width: 1.7rem;
+    height: 1.7rem;
+    border: 0;
+    border-radius: .35rem;
+    background: transparent;
+    color: var(--print-muted);
+    font-size: 1.1rem;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.bc-modal-x:hover {
+    background: #f1f5f9;
+    color: var(--print-text);
+}
+
+/* ---------- 参数表单 ---------- */
+.bc-print-form {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: .6rem .9rem;
+}
+
+.bc-print-form .full {
+    grid-column: 1 / -1;
+}
+
+.bc-print-field {
+    display: block;
+    font-size: .76rem;
+    font-weight: 500;
+    color: #4b5563;
+}
+
+.bc-print-field > span {
+    display: block;
+    margin-bottom: .2rem;
+}
+
+.bc-print-field .required {
+    color: var(--print-danger);
+    margin-left: .15rem;
+}
+
+.bc-print-field .form-control,
+.bc-print-field .form-select {
+    height: 32px;
+    font-size: .82rem;
+}
+
+.bc-print-field textarea.form-control {
+    height: auto;
+    min-height: 66px;
+    padding: .4rem .55rem;
+    resize: vertical;
+}
+
+.bc-print-field .bc-print-hint {
+    margin-top: .2rem;
+    font-size: .71rem;
+    color: #98a2b3;
+    font-weight: 400;
+}
+
+/* ---------- 预览台 ---------- */
+.bc-print-preview-modal {
+    width: 100%;
+    max-width: 1100px;
+    height: calc(100vh - 6rem);
+    max-height: 900px;
+}
+
+.bc-print-preview-modal .bc-modal-body.bc-print-preview-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    gap: .5rem;
+    padding: .55rem .9rem .6rem;
+    background: #eef1f6;
+}
+
+.bc-print-preview-tools {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    gap: .7rem;
+    font-size: .78rem;
+    color: var(--print-muted);
+}
+
+.bc-print-copies {
+    display: inline-flex;
+    align-items: center;
+    gap: .35rem;
+}
+
+.bc-print-copies .form-control {
+    width: 4.2rem;
+    height: 28px;
+    font-size: .78rem;
+}
+
+.bc-print-preview-hint {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bc-print-preview-stage {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: auto;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: .8rem;
+    padding: .8rem .4rem 1.2rem;
+}
+
+.bc-print-preview-stage .rtpf-page {
+    flex: 0 0 auto;
+    box-shadow: 0 2px 10px rgba(15, 23, 42, .16);
+    outline: 1px solid #d9dfe8;
+}
+
+/* 预览放大到超出可视宽度（设计器预览的「适应宽度 / 100% / ＋」）：改成左对齐再让 stage 横向滚动。
+   留着 align-items:center 的话，超宽内容会顶进负向溢出区——浏览器不允许负 scrollLeft，左半页就永远看不见。 */
+.bc-print-preview-stage.is-overflow-x {
+    align-items: flex-start;
+}
+
+.bc-print-task-modal {
+    width: 100%;
+    max-width: 900px;
+}
+
+/* ---------- 设计器 ---------- */
+/* 根节点绝对铺满 .bc-print-main 的内容区：主区本身不滚，滚动只发生在 .bc-design-stage。
+   旧写法是根节点走 .bc-print-page{min-height:100%}，卡片 padding 一并算进去后主区必然出现整页滚动条。 */
+.bc-design-layout {
+    position: absolute;
+    inset: .9rem 1.1rem 1.1rem;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+}
+
+html[data-printhost-embedded="1"] .bc-design-layout {
+    inset: .6rem .7rem .8rem;
+}
+
+.bc-design-card {
+    flex: 1 1 auto;
+    min-height: 0;
+    gap: .55rem;
+    padding: .55rem .65rem .65rem;
+    overflow: hidden;
+}
+
+/* 工具条：统一 32px 高，按钮不再随文字换行高低不齐 */
+.bc-design-toolbar {
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: space-between;
+    gap: .6rem;
+    padding-bottom: .5rem;
+    border-bottom: 1px solid var(--print-line);
+}
+
+.bc-design-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: .5rem;
+    min-width: 0;
+}
+
+.bc-design-meta .bc-print-field {
+    width: 11.5rem;
+}
+
+.bc-design-meta .bc-print-field > span {
+    margin-bottom: .15rem;
+    font-size: .7rem;
+    color: #64748b;
+}
+
+.bc-design-tools {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .4rem;
+}
+
+.bc-design-tools .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 32px;
+    padding: 0 .7rem;
+    font-size: .8rem;
+    border-radius: .4rem;
+}
+
+.bc-design-tools .btn-primary {
+    min-width: 6.2rem;
+}
+
+.bc-design-sep {
+    width: 1px;
+    height: 20px;
+    margin: 0 .15rem;
+    background: var(--print-line);
+}
+
+.bc-design-toggle.is-on {
+    background: var(--print-primary-weak);
+    border-color: #bcd0fb;
+    color: var(--print-primary);
+}
+
+.bc-design-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: 13.5rem minmax(0, 1fr) 18rem;
+    gap: .6rem;
+}
+
+.bc-design-palette,
+.bc-design-props {
+    display: flex;
+    flex-direction: column;
+    gap: .5rem;
+    min-height: 0;
+    overflow: auto;
+    padding: .6rem;
+    border: 1px solid var(--print-line);
+    border-radius: .45rem;
+    background: #fbfcfe;
+}
+
+.bc-design-palette h4,
+.bc-design-props h4 {
+    margin: 0;
+    font-size: .76rem;
+    font-weight: 650;
+    color: #374151;
+}
+
+/* 调色板分组：文本 / 数据 / 图形 / 布局 */
+.bc-design-palette-group {
+    display: flex;
+    flex-direction: column;
+    gap: .35rem;
+}
+
+.bc-design-palette-group + .bc-design-palette-group {
+    padding-top: .5rem;
+    border-top: 1px dashed #e5eaf2;
+}
+
+.bc-design-palette-title {
+    display: flex;
+    align-items: center;
+    gap: .35rem;
+}
+
+.bc-design-group-dot {
+    width: .42rem;
+    height: .42rem;
+    border-radius: 50%;
+    background: #94a3b8;
+}
+
+.bc-design-group-dot[data-tone="text"] { background: #2563eb; }
+.bc-design-group-dot[data-tone="data"] { background: #0ea5e9; }
+.bc-design-group-dot[data-tone="shape"] { background: #f59e0b; }
+.bc-design-group-dot[data-tone="layout"] { background: #10b981; }
+
+.bc-design-palette-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: .35rem;
+}
+
+/* 按钮本体是原生 <button draggable="true">：图块 + 名称，拖拽/点击复用同一个 addElement */
+.bc-design-palette-item {
+    display: flex;
+    align-items: center;
+    gap: .35rem;
+    padding: .4rem .45rem;
+    min-width: 0;
+    border: 1px solid #dfe5ee;
+    border-radius: .4rem;
+    background: #fff;
+    color: #374151;
+    font-size: .76rem;
+    line-height: 1.15;
+    text-align: left;
+    cursor: grab;
+    user-select: none;
+    -webkit-user-drag: element;
+    transition: border-color .12s, background .12s, color .12s, box-shadow .12s;
+}
+
+.bc-design-palette-item:hover {
+    border-color: #bcd0fb;
+    color: var(--print-primary);
+    background: var(--print-primary-weak);
+    box-shadow: 0 1px 3px rgba(37, 99, 235, .12);
+}
+
+.bc-design-palette-item:active {
+    cursor: grabbing;
+}
+
+.bc-design-glyph {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    width: 1.15rem;
+    height: 1.15rem;
+    border-radius: .25rem;
+    background: #eef2f7;
+    color: #475569;
+    font-size: .64rem;
+    font-style: normal;
+    font-weight: 700;
+}
+
+.bc-design-palette-item[data-add="text"] .bc-design-glyph { background: #dbeafe; color: #1d4ed8; }
+.bc-design-palette-item[data-add="field"] .bc-design-glyph { background: #e0f2fe; color: #0369a1; }
+.bc-design-palette-item[data-add="table"] .bc-design-glyph { background: #dcfce7; color: #15803d; }
+.bc-design-palette-item[data-add="pageinfo"] .bc-design-glyph { background: #ede9fe; color: #6d28d9; }
+.bc-design-palette-item[data-add="line"] .bc-design-glyph { background: #f1f5f9; color: #475569; }
+.bc-design-palette-item[data-add="rect"] .bc-design-glyph { background: #fef3c7; color: #b45309; }
+.bc-design-palette-item[data-add="image"] .bc-design-glyph { background: #fce7f3; color: #be185d; }
+.bc-design-palette-item[data-add="qrcode"] .bc-design-glyph { background: #e2e8f0; color: #334155; }
+.bc-design-palette-item[data-add="barcode"] .bc-design-glyph { background: #e2e8f0; color: #334155; }
+
+.bc-design-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* 拖着调色板按钮走的时候把源按钮变淡，提示「正在搬运一个元素」 */
+.bc-design-palette-item.is-dragging {
+    opacity: .4;
+    cursor: grabbing;
+}
+
+/* 落点提示只切 class、不动 DOM：dragover 会被高频触发，重建画布会打断拖拽本身 */
+.bc-design-page.is-drop-target {
+    outline: 2px dashed #60a5fa;
+    outline-offset: 3px;
+}
+
+/* 条码是后端出的 SVG 以 <img> 呈现；宽度撑满元素、高度按元素高度（fill/contain 由内核按码制选），
+   这里只保证打印时不被浏览器的背景抑制掉 */
+.rtpf-barcode {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+}
+
+.bc-design-params {
+    display: flex;
+    flex-direction: column;
+    gap: .25rem;
+    font-size: .74rem;
+    color: #475569;
+}
+
+.bc-design-params .bc-print-tag {
+    font-family: Consolas, monospace;
+}
+
+.bc-design-tip {
+    margin: .2rem 0 0;
+    font-size: .7rem;
+    line-height: 1.6;
+    color: #98a2b3;
+}
+
+/* 画布：外层深灰机架不滚（只负责圆角和投影），内层 .bc-design-stage 才是滚动容器。
+   机架用 grid 分四格：上标尺行 22px、左标尺列 22px，右下 1fr 才是滚动区。
+   标尺放在这里而不是放进 .bc-design-stage 里，是因为它必须在缩放之外——
+   page 被 style.zoom 放大时，尺子里的刻度不能跟着一起变粗（毫米刻度要始终是屏幕发丝级）。 */
+.bc-design-stage-wrap {
+    position: relative;
+    display: grid;
+    grid-template-columns: var(--bc-ruler, 22px) 1fr;
+    grid-template-rows: var(--bc-ruler, 22px) 1fr;
+    min-height: 0;
+    min-width: 0;
+    overflow: hidden;
+    border: 1px solid #1e232b;
+    border-radius: .45rem;
+    background: #2f3541;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .05);
+}
+
+/* 左上角空格：只标单位，起到「两条尺子的原点在这里」的暗示 */
+.bc-design-ruler-corner {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: .56rem;
+    line-height: 1;
+    letter-spacing: .02em;
+    color: #7c8798;
+    background: #1b2028;
+    border-right: 1px solid #1e232b;
+    border-bottom: 1px solid #1e232b;
+    user-select: none;
+}
+
+.bc-design-ruler {
+    position: relative;
+    overflow: hidden;
+    background: #20252d;
+    user-select: none;
+}
+
+.bc-design-ruler-h {
+    border-bottom: 1px solid #1e232b;
+}
+
+.bc-design-ruler-v {
+    border-right: 1px solid #1e232b;
+}
+
+/* 刻度画在 canvas 上：一条尺子上有几十条刻度加数字，用 DOM 节点会又重又对不齐像素 */
+.bc-design-ruler-canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+}
+
+/* 选中范围的高亮带（横尺上是 x1..x2，竖尺上是 y1..y2），位置由 designer.js 按毫米折算成像素 */
+.bc-design-ruler-band {
+    position: absolute;
+    display: none;
+    background: rgba(56, 132, 255, .55);
+    pointer-events: none;
+}
+
+.bc-design-ruler-h .bc-design-ruler-band {
+    left: 0;
+    bottom: 0;
+    width: 0;
+    height: 4px;
+}
+
+.bc-design-ruler-v .bc-design-ruler-band {
+    top: 0;
+    right: 0;
+    width: 4px;
+    height: 0;
+}
+
+/* 指针十字线：橙色，和纸面上的选框蓝、网格灰都区分得开 */
+.bc-design-ruler-cursor {
+    position: absolute;
+    display: none;
+    background: #ff9f43;
+    pointer-events: none;
+}
+
+.bc-design-ruler-h .bc-design-ruler-cursor {
+    top: 0;
+    left: 0;
+    width: 1px;
+    height: 100%;
+}
+
+.bc-design-ruler-v .bc-design-ruler-cursor {
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 1px;
+}
+
+/* 左下角坐标读数：跟指针走，纸外一律显示「—」。压在机架上，和右下角缩略图同一层 */
+.bc-design-coords {
+    position: absolute;
+    left: .55rem;
+    bottom: .6rem;
+    z-index: 6;
+    display: inline-flex;
+    align-items: baseline;
+    gap: .2rem;
+    padding: .18rem .42rem;
+    border-radius: .35rem;
+    font-size: .7rem;
+    line-height: 1.2;
+    font-variant-numeric: tabular-nums;
+    color: #e2e8f0;
+    background: rgba(15, 23, 42, .62);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, .38);
+    pointer-events: none;
+    user-select: none;
+}
+
+.bc-design-coords-axis {
+    font-size: .62rem;
+    color: #94a3b8;
+}
+
+.bc-design-coords b {
+    min-width: 2.2rem;
+    font-weight: 600;
+    text-align: right;
+}
+
+.bc-design-coords-unit {
+    font-size: .62rem;
+    color: #94a3b8;
+}
+
+.bc-design-stage {
+    position: relative;
+    min-height: 0;
+    min-width: 0;
+    overflow: auto;
+    padding: 1.1rem 1rem 1.6rem;
+    background:
+        radial-gradient(circle at 50% 0, rgba(255, 255, 255, .04), transparent 55%),
+        #2f3541;
+}
+
+.bc-design-page {
+    position: relative;
+    margin: 0 auto;
+    background: #fff;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, .32), 0 12px 30px rgba(0, 0, 0, .34);
+    outline: 1px solid rgba(255, 255, 255, .12);
+    overflow: hidden;
+}
+
+/* 缩放条：夹在「网格」和「页面设置」两个开关之间。比例文字用等宽数字，
+   免得 100% → 90% 时按钮左右横跳。 */
+.bc-design-zoom {
+    display: inline-flex;
+    align-items: center;
+    gap: .1rem;
+}
+
+.bc-design-zoom .btn {
+    padding: .16rem .42rem;
+    font-size: .8rem;
+    line-height: 1.2;
+}
+
+.bc-design-zoom-text {
+    min-width: 2.9rem;
+    text-align: center;
+    font-size: .76rem;
+    font-variant-numeric: tabular-nums;
+    color: #475569;
+    user-select: none;
+}
+
+/* 右下角缩略图：钉在机架（.bc-design-stage-wrap）上，不随画布滚动。
+   深色半透明底压在白纸和深灰机架上都不会糊；默认半透明，指针一进就变实一点。 */
+.bc-design-minimap {
+    position: absolute;
+    right: .55rem;
+    bottom: .6rem;
+    z-index: 6;
+    padding: .3rem;
+    border-radius: .4rem;
+    background: rgba(15, 23, 42, .62);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, .38);
+    opacity: .88;
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+}
+
+.bc-design-minimap:hover,
+.bc-design-minimap.is-dragging {
+    opacity: 1;
+}
+
+.bc-design-minimap.is-dragging {
+    cursor: grabbing;
+}
+
+.bc-design-minimap-sheet {
+    position: relative;
+    overflow: hidden;
+    background: #fff;
+    border-radius: 1px;
+    box-shadow: 0 0 0 1px rgba(148, 163, 184, .5);
+}
+
+/* 元素小色块：缩略图里认不出内容，只用颜色区分「文字/数据/图形」 */
+.bc-design-minimap-el {
+    position: absolute;
+    display: block;
+    min-width: 1px;
+    min-height: 1px;
+    border-radius: 1px;
+    background: rgba(37, 99, 235, .45);
+}
+
+.bc-design-minimap-el[data-type="table"] {
+    background: rgba(22, 128, 61, .5);
+}
+
+.bc-design-minimap-el[data-type="field"] {
+    background: rgba(3, 105, 161, .55);
+}
+
+.bc-design-minimap-el[data-type="line"],
+.bc-design-minimap-el[data-type="rect"] {
+    background: rgba(100, 116, 139, .45);
+}
+
+/* 可视区框：JS 只改 left/top/width/height，display 由它切成 block/none。
+   pointer-events:none 才能让整块缩略图（含框）都能按下拖动。 */
+.bc-design-minimap-view {
+    position: absolute;
+    z-index: 2;
+    display: none;
+    border: 1px solid #2563eb;
+    background: rgba(37, 99, 235, .12);
+    box-shadow: 0 0 0 1px rgba(255, 255, 255, .65);
+    pointer-events: none;
+}
+
+/* 纸面网格：纯 CSS 渐变（10mm 主线 + 5mm 次线），垫在内容下方且不吃鼠标事件。
+   渐变只能从「左边第 0mm」开始铺，纸面右侧最后一条竖线正好落在容器外，看着就是「网格右边缺一条边」；
+   这里补一条实线边框把右（以及同样容易被忽略的下）边封住。颜色取 10mm 主线色，间距仍对齐网格。
+   线宽用 calc(1px * var(--bc-inv)) 反算：设计器整体缩放（CSS zoom）时 1px 会被一起放大，
+   小标签放到 7 倍就是 7px 的粗条，反算后屏幕上始终是 1px 发丝线（--bc-inv = 1/缩放比例，由 designer.js 写入）。 */
+.bc-design-grid {
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    --bc-hairline: calc(1px * var(--bc-inv, 1));
+    border-right: var(--bc-hairline) solid #e4ebf5;
+    border-bottom: var(--bc-hairline) solid #e4ebf5;
+    background-image:
+        repeating-linear-gradient(to right, #e4ebf5 0 var(--bc-hairline), transparent var(--bc-hairline) 10mm),
+        repeating-linear-gradient(to bottom, #e4ebf5 0 var(--bc-hairline), transparent var(--bc-hairline) 10mm),
+        repeating-linear-gradient(to right, #f2f5f9 0 var(--bc-hairline), transparent var(--bc-hairline) 5mm),
+        repeating-linear-gradient(to bottom, #f2f5f9 0 var(--bc-hairline), transparent var(--bc-hairline) 5mm);
+}
+
+/* 页边距参考线：位置由 JS 按 doc.page.margin 写成 top/right/bottom/left（mm）；线宽同样反算回 1px */
+.bc-design-margin {
+    position: absolute;
+    z-index: 0;
+    pointer-events: none;
+    border: calc(1px * var(--bc-inv, 1)) dashed rgba(37, 99, 235, .38);
+}
+
+.dsg-el {
+    position: absolute;
+    z-index: 1;
+    box-sizing: border-box;
+    cursor: move;
+    user-select: none;
+    white-space: pre-wrap;
+    word-break: break-all;
+    overflow: hidden;
+}
+
+/* 选中态：元素抬高并放开 overflow，八个手柄才能画在边框外侧。
+   虚线与手柄都按 --bc-inv 反算尺寸，放大编辑小标签时手柄保持「屏幕 8px」，不会糊满整个元素。 */
+.dsg-el.is-selected {
+    z-index: 2;
+    overflow: visible;
+    outline: calc(1.5px * var(--bc-inv, 1)) dashed #2563eb;
+    outline-offset: calc(1px * var(--bc-inv, 1));
+}
+
+.dsg-el .dsg-handle {
+    position: absolute;
+    z-index: 3;
+    width: calc(8px * var(--bc-inv, 1));
+    height: calc(8px * var(--bc-inv, 1));
+    border: calc(1.5px * var(--bc-inv, 1)) solid #2563eb;
+    border-radius: calc(2px * var(--bc-inv, 1));
+    background: #fff;
+    box-shadow: 0 0 0 calc(1px * var(--bc-inv, 1)) rgba(255, 255, 255, .65);
+    touch-action: none;
+}
+
+.dsg-el .dsg-handle[data-handle="nw"] { top: calc(-5px * var(--bc-inv, 1)); left: calc(-5px * var(--bc-inv, 1)); cursor: nwse-resize; }
+.dsg-el .dsg-handle[data-handle="n"]  { top: calc(-5px * var(--bc-inv, 1)); left: 50%; margin-left: calc(-4px * var(--bc-inv, 1)); cursor: ns-resize; }
+.dsg-el .dsg-handle[data-handle="ne"] { top: calc(-5px * var(--bc-inv, 1)); right: calc(-5px * var(--bc-inv, 1)); cursor: nesw-resize; }
+.dsg-el .dsg-handle[data-handle="w"]  { top: 50%; left: calc(-5px * var(--bc-inv, 1)); margin-top: calc(-4px * var(--bc-inv, 1)); cursor: ew-resize; }
+.dsg-el .dsg-handle[data-handle="e"]  { top: 50%; right: calc(-5px * var(--bc-inv, 1)); margin-top: calc(-4px * var(--bc-inv, 1)); cursor: ew-resize; }
+.dsg-el .dsg-handle[data-handle="sw"] { bottom: calc(-5px * var(--bc-inv, 1)); left: calc(-5px * var(--bc-inv, 1)); cursor: nesw-resize; }
+.dsg-el .dsg-handle[data-handle="s"]  { bottom: calc(-5px * var(--bc-inv, 1)); left: 50%; margin-left: calc(-4px * var(--bc-inv, 1)); cursor: ns-resize; }
+.dsg-el .dsg-handle[data-handle="se"] { bottom: calc(-5px * var(--bc-inv, 1)); right: calc(-5px * var(--bc-inv, 1)); cursor: nwse-resize; }
+
+.dsg-el table {
+    border-collapse: collapse;
+    table-layout: fixed;
+    width: 100%;
+    font-size: inherit;
+}
+
+.dsg-el table th,
+.dsg-el table td {
+    border: .2mm solid #9aa3af;
+    padding: 0 1mm;
+    text-align: left;
+}
+
+/* 多选里「不是最后点中的」那些元素：实线细框，和主选中（虚线 + 手柄）区分开，
+   一眼能看出「这一整组都在动，但属性面板改的是哪一个」 */
+.dsg-el.is-multi {
+    outline: calc(1px * var(--bc-inv, 1)) solid rgba(37, 99, 235, .55);
+    outline-offset: calc(1px * var(--bc-inv, 1));
+}
+
+.dsg-el.is-multi:not(.is-selected) {
+    outline-style: dashed;
+}
+
+/* 框选橡皮筋：画在纸面里，随拖动改 left/top/width/height（px，按纸面坐标算） */
+.dsg-marquee {
+    position: absolute;
+    z-index: 4;
+    pointer-events: none;
+    border: calc(1px * var(--bc-inv, 1)) dashed #2563eb;
+    background: rgba(37, 99, 235, .1);
+}
+
+.bc-design-props .bc-print-field {
+    margin-bottom: .45rem;
+}
+
+.bc-design-props .bc-print-field .form-control,
+.bc-design-props .bc-print-field .form-select {
+    height: 30px;
+    font-size: .78rem;
+}
+
+.bc-design-props-row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: .45rem;
+}
+
+.bc-design-color {
+    width: 100%;
+    height: 30px;
+    padding: 0 .2rem;
+    border: 1px solid #d7dde6;
+    border-radius: .35rem;
+    background: #fff;
+}
+
+/* 属性面板分组：renderProps 按「元素 / 位置与尺寸 / 字体 / 内容 / 数据绑定 …」分组输出 */
+.bc-design-props-group {
+    display: flex;
+    flex-direction: column;
+    gap: .05rem;
+    padding-bottom: .5rem;
+    margin-bottom: .5rem;
+    border-bottom: 1px dashed #e5eaf2;
+}
+
+.bc-design-props-group:last-of-type {
+    padding-bottom: 0;
+    margin-bottom: 0;
+    border-bottom: 0;
+}
+
+.bc-design-props-group > h5 {
+    margin: 0 0 .3rem;
+    font-size: .7rem;
+    font-weight: 650;
+    letter-spacing: .04em;
+    color: #7b8794;
+}
+
+/* ---------- 提示（Toast） ---------- */
+.bc-job-toast-wrap {
+    position: fixed;
+    right: 1.2rem;
+    bottom: 1.4rem;
+    z-index: 2100;
+    display: flex;
+    flex-direction: column;
+    gap: .45rem;
+    pointer-events: none;
+}
+
+.bc-print-toast {
+    padding: .55rem .85rem;
+    border-radius: .45rem;
+    background: #111827;
+    color: #fff;
+    font-size: .8rem;
+    box-shadow: 0 6px 18px rgba(15, 23, 42, .22);
+    animation: print-toast-in .16s ease-out;
+}
+
+.bc-print-toast.is-error {
+    background: #b91c1c;
+}
+
+@keyframes print-toast-in {
+    from { opacity: 0; transform: translateY(6px); }
+    to { opacity: 1; transform: none; }
+}
+
+.bc-print-empty {
+    padding: 4rem 1rem;
+    text-align: center;
+    color: var(--print-muted);
+}
+
+/* ---------- 设计器：底部快捷条 + 画布右键菜单 ---------- */
+/* 快捷条浮在舞台底部（不占布局高度，缩略图在右下角，快捷条居中偏左，避免遮挡） */
+.bc-design-quickbar {
+    position: absolute;
+    left: 50%;
+    bottom: .85rem;
+    z-index: 30;
+    display: none;
+    align-items: center;
+    gap: .25rem;
+    max-width: calc(100% - 12rem);
+    padding: .3rem .45rem;
+    border-radius: .55rem;
+    background: rgba(17, 24, 39, .92);
+    box-shadow: 0 8px 22px rgba(15, 23, 42, .3);
+    transform: translateX(-50%);
+    overflow-x: auto;
+}
+
+.bc-design-quickbar.has-selection,
+.bc-design-quickbar.has-multi {
+    display: flex;
+}
+
+.bc-design-quickbar-info {
+    padding: 0 .35rem;
+    color: #cbd5e1;
+    font-size: .72rem;
+    white-space: nowrap;
+}
+
+.bc-design-quickbar .bc-design-sep {
+    background: rgba(148, 163, 184, .35);
+}
+
+.bc-design-quick {
+    padding: .2rem .45rem;
+    border: 0;
+    border-radius: .35rem;
+    background: transparent;
+    color: #e2e8f0;
+    font-size: .72rem;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.bc-design-quick:hover:not(:disabled) {
+    background: rgba(96, 165, 250, .22);
+    color: #fff;
+}
+
+.bc-design-quick:disabled {
+    color: #64748b;
+    cursor: default;
+}
+
+.bc-design-quick-danger:hover:not(:disabled) {
+    background: rgba(239, 68, 68, .28);
+}
+
+/* 右键菜单：挂在 .bc-design-layout 里，position: fixed 用鼠标坐标定位，超出视口由 JS 夹回 */
+.bc-design-menu {
+    position: fixed;
+    z-index: 2200;
+    display: none;
+    flex-direction: column;
+    min-width: 11.5rem;
+    max-height: 70vh;
+    overflow-y: auto;
+    padding: .3rem;
+    border: 1px solid var(--print-line);
+    border-radius: .5rem;
+    background: #fff;
+    box-shadow: 0 12px 30px rgba(15, 23, 42, .22);
+}
+
+.bc-design-menu.show {
+    display: flex;
+}
+
+.bc-design-menu-title {
+    padding: .3rem .5rem .2rem;
+    color: #94a3b8;
+    font-size: .68rem;
+    font-weight: 650;
+    letter-spacing: .04em;
+}
+
+.bc-design-menu-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .8rem;
+    padding: .28rem .5rem;
+    border: 0;
+    border-radius: .35rem;
+    background: transparent;
+    color: var(--print-text);
+    font-size: .78rem;
+    text-align: left;
+    cursor: pointer;
+}
+
+.bc-design-menu-item em {
+    color: #9aa3af;
+    font-size: .68rem;
+    font-style: normal;
+}
+
+.bc-design-menu-item:hover:not(:disabled) {
+    background: var(--print-primary-weak);
+    color: var(--print-primary);
+}
+
+.bc-design-menu-item:disabled {
+    color: #c3cad5;
+    cursor: default;
+}
+
+.bc-design-menu-sep {
+    height: 1px;
+    margin: .25rem .35rem;
+    background: var(--print-line);
+}
+
+.bc-design-multi-tip {
+    margin: 0 0 .5rem;
+    padding: .4rem .5rem;
+    border-radius: .4rem;
+    background: var(--print-primary-weak);
+    color: var(--print-primary);
+}
+
+/* ---------- 打印：只留页面本身，纸张尺寸由 JS 注入的 @page 决定 ---------- */
+#printPrintRoot {
+    display: none;
+}
+
+@media print {
+    html, body.bc-print-host {
+        height: auto !important;
+        background: #fff !important;
+        overflow: visible !important;
+    }
+
+    body.bc-print-host > * {
+        display: none !important;
+    }
+
+    body.bc-print-host > #printPrintRoot {
+        display: block !important;
+    }
+
+    #printPrintRoot .rtpf-page {
+        box-shadow: none !important;
+        outline: 0 !important;
+        /* 预览台的「适应」缩放写在 .rtpf-page 的内联 zoom 上；克隆进打印根节点时必须归 1，
+           否则整页内容按预览比例缩成一小块（PDF 里就是大片空白 + 左上角一小坨字）。
+           JS 里 doPrint 也会显式清一次，这里再加一道兜底。 */
+        zoom: 1 !important;
+        transform: none !important;
+        break-after: page;
+        page-break-after: always;
+    }
+
+    #printPrintRoot .rtpf-page:last-child {
+        break-after: auto;
+        page-break-after: auto;
+    }
+}

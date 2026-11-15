@@ -1,0 +1,52 @@
+@namespace BaseCore.PrintHost.Components
+@inject IOptions<PrintHostOptions> PrintHostConfig
+@{
+    // BaseCore 站点的绝对地址（跨站样式表、票据兑换、打印接口回源都用它）。
+    // 与 PrintHostEndpoints.ResolveBaseCoreUrl 保持同一口径：空值回落 127.0.0.1:5199，末尾斜杠去掉。
+    var baseCoreBaseUrl = (PrintHostConfig.Value.BaseCoreBaseUrl ?? string.Empty).Trim().TrimEnd('/');
+    if (baseCoreBaseUrl.Length == 0)
+    {
+        baseCoreBaseUrl = "http://127.0.0.1:5199";
+    }
+}
+<!DOCTYPE html>
+<html lang="zh-CN" data-printhost="1">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <base href="/" />
+    @* 从后台跳进来的页面（后台承载页 iframe、或带 embed=1 / ticket=… 直接开新页）要隐藏整块页头。
+       判定必须早于 <body> 解析：ticket.js 是 defer，可能在首帧之后才跑，会先画一遍「退出登录」再跳掉。
+       真正的判定与后续握手都在 ticket.js 的 embedded() 里（对同一条件再确认一次）。 *@
+    <script>
+        (function () {
+            var search = window.location.search || '';
+            var inFrame = window.parent && window.parent !== window;
+            if (inFrame || /[?&](?:embed=1(?:&|$)|ticket=)/i.test(search)) {
+                document.documentElement.setAttribute('data-printhost-embedded', '1');
+            }
+        })();
+    </script>
+    @* 跨站样式表不受 CORS 限制：与 JobHost 一样复用后台的外观，不另写一套主题（app.css 从 BaseCore 站点取） *@
+    <link rel="stylesheet" href="@(baseCoreBaseUrl)/_content/BootstrapBlazor/css/bootstrap.blazor.bundle.min.css" />
+    <link rel="stylesheet" href="@(baseCoreBaseUrl)/_content/BaseCore.Admin/app.css" />
+    @* 工作台外壳（页头 / 页签 / 卡片 / 工具条 / 分页）来自 BaseCore.Admin 的 workbench.css，
+       与 JobHost 的 /jobs 共用同一份，必须在 print.css 之前加载（变量与骨架先到位）。 *@
+    <link rel="stylesheet" href="@(baseCoreBaseUrl)/_content/BaseCore.Admin/workbench.css" />
+    <link rel="stylesheet" href="/print.css" />
+    @* BaseCore 站点地址：票据兑换（POST /api/ExtAppTicket/Exchange）绑定了 TargetOrigin，
+       必须由浏览器直连 BaseCore 才认得出来源，服务端代理解不出来；所以地址得注入到页面里。 *@
+    <script>window.__PRINT_BASE__ = '@baseCoreBaseUrl';</script>
+    @* defer 保证顺序：先登录态引导，再渲染内核；页面自己的控制器在各自 .razor 末尾。 *@
+    <script src="/ticket.js" defer></script>
+    <script src="/rtpf-render.js" defer></script>
+    @* 外壳（页头）上的公共交互：/print 与 /design 共用，页面脚本不再各绑一套 *@
+    <script src="/print-shell.js" defer></script>
+    <HeadOutlet />
+</head>
+<body class="bc-print-host">
+    <Routes />
+    <div id="blazor-error-ui" style="display:none">页面发生了未处理的错误，请刷新重试。</div>
+    <script src="_framework/blazor.web.js"></script>
+</body>
+</html>
