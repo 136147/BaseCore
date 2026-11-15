@@ -877,31 +877,101 @@ html[data-bc-sidebar="collapsed"] .bc-toggle-icon-collapsed {
     height: 42px;
 }
 
-/* 设备上已有在线会话时的紧凑提示条：一行说明 + 两颗按钮 */
+/* 设备上已有在线会话时的提示条：上面一行说明，下面一行按钮右对齐 */
 .bc-login-session {
     display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: .5rem;
+    flex-direction: column;
+    align-items: stretch;
+    gap: .6rem;
     margin-bottom: 1.25rem;
-    padding: .6rem .75rem;
+    padding: .7rem .85rem .75rem;
     font-size: .82rem;
     color: #374151;
-    background: #f9fafb;
+    background: #f8fafc;
     border: 1px solid #e5e7eb;
-    border-radius: .375rem;
+    border-radius: .5rem;
+}
+
+.bc-login-session-text {
+    display: flex;
+    align-items: center;
+    gap: .5rem;
+    line-height: 1.45;
+}
+
+.bc-login-session-text::before {
+    content: "";
+    flex: 0 0 auto;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #22c55e;
+    box-shadow: 0 0 0 3px #dcfce7;
+}
+
+.bc-login-session-text strong {
+    color: #111827;
+    font-weight: 600;
 }
 
 .bc-login-session-actions {
     display: inline-flex;
+    flex: 0 0 auto;
     align-items: center;
-    gap: .4rem;
+    justify-content: flex-end;
+    gap: .45rem;
+}
+
+.bc-login-session-actions form {
+    display: inline-flex;
+    margin: 0;
 }
 
 .bc-login-session-actions .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 30px;
+    padding: 0 .8rem;
     font-size: .78rem;
-    padding: .2rem .55rem;
+    font-weight: 500;
+    line-height: 1;
+    white-space: nowrap;
+    border-radius: .4rem;
+    transition: background-color .15s ease, border-color .15s ease, color .15s ease, box-shadow .15s ease;
+}
+
+.bc-login-session-actions .btn-primary {
+    border: 1px solid #2563eb;
+    background: #2563eb;
+    color: #fff;
+    box-shadow: 0 1px 2px rgba(37, 99, 235, .28);
+}
+
+.bc-login-session-actions .btn-primary:hover,
+.bc-login-session-actions .btn-primary:focus {
+    background: #1d4ed8;
+    border-color: #1d4ed8;
+    color: #fff;
+}
+
+.bc-login-session-actions .btn-outline-secondary {
+    border: 1px solid #d1d5db;
+    background: #fff;
+    color: #4b5563;
+}
+
+.bc-login-session-actions .btn-outline-secondary:hover,
+.bc-login-session-actions .btn-outline-secondary:focus {
+    background: #f3f4f6;
+    border-color: #cbd5e1;
+    color: #111827;
+}
+
+@media (max-width: 420px) {
+    .bc-login-session {
+        padding: .6rem .7rem;
+    }
 }
 
 /* 登录失败弹窗：只有「确定」一条出口，失败原因一眼可见 */
