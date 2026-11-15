@@ -1,0 +1,28 @@
+@page "/admin/plat/number-log"
+
+@*
+    日志管理 → 流水号日志：只显示「平台自己」（租户编码 PLATFORM）生成的号码记录，
+    数据由平台「流水号规则」页的生成动作写入（PlatNumberRule/Generate → SysNumberRuleService.GenerateAsync）。
+
+    平台令牌的 DataTenantId 是 PLATFORM，BaseServiceT 的租户收口已经把查询限定在平台自己的行上，
+    所以这里不是「全平台所有租户的号码」视图；要核对某个租户的取号记录，用那个租户自己的「流水号日志」页。
+*@
+
+<EntityCrud Title="平台流水号日志"
+            Description="平台「流水号规则」每次生成都会在服务端留下一条日志：规则编码 / 起始号码 / 结束号码 / 生成数量 / 生成时间。日志随生成事务一起写入，页面只读，可清理历史记录。这里只显示平台自己（租户编码 PLATFORM）生成过的号码；租户侧的取号记录在各租户自己的「日志管理 → 流水号日志」页。"
+            Controller="PlatNumberLog"
+            Entity="SysNumberLog"
+            PermissionPrefix="plat_number_log"
+            SearchField="ruleCode"
+            SearchPlaceholder="按规则编码模糊查询"
+            PageSize="20"
+            Fields="@Columns"
+            AllowCreate="false"
+            AllowEdit="false" />
+
+@code {
+    private static readonly string[] Columns =
+    {
+        "createdTime|生成时间", "ruleCode|规则编码", "startNumber|起始号码", "endNumber|结束号码", "nums|生成数量"
+    };
+}

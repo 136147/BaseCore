@@ -66,6 +66,17 @@ namespace BaseCore.Biz.Application.Controller
         }
 
         /// <summary>
+        /// 启用 / 停用规则（停用后取号直接报「已停用」，历史号码与计数全部保留）。
+        /// <para>动作名 SetStatus 不在动词约定里，权限码在 <c>JwtHandler.CustomActionPermissions</c>
+        /// 显式登记为 <c>sys_number_rule:upd</c>（与接口令牌的启停同一口径：能改规则的人就能启停）。</para>
+        /// </summary>
+        [HttpPost]
+        public async Task<bool> SetStatus(SysNumberRuleSetStatusRequest data)
+        {
+            return await ISysNumberRuleService.SetStatusAsync(data.Id, data.Enabled);
+        }
+
+        /// <summary>
         /// 生成流水号（分布式并发安全：Redis锁 + Redis原子计数器）
         /// <para>
         /// 同一规则并发调用时<b>排队</b>执行，不直接回 409：流水号是“必须拿到号”的接口，

@@ -1,12 +1,19 @@
 @page "/admin/sys/menu"
+@using System.Text.Json
+@inject UiApiClient Api
+@inject UiPermissionService Permissions
+@inject UiSessionEvents SessionEvents
+@inject UiToastService Toast
 
 @*
     左右结构：左边菜单树（带图标、可折叠）用来定位上级，右边只列当前节点的直接下级。
     这样新增/编辑时的“上级菜单”就是下拉选择，不用再手填主键。
+    行操作里的「启用/停用」改的是菜单的 IsEnabled：停用后该节点及其下级不再下发导航，也不再授权限码。
 *@
 <ExtAppDocLink />
-<TreeDetailPanel Title="菜单管理"
-                 Description="菜单树既驱动左侧导航，也定义权限码：按钮类型的 PermissionCode 形如 sys_user:add。"
+<TreeDetailPanel @ref="_panel"
+                 Title="菜单管理"
+                 Description="菜单树既驱动左侧导航，也定义权限码：按钮类型的 PermissionCode 形如 sys_user:add。「是否启用」是功能开关：停用某个节点会连同它的下级一起失效（导航不显示、权限码不再授予、接口拒绝，连超管也拦）。「是否可见」只控制界面上是否显示这个入口，不影响角色授权、也不影响接口调用——页面上本来就不放入口的「隐藏按钮」保持默认勾选即可。查询类按钮（动作 list/query/get/detail 等）固定不记录操作日志，保存时由服务端强制关闭。"
                  Controller="SysMenu"
                  Entity="SysMenu"
                  PermissionPrefix="sys_menu"
@@ -17,21 +24,27 @@
                  FormFields="@EditFields"
                  LabelSpecs="@Labels"
                  TreeTitle="菜单树"
-                 TreeExcludeField="type" />
+                 TreeExcludeField="type"
+                 RowActions="@(_canSetStatus ? ToggleButton : null)" />
 
 @code {
     private static readonly string[] Columns =
     {
         "code|编码", "name|名称", "path|路由", "icon|图标|icon", "permissionCode|权限码", "appCode|所属应用",
         "type|类型|select|||||dict:MENU_TYPE", "openMode|打开方式|select|||||dict:MENU_OPEN_MODE",
-        "isVisible|是否可见|bool", "isRefreshOnSwitch|切换时刷新|bool", "orderNo|排序"
+        "isEnabled|是否启用|bool",
+        "isVisible|是否可见|bool", "isLogOperation|记录操作日志|bool", "isRefreshOnSwitch|切换时刷新|bool", "orderNo|排序"
     };
 
     private static readonly string[] EditFields =
     {
         "mstId|上级菜单|select|||SysMenu:id:name:type!=2", "code|编码|text||required", "name|名称|text||required",
         "path|路由", "icon|图标|icon", "permissionCode|权限码",
-        "type|类型|select|||||dict:MENU_TYPE", "isVisible|是否可见|bool", "isRefreshOnSwitch|切换时刷新界面|bool", "orderNo|排序|number",
+        "type|类型|select|||||dict:MENU_TYPE", "isVisible|是否可见|bool",
+        // 记录操作日志：只有按钮有意义（type=2），菜单/页签上不显示这一格（第 9 段 show: 条件）。
+        // 查询类按钮（权限码动作 list/query/get/detail 等）这一格只是显示，保存时服务端强制关成 false。
+        "isLogOperation|记录操作日志|bool||||||show:type=2",
+        "isRefreshOnSwitch|切换时刷新界面|bool", "orderNo|排序|number",
         // 所属应用：只对「页签」有意义，留空=当前前端界面（内置 local）。
         // 指向外部前端时，打开页面会先申请一次性票据（60 秒、单次、绑定来源），由对方兑换访问令牌。
         "appCode|所属应用|select|||SysApp:code:name",
@@ -41,4 +54,58 @@
     };
 
     private static readonly string[] Labels = { "type=0=菜单,1=页签,2=按钮", "openMode=0=页签打开,1=新窗口打开" };
+
+    private TreeDetailPanel? _panel;
+    private bool _canSetStatus;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _canSetStatus = await Permissions.CanAsync("sys_menu", "setstatus");
+    }
+
+    /// <summary>行内「启用/停用」：停用后该节点及其下级不再下发菜单、也不再授权限码</summary>
+    private RenderFragment<Dictionary<string, JsonElement>> ToggleButton => row =>
+        @<button type="button" class="btn btn-sm btn-outline-secondary"
+                 data-menu-toggle
+                 @onclick="() => ToggleAsync(row)">@(IsEnabled(row) ? "停用" : "启用")</button>;
+
+    private static bool IsEnabled(Dictionary<string, JsonElement> row)
+    {
+        if (!row.TryGetValue("isEnabled", out var value))
+        {
+            return true;
+        }
+
+        return value.ValueKind switch
+        {
+            JsonValueKind.False => false,
+            JsonValueKind.True => true,
+            JsonValueKind.Number => value.TryGetDecimal(out var number) && number != 0,
+            JsonValueKind.String => !string.Equals(value.GetString(), "false", StringComparison.OrdinalIgnoreCase)
+                                    && value.GetString() != "0",
+            _ => true
+        };
+    }
+
+    private async Task ToggleAsync(Dictionary<string, JsonElement> row)
+    {
+        if (!row.TryGetValue("id", out var idElement)
+            || !decimal.TryParse(UiFieldCatalog.RawOf(idElement), out var id))
+        {
+            return;
+        }
+
+        var enabled = !IsEnabled(row);
+        var result = await Api.PostAsync<bool>("/api/SysMenu/SetStatus", new { id, enabled });
+        if (!result.Succeeded)
+        {
+            Toast.Danger(result.Message);
+            return;
+        }
+
+        Toast.Success(enabled ? "菜单已启用。" : "菜单已停用：该节点及其下级不再显示，权限码也不再授予。");
+        _panel?.RefreshGrid();
+        // 侧边导航按当前用户菜单缓存渲染，停用/启用后要让导航重新取一次
+        SessionEvents.NotifyMenusChanged();
+    }
 }

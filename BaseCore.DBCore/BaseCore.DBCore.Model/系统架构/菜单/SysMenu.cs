@@ -22,7 +22,7 @@ namespace BaseCore.DBCore.Model
         /// <summary>
         /// 菜单编号-自动生成，唯一，不能修改
         /// </summary>
-        [SugarColumn(ColumnDescription = "菜单编号", IsNullable = false, Length = 20)]
+        [SugarColumn(ColumnDescription = "菜单编号", IsNullable = false, Length = 50)]
         public string? Code { get; set; } = string.Empty;
 
         /// <summary>
@@ -72,6 +72,16 @@ namespace BaseCore.DBCore.Model
         /// </summary>
         [SugarColumn(ColumnDescription = "是否显示", IsNullable = false)]
         public bool IsVisible { get; set; }
+
+        /// <summary>
+        /// 是否记录操作日志（只对「按钮」类型有意义，默认 true）
+        /// </summary>
+        /// <remarks>
+        /// 按钮的 PermissionCode 就是它调用的接口权限码：把它关掉，该接口的写操作不再进「操作日志」。
+        /// 默认 true —— 新增的按钮自动记录，只有管理员显式关掉的才不记。
+        /// </remarks>
+        [SugarColumn(ColumnDescription = "记录操作日志", IsNullable = false)]
+        public bool IsLogOperation { get; set; } = true;
 
         /// <summary>
         /// 切换页签 / 刷新页面时是否重建查询条件（默认 false = 保留上次的查询条件）

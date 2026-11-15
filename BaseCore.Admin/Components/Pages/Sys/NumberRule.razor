@@ -4,7 +4,7 @@
 @inject UiToastService Toast
 
 <EntityCrud Title="流水号规则"
-            Description="按规则生成业务单号；生成动作带 Redis 分布式锁 + 事务，并发下号码不重复。前缀/后缀支持两种占位符：① 日期占位符（按生成时刻动态替换），如 LG{yyyyMMdd} → LG20261101、{yyyyMMddHHmm} → 202611011430、{yyMMddHHmmss} → 261101143000、{yyyy年MM月} → 2026年11月；② 外部参数占位符，如 DDD{PARTCODE}，点“生成”后在弹窗里按解析出的参数名称逐行输入参数值（字典形式传给接口），未提供值的参数不会生成残缺号码。"
+            Description="按规则生成业务单号；生成动作带 Redis 分布式锁 + 事务，并发下号码不重复。前缀/后缀支持两种占位符：① 日期占位符（按生成时刻动态替换），如 LG{yyyyMMdd} → LG20261101、{yyyyMMddHHmm} → 202611011430、{yyMMddHHmmss} → 261101143000、{yyyy年MM月} → 2026年11月；② 外部参数占位符，如 DDD{PARTCODE}，点“生成”后在弹窗里按解析出的参数名称逐行输入参数值（字典形式传给接口），未提供值的参数不会生成残缺号码。「日期段格式」留空 = 号码里不带日期（此时每日/每月/每年重置只是让序号按周期归零，跨周期后号码会重复）；要带日期就填 yyyyMMdd / yyMMdd 这类格式，或直接在前缀/后缀里写日期占位符。"
             Controller="SysNumberRule"
             Entity="SysNumberRule"
             PermissionPrefix="sys_number_rule"
@@ -22,7 +22,17 @@
         }
         @if (_canGenerate)
         {
-            <button type="button" class="btn btn-sm btn-outline-success" data-action="generate" @onclick="() => OpenGenerateAsync(row)">生成</button>
+            @* 停用的规则不能再取号：按钮留在原位但置灰，避免“点了没反应” *@
+            <button type="button" class="btn btn-sm btn-outline-success" data-action="generate"
+                    disabled="@(!IsEnabled(row))"
+                    title="@(IsEnabled(row) ? "生成流水号" : "规则已停用，启用后才能取号")"
+                    @onclick="() => OpenGenerateAsync(row)">生成</button>
+        }
+        @if (_canToggle)
+        {
+            @* 启停复用「修改」权限码（sys_number_rule:upd）：停用只停取号，不动历史号码与当前序号 *@
+            <button type="button" class="btn btn-sm btn-outline-secondary" data-action="toggle-status"
+                    @onclick="() => ToggleAsync(row)">@(IsEnabled(row) ? "停用" : "启用")</button>
         }
     </RowActions>
 </EntityCrud>
@@ -156,17 +166,24 @@
 @code {
     private static readonly string[] Columns =
     {
-        "code|规则编码", "name|规则名称", "prefix|前缀", "suffix|后缀", "sequenceDigit|位数",
-        "resetType|重置方式|select|||||dict:RESET_TYPE", "lastNumber|最后号码", "nowSeq|当前序号"
+        "code|规则编码", "name|规则名称", "prefix|前缀", "suffix|后缀", "dateFormat|日期段格式", "sequenceDigit|位数",
+        "resetType|重置方式|select|||||dict:RESET_TYPE", "lastNumber|最后号码", "nowSeq|当前序号",
+        "isEnabled|启用状态|bool"
     };
 
     private static readonly string[] EditFields =
     {
         "code|规则编码|text||required", "name|规则名称|text||required", "prefix|前缀", "suffix|后缀",
+        "dateFormat|日期段格式（留空 = 号码里不带日期）|text",
         "sequenceDigit|位数|number|", "startSequence|起始序号|number",
-        "resetType|重置方式|select|||||dict:RESET_TYPE", "description|描述|textarea"
+        "resetType|重置方式|select|||||dict:RESET_TYPE", "isEnabled|启用状态|bool", "description|描述|textarea"
     };
-    private static readonly string[] Labels = { "resetType=0=不重置,1=每日,2=每月,3=每年" };
+
+    private static readonly string[] Labels =
+    {
+        "resetType=0=不重置,1=每日,2=每月,3=每年",
+        "isEnabled=是=启用,否=停用（停用后该规则不再取号，已有号码与当前序号保留）"
+    };
 
     /// <summary>生成结果在弹窗里最多铺多少个号码，超过只显示「起始号 ~ 结束号」</summary>
     private const int MaxDisplayNumbers = 100;
@@ -184,10 +201,14 @@
     /// <summary>按钮级权限：生成号码（sys_number_rule:generate）</summary>
     private bool _canGenerate;
 
+    /// <summary>按钮级权限：启用/停用（复用修改权限 sys_number_rule:upd）</summary>
+    private bool _canToggle;
+
     protected override async Task OnInitializedAsync()
     {
         _canPreview = await Permissions.CanAsync("sys_number_rule", "preview");
         _canGenerate = await Permissions.CanAsync("sys_number_rule", "generate");
+        _canToggle = await Permissions.CanAsync("sys_number_rule", "upd");
     }
 
     /// <summary>列表刷新标记：生成号码后自增，「最后号码 / 当前序号」两列立刻更新</summary>
@@ -200,6 +221,9 @@
     private string? _genCode;
     private string? _genPrefix;
     private string? _genSuffix;
+
+    /// <summary>规则的日期段格式（空 = 号码里不带日期）：预览与生成口径必须一致</summary>
+    private string? _genDateFormat;
     private int _genDigit = 6;
     private int _genStart = 1;
 
@@ -218,12 +242,57 @@
         public bool Locked { get; set; }
     }
 
+    /// <summary>行里的启用状态：缺列时按「启用」处理（老接口不回该字段时不至于把按钮全禁用）</summary>
+    private static bool IsEnabled(Dictionary<string, JsonElement> row)
+    {
+        if (!row.TryGetValue("isEnabled", out var value))
+        {
+            return true;
+        }
+
+        return value.ValueKind switch
+        {
+            JsonValueKind.False => false,
+            JsonValueKind.True => true,
+            JsonValueKind.Number => value.TryGetDecimal(out var number) && number != 0,
+            JsonValueKind.String => !string.Equals(value.GetString(), "false", StringComparison.OrdinalIgnoreCase)
+                                    && value.GetString() != "0",
+            _ => true
+        };
+    }
+
+    /// <summary>行内「启用/停用」：停用后该规则不再取号（服务端同样会拒绝，界面只是先把入口挡住）</summary>
+    private async Task ToggleAsync(Dictionary<string, JsonElement> row)
+    {
+        if (!row.TryGetValue("id", out var idElement)
+            || !decimal.TryParse(UiFieldCatalog.RawOf(idElement), out var id))
+        {
+            return;
+        }
+
+        var enabled = !IsEnabled(row);
+        var result = await Api.PostAsync<bool>("/api/SysNumberRule/SetStatus", new { id, enabled });
+        if (!result.Succeeded)
+        {
+            Toast.Danger(result.Message);
+            return;
+        }
+
+        Toast.Success(enabled
+            ? "规则已启用，可以继续取号。"
+            : "规则已停用：该规则不再取号，已有号码与当前序号保留。");
+        // 让网格重新拉一次：启用状态列与「停用/启用」按钮文案都要跟着变
+        _refreshKey = Guid.NewGuid().ToString("N");
+    }
+
     private async Task PreviewAsync(Dictionary<string, JsonElement> row)
     {
         var body = new Dictionary<string, object?>
         {
             ["prefix"] = ReadText(row, "prefix"),
             ["suffix"] = ReadText(row, "suffix"),
+            // 日期段格式要跟着规则走：不传的话预览会按接口默认值拼出一段日期，与实际生成对不上
+            ["dateFormat"] = ReadText(row, "dateFormat"),
             ["sequenceDigit"] = ReadInt(row, "sequenceDigit") ?? 6,
             ["startSequence"] = ReadInt(row, "startSequence") ?? 1
         };
@@ -254,6 +323,7 @@
         _genCode = ReadText(row, "code");
         _genPrefix = ReadText(row, "prefix");
         _genSuffix = ReadText(row, "suffix");
+        _genDateFormat = ReadText(row, "dateFormat");
         _genDigit = ReadInt(row, "sequenceDigit") ?? 6;
         _genStart = ReadInt(row, "startSequence") ?? 1;
         _genCount = 1;
@@ -277,6 +347,7 @@
     {
         _genOpen = false;
         _genParams.Clear();
+        _genDateFormat = null;
         _genSample = null;
         _genError = null;
         _genResult = null;
@@ -340,6 +411,7 @@
         {
             ["prefix"] = _genPrefix,
             ["suffix"] = _genSuffix,
+            ["dateFormat"] = _genDateFormat,
             ["sequenceDigit"] = _genDigit,
             ["startSequence"] = _genStart,
             ["params"] = BuildParams()

@@ -12,7 +12,7 @@
 <ExtAppDocLink />
 
 <TreeDetailPanel Title="基础数据 · 租户菜单"
-                 Description="菜单树既驱动左侧导航，也定义权限码：按钮类型的 PermissionCode 形如 sys_user:add。"
+                 Description="菜单树既驱动左侧导航，也定义权限码：按钮类型的 PermissionCode 形如 sys_user:add。查询类按钮（动作 list/query/get/detail 等）固定不记录操作日志，保存时由服务端强制关闭。"
                  Controller="SysMenu"
                  Entity="SysMenu"
                  PermissionPrefix="sys_menu"
@@ -34,14 +34,18 @@
     private static readonly string[] Columns =
     {
         "code|编码", "name|名称", "path|路由", "icon|图标|icon", "permissionCode|权限码", "appCode|所属应用",
-        "type|类型|select|||||dict:MENU_TYPE", "openMode|打开方式|select|||||dict:MENU_OPEN_MODE", "isVisible|是否可见|bool", "orderNo|排序"
+        "type|类型|select|||||dict:MENU_TYPE", "openMode|打开方式|select|||||dict:MENU_OPEN_MODE", "isVisible|是否可见|bool", "isLogOperation|记录操作日志|bool", "orderNo|排序"
     };
 
     private static readonly string[] EditFields =
     {
         "mstId|上级菜单|select|||SysMenu:id:name:type!=2", "code|编码|text||required", "name|名称|text||required",
         "path|路由", "icon|图标|icon", "permissionCode|权限码",
-        "type|类型|select|||||dict:MENU_TYPE", "isVisible|是否可见|bool", "orderNo|排序|number",
+        "type|类型|select|||||dict:MENU_TYPE", "isVisible|是否可见|bool",
+        // 记录操作日志：只有按钮有意义（type=2），菜单/页签上不显示这一格（第 9 段 show: 条件）。
+        // 查询类按钮（权限码动作 list/query/get/detail 等）这一格只是显示，保存时服务端强制关成 false。
+        "isLogOperation|记录操作日志|bool||||||show:type=2",
+        "orderNo|排序|number",
         "appCode|所属应用|select|||SysApp:code:name",
         // 打开方式：页签打开=占用后台页签；新窗口打开=另开浏览器窗口，不占页签
         "openMode|打开方式|select|||||dict:MENU_OPEN_MODE",

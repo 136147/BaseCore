@@ -33,8 +33,11 @@ namespace BaseCore.Biz.Domain
             foreach (var item in datas)
             {
                 var dto = item.Adapt<PlatRolePermissionOutDto>();
-                // 派生列：OutDto 是扁平契约，不再继承实体，计算属性需要显式赋值
-                dto.PermissionCode = item.PlatMenu?.PermissionCode;
+                // 派生列：OutDto 是扁平契约，不再继承实体，计算属性需要显式赋值。
+                // 授权关系行本身保留，避免角色配置页勾选状态丢失。
+                // 两个开关分工：「启用」是功能开关（停用 = 不授予权限码 = 接口拒绝）；
+                // 「可见」只是界面显示开关（关掉 = 页面上不渲染这个按钮，授权与接口照常）。
+                dto.PermissionCode = item.PlatMenu is { IsEnabled: false } ? null : item.PlatMenu?.PermissionCode;
                 result.Add(dto);
             }
 
@@ -42,11 +45,13 @@ namespace BaseCore.Biz.Domain
         }
 
         /// <summary>
-        /// 平台角色授权弹窗的数据：全量平台菜单树（含按钮）+ 该角色已勾选的菜单主键
+        /// 平台角色授权弹窗的数据：启用中的平台菜单树（含按钮）+ 该角色已勾选的菜单主键
         /// </summary>
         /// <remarks>
         /// 查询口径与 <see cref="GetListByRoleIds"/> 一致（平台侧不带租户过滤，
         /// 种子数据的 PLAT_ROLE_PERMISSION/PALT_MENU 归属是 <c>PLATFORM</c>）。
+        /// 只列「启用」的节点（含祖先停用的整棵子树）：停用在登录侧等于不授予权限码，
+        /// 列出来只会勾出「界面已勾、登录没有」的假授权；<c>IsVisible=false</c> 的隐藏按钮不过滤。
         /// </remarks>
         public async Task<RoleAuthorizeOut> GetRoleAuthorizeAsync(decimal roleId)
         {
@@ -59,23 +64,27 @@ namespace BaseCore.Biz.Domain
                 .OrderBy(x => x.OrderNo)
                 .ToListAsync();
 
+            var disabledIds = ResolveDisabledSubtreeIds(menus.Select(x => (x.Id, x.MstId, x.IsEnabled)));
+
             var granted = await DbNow.Queryable<PlatRolePermission>()
                 .NotDel()
                 .Where(x => x.MstId == role.Id)
                 .Select(x => x.MenuId)
                 .ToListAsync();
 
-            var flat = menus.Select(x => new RoleAuthorizeMenuOut
-            {
-                Id = x.Id,
-                MstId = x.MstId,
-                Code = x.Code,
-                Name = x.Name,
-                PermissionCode = x.PermissionCode,
-                Type = (int)x.Type,
-                IsVisible = x.IsVisible,
-                OrderNo = x.OrderNo
-            }).ToList();
+            var flat = menus
+                .Where(x => !disabledIds.Contains(x.Id))
+                .Select(x => new RoleAuthorizeMenuOut
+                {
+                    Id = x.Id,
+                    MstId = x.MstId,
+                    Code = x.Code,
+                    Name = x.Name,
+                    PermissionCode = x.PermissionCode,
+                    Type = (int)x.Type,
+                    IsVisible = x.IsVisible,
+                    OrderNo = x.OrderNo
+                }).ToList();
 
             return new RoleAuthorizeOut
             {
@@ -109,11 +118,17 @@ namespace BaseCore.Biz.Domain
 
             var userId = UserContextService.UserId;
 
-            // 只接受真实存在的菜单，避免前端旧缓存里的已删菜单被写进来
+            // 只接受真实存在、且「启用」的菜单，避免前端旧缓存里的已删/停用菜单被写进来。
+            // 停用节点不授予权限码，写进来只会变成脏授权。
             var wanted = (data.MenuIds ?? new List<decimal>()).Where(x => x > 0).Distinct().ToList();
-            var validMenuIds = wanted.Count == 0
-                ? new List<decimal>()
-                : await DbNow.Queryable<PlatMenu>().NotDel().Where(x => wanted.Contains(x.Id)).Select(x => x.Id).ToListAsync();
+            var allMenus = await DbNow.Queryable<PlatMenu>()
+                .NotDel()
+                .Select(x => new { x.Id, x.MstId, x.IsEnabled })
+                .ToListAsync();
+            var disabledIds = ResolveDisabledSubtreeIds(allMenus.Select(x => (x.Id, x.MstId, x.IsEnabled)));
+            var enabledMenuIds = allMenus.Select(x => x.Id).Where(x => !disabledIds.Contains(x)).ToHashSet();
+
+            var validMenuIds = wanted.Where(enabledMenuIds.Contains).ToList();
 
             var existing = await DbNow.Queryable<PlatRolePermission>()
                 .NotDel()
@@ -122,7 +137,12 @@ namespace BaseCore.Biz.Domain
 
             var existingMenuIds = existing.Select(x => x.MenuId).ToHashSet();
             var toAdd = validMenuIds.Where(x => !existingMenuIds.Contains(x)).ToList();
-            var toDelIds = existing.Where(x => !validMenuIds.Contains(x.MenuId)).Select(x => x.Id).ToList();
+            // 差集只在「授权树里出现过的菜单」范围内做：停用节点的既有授权要原样保留，
+            // 否则保存一次该角色，停用按钮的授权就被静默回收，重新启用后权限也不会回来。
+            var toDelIds = existing
+                .Where(x => enabledMenuIds.Contains(x.MenuId) && !validMenuIds.Contains(x.MenuId))
+                .Select(x => x.Id)
+                .ToList();
 
             if (toAdd.Count == 0 && toDelIds.Count == 0)
             {
@@ -208,6 +228,40 @@ namespace BaseCore.Biz.Domain
             }
 
             throw Oops.Err(403, "只有平台管理员可以维护平台角色授权");
+        }
+
+        /// <summary>
+        /// 停用节点及其全部下级的 Id 集合（停用父页签 = 整棵子树不再授予权限码）。
+        /// </summary>
+        private static HashSet<decimal> ResolveDisabledSubtreeIds(IEnumerable<(decimal Id, decimal MstId, bool IsEnabled)> nodes)
+        {
+            var rows = nodes.ToList();
+            var disabled = rows.Where(x => !x.IsEnabled).Select(x => x.Id).ToHashSet();
+            if (disabled.Count == 0)
+            {
+                return disabled;
+            }
+
+            var children = rows.GroupBy(x => x.MstId)
+                .ToDictionary(g => g.Key, g => g.Select(x => x.Id).ToList());
+            var queue = new Queue<decimal>(disabled);
+            while (queue.Count > 0)
+            {
+                if (!children.TryGetValue(queue.Dequeue(), out var ids))
+                {
+                    continue;
+                }
+
+                foreach (var id in ids)
+                {
+                    if (disabled.Add(id))
+                    {
+                        queue.Enqueue(id);
+                    }
+                }
+            }
+
+            return disabled;
         }
 
         /// <summary>

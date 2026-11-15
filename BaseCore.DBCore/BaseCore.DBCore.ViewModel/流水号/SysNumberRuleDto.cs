@@ -29,6 +29,22 @@ namespace BaseCore.DBCore.ViewModel
 
 	}
 
+	/// <summary>
+	/// 启用 / 停用请求（规则停用后不再参与取号，历史数据保留）
+	/// </summary>
+	public class SysNumberRuleSetStatusRequest
+	{
+		/// <summary>
+		/// 规则主键
+		/// </summary>
+		public decimal Id { get; set; }
+
+		/// <summary>
+		/// 是否启用
+		/// </summary>
+		public bool Enabled { get; set; }
+	}
+
 
 
 }

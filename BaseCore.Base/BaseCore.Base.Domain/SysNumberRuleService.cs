@@ -25,7 +25,6 @@ namespace BaseCore.DBCore.Domain
     [Injection(Proxy = typeof(DlsTranProxy))]
     public class SysNumberRuleService(SequenceService SequenceService): BaseServiceT<SysNumberRule, SysNumberRuleSaveDto, SysNumberRuleOutDto, SysNumberRuleSearchDto>, ISysNumberRuleService
     {
-
         protected override async Task<(bool, string)> AddCheckBefore(SysNumberRuleSaveDto data)
         {
             var error = Normalize(data);
@@ -85,7 +84,11 @@ namespace BaseCore.DBCore.Domain
         /// 2. 名称空则用编码兜底；
         /// 3. SequenceDigit 允许 1~12（这个上限直接决定流水号能不能装下，超了就是溢出错误）；
         /// 4. StartSequence 至少为 1；
-        /// 5. DateFormat 按重置类型补默认值（Daily=yyyyMMdd、Monthly=yyyyMM、Yearly=yyyy、None=空）。
+        /// 5. DateFormat 就是「号码中间那段日期」，**留空 = 号码里不带日期**，不再按重置类型自动补：
+        ///    自动补会让「只想拼 前缀+后缀+序号」的规则凭空多出一段日期（例如 TASK + TASK 变成
+        ///    TASK20261111TASK0001）。要带日期就在前缀/后缀里写 {yyyyMMdd} 占位符，或显式填日期格式。
+        ///    也不能把 null 归一成空串——更新走的是「null 不写库」的补丁语义，归一了会把别的调用
+        ///    没带这个字段时的已配日期清掉。
         /// </summary>
         private static string? Normalize(SysNumberRuleSaveDto data)
         {
@@ -115,17 +118,14 @@ namespace BaseCore.DBCore.Domain
                 data.StartSequence = 1;
             }
 
-            if (string.IsNullOrWhiteSpace(data.DateFormat))
+            // 只清理显式传上来的空白的日期格式（"  " → 空串），null 保持 null（不写库）
+            if (data.DateFormat is not null)
             {
-                data.DateFormat = data.ResetType switch
-                {
-                    ResetTypeEnum.Daily => "yyyyMMdd",
-                    ResetTypeEnum.Monthly => "yyyyMM",
-                    ResetTypeEnum.Yearly => "yyyy",
-                    _ => string.Empty,
-                };
+                data.DateFormat = data.DateFormat.Trim();
             }
 
+            // DateFormat 不再按重置类型补默认值：留空就是「号码里不带日期」。
+            // （重置周期与号码里是否带日期是两件事：每日重置但不带日期，跨天号码会重复，由调用方自行决定。）
             data.Prefix ??= string.Empty;
             data.Suffix ??= string.Empty;
             data.Description ??= string.Empty;
@@ -555,6 +555,32 @@ namespace BaseCore.DBCore.Domain
         /// </summary>
         private const int MaxMaterializeCount = 100_000;
 
+        /// <summary>
+        /// 启用 / 停用规则：停用只是不再允许取号，历史号码、当前序号、日志全部保留。
+        /// <para>取号侧 <see cref="GenerateAsync"/> 对停用规则会直接回「已停用」，
+        /// 不会再落到「规则不存在」，避免调用方去查编码写错没写错。</para>
+        /// </summary>
+        public async Task<bool> SetStatusAsync(decimal id, bool enabled)
+        {
+            var row = await DbNow.Queryable<SysNumberRule>()
+                .WithTenant()
+                .Where(x => x.Id == id && !x.IsDeleted)
+                .FirstAsync();
+
+            if (row == null)
+            {
+                throw Oops.Oh("流水号规则不存在或已删除！");
+            }
+
+            // 停用是把值改成 false：基类通用更新会把默认值当「没填」忽略，所以这里显式写列。
+            await DbNow.Updateable<SysNumberRule>()
+                .SetColumns(x => x.IsEnabled == enabled)
+                .Where(x => x.Id == id)
+                .ExecuteCommandAsync();
+
+            return true;
+        }
+
         [DlsTranLock(key: "NumberDls服务内部:{data.Code}:{TenantId}", Tran = true, Wait = true)]
         public async Task<NumberSequenceOutDto> GenerateAsync(NumberSequenceReqDto data)
         {
@@ -574,10 +600,11 @@ namespace BaseCore.DBCore.Domain
             // 编码按「忽略大小写」比对：规则保存时会被 Normalize 收敛成大写，但老数据/种子可能是小写
             // （sys_api_token），而调用方手输的是大写，直接等值比对就会报「规则不存在」。
             // 单个租户的规则通常只有几条，取回来在内存里比，避免依赖 SqlSugar 对 upper() 的翻译。
+            // 停用的规则也要取回来：只有在内存里认出它，才能回「规则已停用」这句明确的话。
+            // 用 IsActived() 在 SQL 里过滤掉的话，停用规则会落到下面那句「不存在」，调用方会去查编码拼写。
             var tenantRules = await Db.Queryable<SysNumberRule>()
                 .NotDel()
                 .WithTenant()
-                .IsActived()
                 .ToListAsync();
 
             var rule = tenantRules.FirstOrDefault(x =>
@@ -586,6 +613,11 @@ namespace BaseCore.DBCore.Domain
             if (rule == null)
             {
                 throw Oops.Oh($"流水号规则 {code} 不存在！");
+            }
+
+            if (!rule.IsEnabled)
+            {
+                throw Oops.Oh($"流水号规则 {code} 已停用，请先在「流水号规则」里启用后再取号！");
             }
 
             // 库里的编码是唯一权威：Redis 键、日志都用它，大小写不同的调用才不会劈成两个号段
@@ -786,6 +818,11 @@ namespace BaseCore.DBCore.Domain
         /// 预览流水号：展开前后缀里的 .NET 日期占位符后拼一个示例，不占用序列号
         /// </summary>
         NumberPreviewResult Preview(NumberPreviewRequest data);
+
+        /// <summary>
+        /// 启用 / 停用规则（停用后 <see cref="GenerateAsync"/> 直接拒绝取号，历史数据全部保留）
+        /// </summary>
+        Task<bool> SetStatusAsync(decimal id, bool enabled);
         // 其他需要对外暴露的方法也可以在此声明
     }
 

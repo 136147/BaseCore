@@ -94,8 +94,11 @@ namespace BaseCore.DBCore.ViewModel
         /// <summary>后缀，同样支持日期占位符</summary>
         public string? Suffix { get; set; }
 
-        /// <summary>日期格式（重置类型的日期片段）</summary>
-        public string? DateFormat { get; set; } = "yyyyMMdd";
+        /// <summary>
+        /// 日期段格式：号码中间那段日期（如 <c>yyyyMMdd</c>）。
+        /// <para>**留空（默认）= 号码里不带日期**，与生成口径一致；调用方要预览带日期的号码就显式传格式。</para>
+        /// </summary>
+        public string? DateFormat { get; set; }
 
         /// <summary>流水号位数</summary>
         public int SequenceDigit { get; set; } = 6;

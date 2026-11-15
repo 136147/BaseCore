@@ -17,7 +17,7 @@ namespace BaseCore.DBCore.Model
         /// <summary>
         /// 菜单编码
         /// </summary>
-        [SugarColumn(ColumnDescription = "菜单编码", IsNullable = false, Length = 30)]
+        [SugarColumn(ColumnDescription = "菜单编码", IsNullable = false, Length = 50)]
         public string? Code { get; set; } = string.Empty;
 
         /// <summary>
@@ -61,6 +61,12 @@ namespace BaseCore.DBCore.Model
         /// </summary>
         [SugarColumn(ColumnDescription = "是否显示", IsNullable = false)]
         public bool IsVisible { get; set; } = true;
+
+        /// <summary>
+        /// 是否记录操作日志（只对「按钮」类型有意义，默认 true）
+        /// </summary>
+        [SugarColumn(ColumnDescription = "记录操作日志", IsNullable = false)]
+        public bool IsLogOperation { get; set; } = true;
 
         /// <summary>
         /// 切换页签 / 刷新页面时是否重建查询条件（默认 false = 保留上次的查询条件）

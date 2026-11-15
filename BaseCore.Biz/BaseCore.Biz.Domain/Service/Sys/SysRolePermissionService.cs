@@ -77,12 +77,19 @@ namespace BaseCore.Biz.Domain
         }
 
         /// <summary>
-        /// 角色授权弹窗的数据：全量租户菜单树（含按钮）+ 该角色已勾选的菜单主键
+        /// 角色授权弹窗的数据：启用中的租户菜单树（含按钮）+ 该角色已勾选的菜单主键
         /// </summary>
         /// <remarks>
+        /// <para>
         /// 与登录下发权限的查询口径保持一致（<c>NotDel().WithTenant()</c>），
         /// 这样弹窗里看到的勾选状态就是登录真正会拿到的授权，不会出现“界面已勾、登录没有”。
         /// 菜单本身是全局数据（DBInit 种下的 SYS_MENU 不分租户），这里按“全局 + 当前租户”取。
+        /// </para>
+        /// <para>
+        /// 只列「启用」的节点（含祖先停用的整棵子树）：停用在登录侧等于“不授予权限码”，
+        /// 列出来也勾不出真实授权。<c>IsVisible=false</c> 的隐藏按钮不过滤——它只表示“界面上没有入口”，
+        /// 授权与接口调用照常，正是敏感接口需要的形态。
+        /// </para>
         /// </remarks>
         public async Task<RoleAuthorizeOut> GetRoleAuthorizeAsync(decimal roleId)
         {
@@ -96,6 +103,11 @@ namespace BaseCore.Biz.Domain
                 .OrderBy(x => x.OrderNo)
                 .ToListAsync();
 
+            // 授权树只列「启用」的节点：停用节点（含祖先停用的整棵子树）登录后根本不授予权限码
+            // （GetPermissionCodesByIds 只看 IsEnabled），放进弹窗只会勾出「界面已勾、登录没有」的假授权。
+            // 「可见」不参与过滤：隐藏按钮（IsVisible=false）照样要在授权树里勾得到，它只是界面上没有入口。
+            var disabledIds = ResolveDisabledSubtreeIds(menus.Select(x => (x.Id, x.MstId, x.IsEnabled)));
+
             var granted = await Db.Queryable<SysRolePermission>()
                 .NotDel()
                 .WithTenant()
@@ -103,7 +115,9 @@ namespace BaseCore.Biz.Domain
                 .Select(x => x.MenuId)
                 .ToListAsync();
 
-            var flat = menus.Select(x => new RoleAuthorizeMenuOut
+            var flat = menus
+                .Where(x => !disabledIds.Contains(x.Id))
+                .Select(x => new RoleAuthorizeMenuOut
             {
                 Id = x.Id,
                 MstId = x.MstId,
@@ -160,11 +174,18 @@ namespace BaseCore.Biz.Domain
             var tenantId = UserContextService.TenantId;
             var userId = UserContextService.UserId;
 
-            // 只接受真实存在的菜单，避免前端旧缓存里的已删菜单被写进来
+            // 只接受真实存在、且「启用」的菜单，避免前端旧缓存里的已删/停用菜单被写进来。
+            // 停用节点不授予权限码（GetPermissionCodesByIds 只看 IsEnabled），写进来只会变成脏授权。
             var wanted = (data.MenuIds ?? new List<decimal>()).Where(x => x > 0).Distinct().ToList();
-            var validMenuIds = wanted.Count == 0
-                ? new List<decimal>()
-                : await DbNow.Queryable<SysMenu>().NotDel().Where(x => wanted.Contains(x.Id)).Select(x => x.Id).ToListAsync();
+            var allMenus = await DbNow.Queryable<SysMenu>()
+                .NotDel()
+                .WithTenantOrGlobal()
+                .Select(x => new { x.Id, x.MstId, x.IsEnabled })
+                .ToListAsync();
+            var disabledIds = ResolveDisabledSubtreeIds(allMenus.Select(x => (x.Id, x.MstId, x.IsEnabled)));
+            var enabledMenuIds = allMenus.Select(x => x.Id).Where(x => !disabledIds.Contains(x)).ToHashSet();
+
+            var validMenuIds = wanted.Where(enabledMenuIds.Contains).ToList();
 
             var existing = await Db.Queryable<SysRolePermission>()
                 .NotDel()
@@ -174,7 +195,12 @@ namespace BaseCore.Biz.Domain
 
             var existingMenuIds = existing.Select(x => x.MenuId).ToHashSet();
             var toAdd = validMenuIds.Where(x => !existingMenuIds.Contains(x)).ToList();
-            var toDelIds = existing.Where(x => !validMenuIds.Contains(x.MenuId)).Select(x => x.Id).ToList();
+            // 差集只在「授权树里出现过的菜单」范围内做：停用节点的既有授权要原样保留，
+            // 否则任何人保存一次该角色，停用按钮的授权就被静默回收，重新启用后权限也不会回来。
+            var toDelIds = existing
+                .Where(x => enabledMenuIds.Contains(x.MenuId) && !validMenuIds.Contains(x.MenuId))
+                .Select(x => x.Id)
+                .ToList();
 
             if (toAdd.Count == 0 && toDelIds.Count == 0)
             {
@@ -280,6 +306,44 @@ namespace BaseCore.Biz.Domain
             }
 
             throw Oops.Err(403, "只有平台管理员或租户管理员可以维护角色授权");
+        }
+
+        /// <summary>
+        /// 停用节点及其全部下级的 Id 集合（停用父页签 = 整棵子树不再授予权限码）。
+        /// </summary>
+        /// <remarks>
+        /// 与 <c>SysMenuService.GetDisabledSubtreeIdsAsync</c> / <c>ButtonVisibilityFilter</c> 同一口径：
+        /// 停用是「子树失效」，只判按钮自己的 <c>IsEnabled</c> 会留下“勾得上、登录没有”的假勾选。
+        /// </remarks>
+        private static HashSet<decimal> ResolveDisabledSubtreeIds(IEnumerable<(decimal Id, decimal MstId, bool IsEnabled)> nodes)
+        {
+            var rows = nodes.ToList();
+            var disabled = rows.Where(x => !x.IsEnabled).Select(x => x.Id).ToHashSet();
+            if (disabled.Count == 0)
+            {
+                return disabled;
+            }
+
+            var children = rows.GroupBy(x => x.MstId)
+                .ToDictionary(g => g.Key, g => g.Select(x => x.Id).ToList());
+            var queue = new Queue<decimal>(disabled);
+            while (queue.Count > 0)
+            {
+                if (!children.TryGetValue(queue.Dequeue(), out var ids))
+                {
+                    continue;
+                }
+
+                foreach (var id in ids)
+                {
+                    if (disabled.Add(id))
+                    {
+                        queue.Enqueue(id);
+                    }
+                }
+            }
+
+            return disabled;
         }
 
         /// <summary>

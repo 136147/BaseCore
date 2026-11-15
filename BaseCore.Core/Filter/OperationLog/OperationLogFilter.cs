@@ -31,6 +31,24 @@ namespace BaseCore.Core.Filter.OperationLog
         /// <summary>同一次请求的 HttpContext.Items 里存日志ID的键</summary>
         public const string LogIdItemKey = "BaseCore.OpLogId";
 
+        /// <summary>
+        /// 同一次请求的 HttpContext.Items 里存「本次接口要求的权限码」的键（由 JwtHandler 写入）。
+        /// </summary>
+        /// <remarks>
+        /// 按钮菜单的 <c>PermissionCode</c> 就是它调用的接口权限码：这里拿本次请求的权限码去菜单表里
+        /// 反查该按钮的「记录操作日志」开关，关掉就不再落操作日志。
+        /// </remarks>
+        public const string PermissionCodesItemKey = "BaseCore.RequestPermissionCodes";
+
+        /// <summary>
+        /// 请求头：前端回传「当前菜单里配置的名称」，落进 <see cref="SysOperationLog.BizModule"/>。
+        /// </summary>
+        /// <remarks>
+        /// 服务端拿不到菜单树（菜单名可改、可按租户不同），只能由界面在发请求时带上来。
+        /// 垃圾站（<c>/api/UiRecycle/*</c>）被所有网格页共用，没有这一列就不知道是谁做的高危操作。
+        /// </remarks>
+        public const string BizModuleHeader = "X-Op-BizModule";
+
         private static readonly Dictionary<string, string> ActionNames = new(StringComparer.OrdinalIgnoreCase)
         {
             ["Add"] = "新增",
@@ -44,7 +62,22 @@ namespace BaseCore.Core.Filter.OperationLog
             ["Import"] = "导入",
             ["Export"] = "导出",
             ["Reset"] = "重置",
+            // 垃圾站的「恢复」「永久删除」与各类开关保存：这些按钮不在菜单表里，
+            // 不登记就完全没有日志（用户要求的关键操作可追溯）。
+            ["Restore"] = "恢复",
+            ["Purge"] = "永久删除",
+            ["SetEnabled"] = "开关变更",
+            // 页面级「保存」：平台配置（UiBranding.Save）、租户配置（UiBranding.SaveTenant）、
+            // 回收站/打印/安全/登录/单点登录/日志保留这些设置页都走自定义动作名 Save，
+            // 不登记的话保存成功不落日志（用户反馈的「tenant_cfg_upd 看不到记录」就是这个原因）。
+            ["Save"] = "保存",
+            ["SaveTenant"] = "保存",
         };
+
+        /// <summary>按钮级「记录操作日志」开关的缓存（键 = 平台/租户 + 权限码，30 秒过期）</summary>
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (bool Disabled, DateTime ExpireAt)> LogSwitchCache = new(StringComparer.OrdinalIgnoreCase);
+
+        private static readonly TimeSpan LogSwitchCacheTtl = TimeSpan.FromSeconds(30);
 
         private static readonly Dictionary<string, string> Modules = new(StringComparer.OrdinalIgnoreCase)
         {
@@ -54,6 +87,7 @@ namespace BaseCore.Core.Filter.OperationLog
             ["PlatMenu"] = "平台菜单",
             ["PlatConfig"] = "平台配置",
             ["PlatOperationLog"] = "平台操作日志",
+            ["PlatNumberRule"] = "平台流水号规则",
             ["SysUser"] = "用户管理",
             ["SysRole"] = "角色管理",
             ["SysMenu"] = "菜单管理",
@@ -64,6 +98,15 @@ namespace BaseCore.Core.Filter.OperationLog
             ["SysTenant"] = "租户资料",
             ["SysTenantConfig"] = "租户配置",
             ["SysOperationLog"] = "操作日志",
+            // 垃圾站被所有网格页共用（恢复/永久删除），映射成可读名称，别让日志里只剩控制器名
+            ["UiRecycle"] = "垃圾站",
+            // 设置类页面：保存动作现在会落日志，模块列要给可读名称（否则只有 UiTenantSetting 这种控制器名）
+            ["UiTenantSetting"] = "租户配置",
+            ["UiPrintSetting"] = "打印设置",
+            ["UiSecuritySetting"] = "安全设置",
+            ["UiLoginSetting"] = "登录设置",
+            ["UiDeviceSingleLogin"] = "单点登录",
+            ["UiLogRetention"] = "日志保留",
         };
 
         public async Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
@@ -93,6 +136,9 @@ namespace BaseCore.Core.Filter.OperationLog
                 var statusCode = ResolveStatusCode(executed);
                 var isFailure = executed.Exception is not null || statusCode >= 400;
 
+                var isPlatform = controller.StartsWith("Plat", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(user.FindFirst(TokenEnum.IsPlatformUser)?.Value, "true", StringComparison.OrdinalIgnoreCase);
+
                 // 白名单动作（写操作）无论成败都记；白名单以外的接口只在失败时记一条，
                 // 这样「接口报错了，界面给出的日志ID」一定能在操作日志里查到，而读接口正常时不刷屏。
                 if (!ActionNames.TryGetValue(action, out var actionName))
@@ -104,12 +150,17 @@ namespace BaseCore.Core.Filter.OperationLog
 
                     actionName = "调用失败";
                 }
-
-                var isPlatform = controller.StartsWith("Plat", StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(user.FindFirst(TokenEnum.IsPlatformUser)?.Value, "true", StringComparison.OrdinalIgnoreCase);
+                else if (await IsLogSwitchOffAsync(httpContext, isPlatform))
+                {
+                    // 菜单管理里把这个按钮的「记录操作日志」关掉了：成功的写操作不再落日志
+                    return;
+                }
 
                 var errorMessage = ResolveErrorMessage(executed);
-                var module = Modules.TryGetValue(controller, out var mapped) ? mapped : controller;
+                // 同一个控制器同时服务平台与租户两套配置：按动作名区分模块，日志里才看得出是哪边的保存
+                var module = string.Equals(controller, "UiBranding", StringComparison.OrdinalIgnoreCase)
+                    ? (string.Equals(action, "SaveTenant", StringComparison.OrdinalIgnoreCase) ? "租户配置" : "平台配置")
+                    : Modules.TryGetValue(controller, out var mapped) ? mapped : controller;
 
                 var log = new SysOperationLog
                 {
@@ -118,6 +169,7 @@ namespace BaseCore.Core.Filter.OperationLog
                     OperatedTime = DateTime.Now,
                     IsPlatform = isPlatform,
                     Module = module,
+                    BizModule = ResolveBizModule(httpContext),
                     Controller = controller,
                     Action = action,
                     ActionName = actionName,
@@ -168,7 +220,84 @@ namespace BaseCore.Core.Filter.OperationLog
             }
         }
 
+        /// <summary>
+        /// 判断本次请求命中的按钮是否关掉了「记录操作日志」。
+        /// </summary>
+        /// <remarks>
+        /// 权限码由 <c>JwtHandler</c> 解析后写进 <see cref="PermissionCodesItemKey"/>；
+        /// 拿这串码去菜单表里找按钮（权限码唯一），任一按钮显式关掉即跳过。
+        /// 查不到按钮（如垃圾站这类没有菜单承载的接口）按开启处理；查询失败也只降级为「照常记录」。
+        /// </remarks>
+        private static async Task<bool> IsLogSwitchOffAsync(HttpContext httpContext, bool isPlatform)
+        {
+            if (httpContext.Items.TryGetValue(PermissionCodesItemKey, out var raw) is false
+                || raw is not IEnumerable<string> codes)
+            {
+                return false;
+            }
+
+            var wanted = codes.Where(x => !string.IsNullOrWhiteSpace(x)).Select(x => x.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            if (wanted.Count == 0)
+            {
+                return false;
+            }
+
+            try
+            {
+                // 先看缓存：写操作不频繁，但同一次页面操作常连发几条，缓存 30 秒足够
+                var missing = new List<string>();
+                var now = DateTime.UtcNow;
+                foreach (var code in wanted)
+                {
+                    var key = (isPlatform ? "plat:" : "sys:") + code;
+                    if (LogSwitchCache.TryGetValue(key, out var cached) && cached.ExpireAt > now)
+                    {
+                        if (cached.Disabled)
+                        {
+                            return true;
+                        }
+
+                        continue;
+                    }
+
+                    missing.Add(code);
+                }
+
+                if (missing.Count == 0)
+                {
+                    return false;
+                }
+
+                using var db = ConnInit.GetDbNew();
+                var disabledCodes = isPlatform
+                    ? await db.Queryable<PlatMenu>().NotDel()
+                        .Where(x => x.Type == SysMenuEnum.Button && !x.IsLogOperation && missing.Contains(x.PermissionCode!))
+                        .Select(x => x.PermissionCode)
+                        .ToListAsync()
+                    : await db.Queryable<SysMenu>().NotDel()
+                        .Where(x => x.Type == SysMenuEnum.Button && !x.IsLogOperation && missing.Contains(x.PermissionCode!))
+                        .Select(x => x.PermissionCode)
+                        .ToListAsync();
+
+                var disabled = new HashSet<string>(disabledCodes.Where(x => !string.IsNullOrWhiteSpace(x))!, StringComparer.OrdinalIgnoreCase);
+                var expireAt = DateTime.UtcNow.Add(LogSwitchCacheTtl);
+                foreach (var code in missing)
+                {
+                    LogSwitchCache[(isPlatform ? "plat:" : "sys:") + code] = (disabled.Contains(code), expireAt);
+                }
+
+                return wanted.Any(disabled.Contains);
+            }
+            catch (Exception ex)
+            {
+                // 降级：读不到开关就照常记录（宁可多记一条，也不要漏记关键操作）
+                Console.WriteLine($"[OperationLog] 读取按钮操作日志开关失败：{ex.Message}");
+                return false;
+            }
+        }
+
         /// <summary>把日志ID写进响应头；响应已经开始（流式/文件下载）时写不了，忽略即可</summary>
+
         private static void TrySetLogIdHeader(HttpContext context, decimal logId)
         {
             try
@@ -200,6 +329,39 @@ namespace BaseCore.Core.Filter.OperationLog
                 StatusCodeResult statusCodeResult => statusCodeResult.StatusCode,
                 _ => 200,
             };
+        }
+
+        /// <summary>
+        /// 业务模块：前端随请求回传的「当前菜单名称」（头 <see cref="BizModuleHeader"/>）。
+        /// </summary>
+        /// <remarks>
+        /// 取不到（接口令牌、定时任务、非界面调用）就留空——日志的「模块」列仍然有控制器推导值兜底，
+        /// 不要用控制器名硬填，否则又回到「看不出是哪个页面」的老问题。
+        /// HTTP 头只允许 ASCII，所以界面发过来的是百分号编码的中文菜单名（<c>Uri.EscapeDataString</c>），这里还原。
+        /// </remarks>
+        private static string? ResolveBizModule(HttpContext httpContext)
+        {
+            if (!httpContext.Request.Headers.TryGetValue(BizModuleHeader, out var values))
+            {
+                return null;
+            }
+
+            var value = values.ToString().Trim();
+            if (value.Length == 0)
+            {
+                return null;
+            }
+
+            try
+            {
+                value = Uri.UnescapeDataString(value);
+            }
+            catch (Exception)
+            {
+                // 不是合法的百分号编码就按原文记录，日志不该因为这条头失败
+            }
+
+            return Truncate(value, 100);
         }
 
         private static string? ResolveErrorMessage(ActionExecutedContext executed)

@@ -30,6 +30,17 @@ namespace BaseCore.DBCore.Model
         public string? Module { get; set; }
 
         /// <summary>
+        /// 业务模块（操作是从哪个菜单页面发起的，如「用户管理」）
+        /// </summary>
+        /// <remarks>
+        /// 前端随每个请求回传「当前菜单里配置的名称」（请求头 <c>X-Op-BizModule</c>，见 UiApiClient）。
+        /// 服务端只能按控制器名推 <see cref="Module"/>，像垃圾站（UiRecycle）这种被几十个页面共用的接口，
+        /// 光看模块名看不出是哪个业务页面做的高危操作，所以单独留一列。
+        /// </remarks>
+        [SugarColumn(ColumnDescription = "业务模块", Length = 100, IsNullable = true)]
+        public string? BizModule { get; set; }
+
+        /// <summary>
         /// 接口控制器（如 PlatTenant）
         /// </summary>
         [SugarColumn(ColumnDescription = "接口控制器", Length = 100, IsNullable = true)]

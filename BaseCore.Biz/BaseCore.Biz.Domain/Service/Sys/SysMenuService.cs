@@ -1,3 +1,4 @@
+using BaseCore.DBCore.Method;
 using BaseCore.DBCore.ViewModel;
 using BaseCore.Redis;
 using Furion.DatabaseAccessor;
@@ -37,6 +38,8 @@ namespace BaseCore.Biz.Domain
 
             // 权限码约定挂在“按钮”类型菜单上，目录/页签类型没有 PermissionCode
             var batchIds = GetBatch(menuIds);
+            // 停用节点连同其下级一起失效（停用父页签 = 整棵子树不再授权）
+            var disabledIds = await GetDisabledSubtreeIdsAsync();
             foreach (var item in batchIds)
             {
                 // 原实现查出了 apiMenus 却从未写入 result，方法恒返回空列表；
@@ -44,13 +47,117 @@ namespace BaseCore.Biz.Domain
                 var codes = await Db.Queryable<SysMenu>()
                     .NotDel()
                     .Where(x => x.Type == SysMenuEnum.Button && item.Contains(x.Id))
-                    .Select(x => x.PermissionCode)
+                    // 「是否可见」只管界面显示（前端按 HiddenPermissionCodes 不渲染入口），不影响授权与接口；
+                    // 功能开关是「是否启用」：停用节点（含祖先停用）才不再授予权限码。
+                    .Where(x => x.IsEnabled)
+                    .Select(x => new { x.Id, x.PermissionCode })
                     .ToListAsync();
 
-                result.AddRange(codes.Where(x => !string.IsNullOrWhiteSpace(x)).Select(x => x!));
+                result.AddRange(codes
+                    .Where(x => !disabledIds.Contains(x.Id) && !string.IsNullOrWhiteSpace(x.PermissionCode))
+                    .Select(x => x.PermissionCode!));
             }
 
             return result.Distinct().ToList();
+        }
+
+        /// <summary>
+        /// 当前租户界面上要隐藏入口的按钮权限码（只影响界面渲染，不参与接口授权）
+        /// </summary>
+        /// <remarks>
+        /// 两个开关分工：<c>IsEnabled</c> 是功能开关（停用 = 不下发导航、不授予权限码、接口 403）；
+        /// <c>IsVisible</c> 只是界面显示开关（关掉 = 界面上不渲染这个按钮，但授权与接口照常）。
+        /// 这里把两种都收进来，因为对前端来说结论一样：不要画这个入口。
+        /// 超级管理员的按钮显隐是「直接放行」的（不看 <see cref="GetPermissionCodesByIds"/> 的结果），
+        /// 所以必须靠这份黑名单才能把隐藏的入口压下去。目录/页签没有权限码，这里只取按钮。
+        /// </remarks>
+        public async Task<List<string>> GetHiddenPermissionCodesAsync()
+        {
+            var rows = await Db.Queryable<SysMenu>()
+                .NotDel()
+                .Where(x => x.Type == SysMenuEnum.Button)
+                .Select(x => new { x.Id, x.PermissionCode, x.IsVisible, x.IsEnabled })
+                .ToListAsync();
+
+            // 停用的父菜单会让整棵子树失效，所以黑名单不能只看按钮自己的开关
+            var disabledIds = await GetDisabledSubtreeIdsAsync();
+
+            return rows.Where(x => !x.IsVisible || !x.IsEnabled || disabledIds.Contains(x.Id))
+                .Select(x => x.PermissionCode?.Trim())
+                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .Select(x => x!)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
+        /// <summary>
+        /// 停用节点及其全部下级的 Id 集合（停用父节点 = 整棵子树不再下发菜单、不再授予权限码）。
+        /// </summary>
+        private async Task<HashSet<decimal>> GetDisabledSubtreeIdsAsync()
+        {
+            var rows = await Db.Queryable<SysMenu>()
+                .NotDel()
+                .Select(x => new { x.Id, x.MstId, x.IsEnabled })
+                .ToListAsync();
+
+            var children = rows.GroupBy(x => x.MstId)
+                .ToDictionary(g => g.Key, g => g.Select(x => x.Id).ToList());
+            var disabled = new HashSet<decimal>(rows.Where(x => !x.IsEnabled).Select(x => x.Id));
+            var queue = new Queue<decimal>(disabled);
+
+            // 广度优先把「停用节点」的全部后代拉进来（guard 靠集合本身收敛，天然防环）
+            while (queue.Count > 0)
+            {
+                var current = queue.Dequeue();
+                if (!children.TryGetValue(current, out var kids))
+                {
+                    continue;
+                }
+
+                foreach (var kid in kids)
+                {
+                    if (disabled.Add(kid))
+                    {
+                        queue.Enqueue(kid);
+                    }
+                }
+            }
+
+            return disabled;
+        }
+
+        /// <summary>
+        /// 启用/停用菜单（停用连带整棵子树失效；恢复时只需启用该节点本身，下级各自的开关保持原样）。
+        /// </summary>
+        /// <remarks>
+        /// 状态变更不是框架的 Add/Upd/Del，走不到基类的消息通知钩子，
+        /// 所以这里显式调 <see cref="BaseServiceT{T, TSave, TOut, TSearch}.NotifyMessageActionAsync"/>
+        /// 发 <c>sys_menu:setstatus</c> 动作，消息模板绑上它就能监听菜单启停（与定时任务启停同一模式）。
+        /// </remarks>
+        public async Task<bool> SetStatusAsync(decimal id, bool enabled)
+        {
+            var menu = await Db.Queryable<SysMenu>().NotDel().Where(x => x.Id == id).FirstAsync();
+            if (menu is null)
+            {
+                throw Oops.Err(404, "菜单不存在，或已被删除");
+            }
+
+            var rows = await Db.Updateable<SysMenu>()
+                .SetColumns(x => x.IsEnabled == enabled)
+                .SetColumns(x => x.UpdatedTime == DateTime.Now)
+                .SetColumns(x => x.UpdatedId == UserContextService.UserId)
+                .Where(x => x.Id == id && !x.IsDeleted)
+                .ExecuteCommandAsync();
+
+            if (rows <= 0)
+            {
+                return false;
+            }
+
+            menu.IsEnabled = enabled;
+            await NotifyMessageActionAsync("setstatus", menu.Id, menu);
+
+            return true;
         }
 
         /// <summary>
@@ -108,11 +215,16 @@ namespace BaseCore.Biz.Domain
         }
 
         /// <summary>
-        /// 修改菜单后单独补写「切换时刷新界面」「打开方式」「所属应用」三列。
+        /// 修改菜单后单独补写「是否可见」「记录操作日志」「切换时刷新界面」「打开方式」「所属应用」五列。
         /// 基类 UpdAsync 是补丁语义（默认值列、空值列都不写库），
         /// 所以 false 值的开关、改回「页签打开」(0) 的打开方式、清空的所属应用都提交不上去；
         /// 编辑表单每次都会带完整值，这里按提交值显式写一次。
         /// </summary>
+        /// <remarks>
+        /// IsVisible 是 bool 且默认 false：不在这里显式补写，把菜单改成「禁用（不可见）」永远存不进去
+        /// （表现为保存后再次打开编辑/列表仍显示「启用」）。
+        /// IsLogOperation 默认 true，关掉时提交的是 false，同样属于「默认值不写库」，必须显式补写。
+        /// </remarks>
         public override async Task<bool> UpdAsync(SysMenuSaveDto data)
         {
             var result = await base.UpdAsync(data);
@@ -120,6 +232,8 @@ namespace BaseCore.Biz.Domain
             if (data.Id > 0)
             {
                 await Db.Updateable<SysMenu>()
+                    .SetColumns(x => x.IsVisible == data.IsVisible)
+                    .SetColumns(x => x.IsLogOperation == data.IsLogOperation)
                     .SetColumns(x => x.IsRefreshOnSwitch == data.IsRefreshOnSwitch)
                     .SetColumns(x => x.OpenMode == data.OpenMode)
                     .SetColumns(x => x.AppCode == data.AppCode)
@@ -201,6 +315,13 @@ namespace BaseCore.Biz.Domain
             if (string.IsNullOrWhiteSpace(data.PermissionCode))
             {
                 data.PermissionCode = data.Code!.Contains(':') ? data.Code : $"{data.Code}:list";
+            }
+
+            // 查询类按钮固定不记录操作日志（项目规则，见 MenuLogRules）：界面上那个开关只是显示，
+            // 保存时一律按权限码动作纠正，避免出现「勾了却没日志」的状态漂移。
+            if (MenuLogRules.IsQueryPermission(data.PermissionCode))
+            {
+                data.IsLogOperation = false;
             }
 
             return null;
@@ -441,6 +562,8 @@ namespace BaseCore.Biz.Domain
             var menus = await DbNow.Queryable<SysMenu>()
                 .NotDel()
                 .Where(x => x.IsVisible)
+                // 停用的节点（含其下级）不再出现在导航里
+                .Where(x => x.IsEnabled)
                 .Where(x => x.Type == SysMenuEnum.Menu || x.Type == SysMenuEnum.Tab)
                 .OrderBy(x => x.OrderNo)
                 .ToListAsync();
@@ -561,6 +684,16 @@ namespace BaseCore.Biz.Domain
         /// <param name="menuIds"></param>
         /// <returns></returns>
         Task<List<string>> GetPermissionCodesByIds(List<decimal> menuIds);
+
+        /// <summary>
+        /// 当前租户被「是否可见」关掉的按钮权限码（超级管理员的按钮黑名单）
+        /// </summary>
+        Task<List<string>> GetHiddenPermissionCodesAsync();
+
+        /// <summary>
+        /// 启用/停用菜单（停用连带整棵子树失效）
+        /// </summary>
+        Task<bool> SetStatusAsync(decimal id, bool enabled);
 
         Task<List<SysMenuConfigOutDto>> GetMenuConfigItems(decimal menuId);
 
