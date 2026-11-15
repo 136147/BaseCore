@@ -89,8 +89,8 @@ public sealed class PrintHostTokenCookie
     /// <remarks>
     /// 浏览器对单个 Cookie（名字 + 值）的上限是 4096 字节，超了整条丢弃。普通角色的令牌里
     /// PermissionIds / MenuIds 各是一长串雪花 Id（实测 3201 字符），DataProtection 加密再 Base64Url
-    /// 之后必然越过 4KB —— 表现是「兑换票据成功、之后每个 /api/** 都 401」，前端按 401 回 /login，
-    /// 桥又签一张新票据，无限跳转直到撞上 BaseCore 的 IP 限流（429）。令牌是重复度极高的 JSON，
+    /// 之后必然越过 4KB —— 表现是「落会话成功、之后每个 /api/** 都 401」，前端按 401 回 /login，
+    /// 桥又把人送回来，无限跳转直到撞上 BaseCore 的 IP 限流（429）。令牌是重复度极高的 JSON，
     /// 先 GZip 再加密只剩一半左右（3201 字符 → 1611 字节，Cookie 约 2.2KB），留足余量。
     /// </remarks>
     public void Write(HttpContext context, string token, DateTimeOffset? expiresUtc)
@@ -182,7 +182,11 @@ public sealed class PrintHostAuthMiddleware
     public PrintHostAuthMiddleware(RequestDelegate next) => _next = next;
 
     /// <summary>执行。</summary>
-    public async Task InvokeAsync(HttpContext context, PrintHostJwtValidator validator, PrintHostTokenCookie cookie)
+    public async Task InvokeAsync(
+        HttpContext context,
+        PrintHostJwtValidator validator,
+        PrintHostTokenCookie cookie,
+        PrintHostSessionGuard sessionGuard)
     {
         var path = context.Request.Path;
 
@@ -203,9 +207,9 @@ public sealed class PrintHostAuthMiddleware
         if (!ok || principal is null)
         {
             // 页面（非 /api）不在这里拦：嵌入后台时是由 iframe 里的 JS 先发 bc-extapp-ready、
-            // 再从地址栏 fragment / postMessage 拿一次性票据去兑换登录态。若这里直接回 401 HTML，
-            // 页面的 JS 根本没机会执行，票据也就永远换不掉——表现就是 iframe 里只有一段「缺少访问令牌」。
-            // 所以页面一律放行，由前端自己决定跳登录页还是等票据；/api/** 仍然必须带有效令牌。
+            // 再从地址栏 fragment / postMessage 拿会话令牌去落会话。若这里直接回 401 HTML，
+            // 页面的 JS 根本没机会执行，令牌也就永远拿不到——表现就是 iframe 里只有一段「缺少访问令牌」。
+            // 所以页面一律放行，由前端自己决定跳登录页还是等令牌；/api/** 仍然必须带有效令牌。
             if (!path.StartsWithSegments("/api"))
             {
                 await _next(context);
@@ -214,6 +218,19 @@ public sealed class PrintHostAuthMiddleware
 
             await RejectAsync(context, path, error);
             return;
+        }
+
+        // 验签只说明「这张令牌是本系统签发的、还没过期」，说明不了「后台那边已经退出登录」。
+        // /api/** 再过一道会话守卫：后台一退出，最多 SessionCheckSeconds 秒这里就回 401。
+        if (path.StartsWithSegments("/api"))
+        {
+            var (alive, sessionMessage) = await sessionGuard.EnsureAsync(token, context.RequestAborted);
+            if (!alive)
+            {
+                cookie.Clear(context);
+                await RejectAsync(context, path, sessionMessage, loggedOut: true);
+                return;
+            }
         }
 
         var identity = PrintHostIdentity.Create(principal, token);
@@ -259,7 +276,7 @@ public sealed class PrintHostAuthMiddleware
         await _next(context);
     }
 
-    private static async Task RejectAsync(HttpContext context, PathString path, string? error)
+    private static async Task RejectAsync(HttpContext context, PathString path, string? error, bool loggedOut = false)
     {
         var message = error ?? "访问令牌无效，请重新登录。";
 
@@ -267,7 +284,7 @@ public sealed class PrintHostAuthMiddleware
         {
             context.Response.StatusCode = StatusCodes.Status401Unauthorized;
             context.Response.ContentType = "application/json; charset=utf-8";
-            await context.Response.WriteAsJsonAsync(new { ok = false, message });
+            await context.Response.WriteAsJsonAsync(new { ok = false, loggedOut, message });
             return;
         }
 

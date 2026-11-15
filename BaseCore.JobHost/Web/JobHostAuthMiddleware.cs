@@ -182,7 +182,11 @@ public sealed class JobHostAuthMiddleware
     public JobHostAuthMiddleware(RequestDelegate next) => _next = next;
 
     /// <summary>执行。</summary>
-    public async Task InvokeAsync(HttpContext context, JobHostJwtValidator validator, JobHostTokenCookie cookie)
+    public async Task InvokeAsync(
+        HttpContext context,
+        JobHostJwtValidator validator,
+        JobHostTokenCookie cookie,
+        JobHostSessionGuard sessionGuard)
     {
         var path = context.Request.Path;
 
@@ -219,6 +223,20 @@ public sealed class JobHostAuthMiddleware
         var identity = JobHostIdentity.Create(principal, token);
         context.Items[JobHostIdentity.ItemKey] = identity;
 
+        // 验签通过 ≠ 后台还认这个会话：退出登录只删 BaseCore 的 Redis 登录缓存，
+        // 令牌在被删之前一直签名有效、也没过期。所以 /api/** 还要回问一次（带短缓存），
+        // 否则「后台退出登录后，旧令牌直接打 /api/jobs 照样能取到数据」。
+        if (path.StartsWithSegments("/api"))
+        {
+            var (alive, sessionMessage) = await sessionGuard.EnsureAsync(token, context.RequestAborted);
+            if (!alive)
+            {
+                cookie.Clear(context);
+                await RejectAsync(context, path, sessionMessage, loggedOut: true);
+                return;
+            }
+        }
+
         // 令牌是从地址栏/请求头带进来的：顺手写进加密 Cookie，并把它从地址栏移除
         var persist = fromQuery || (headerToken.Length > 0 && headerToken != cookieToken);
         if (persist)
@@ -241,7 +259,7 @@ public sealed class JobHostAuthMiddleware
         await _next(context);
     }
 
-    private static async Task RejectAsync(HttpContext context, PathString path, string? error)
+    private static async Task RejectAsync(HttpContext context, PathString path, string? error, bool loggedOut = false)
     {
         var message = error ?? "访问令牌无效，请重新登录。";
 
@@ -249,7 +267,8 @@ public sealed class JobHostAuthMiddleware
         {
             context.Response.StatusCode = StatusCodes.Status401Unauthorized;
             context.Response.ContentType = "application/json; charset=utf-8";
-            await context.Response.WriteAsJsonAsync(new { ok = false, message });
+            // loggedOut 让页面区分「等票据的中间态」与「后台已经退出登录」，前者不该糊提示
+            await context.Response.WriteAsJsonAsync(new { ok = false, loggedOut, message });
             return;
         }
 

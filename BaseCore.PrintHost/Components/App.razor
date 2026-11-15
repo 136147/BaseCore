@@ -1,7 +1,7 @@
 @namespace BaseCore.PrintHost.Components
 @inject IOptions<PrintHostOptions> PrintHostConfig
 @{
-    // BaseCore 站点的绝对地址（跨站样式表、票据兑换、打印接口回源都用它）。
+    // BaseCore 站点的绝对地址（跨站样式表、打印接口回源都用它）。
     // 与 PrintHostEndpoints.ResolveBaseCoreUrl 保持同一口径：空值回落 127.0.0.1:5199，末尾斜杠去掉。
     var baseCoreBaseUrl = (PrintHostConfig.Value.BaseCoreBaseUrl ?? string.Empty).Trim().TrimEnd('/');
     if (baseCoreBaseUrl.Length == 0)
@@ -15,14 +15,14 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <base href="/" />
-    @* 从后台跳进来的页面（后台承载页 iframe、或带 embed=1 / ticket=… 直接开新页）要隐藏整块页头。
+    @* 从后台跳进来的页面（后台承载页 iframe、或带 embed=1 / token=… 直接开新页）要隐藏整块页头。
        判定必须早于 <body> 解析：ticket.js 是 defer，可能在首帧之后才跑，会先画一遍「退出登录」再跳掉。
        真正的判定与后续握手都在 ticket.js 的 embedded() 里（对同一条件再确认一次）。 *@
     <script>
         (function () {
             var search = window.location.search || '';
             var inFrame = window.parent && window.parent !== window;
-            if (inFrame || /[?&](?:embed=1(?:&|$)|ticket=)/i.test(search)) {
+            if (inFrame || /[?&](?:embed=1(?:&|$)|token=)/i.test(search)) {
                 document.documentElement.setAttribute('data-printhost-embedded', '1');
             }
         })();
@@ -34,8 +34,8 @@
        与 JobHost 的 /jobs 共用同一份，必须在 print.css 之前加载（变量与骨架先到位）。 *@
     <link rel="stylesheet" href="@(baseCoreBaseUrl)/_content/BaseCore.Admin/workbench.css" />
     <link rel="stylesheet" href="/print.css" />
-    @* BaseCore 站点地址：票据兑换（POST /api/ExtAppTicket/Exchange）绑定了 TargetOrigin，
-       必须由浏览器直连 BaseCore 才认得出来源，服务端代理解不出来；所以地址得注入到页面里。 *@
+    @* BaseCore 站点地址：页面脚本回源调接口（打印模板/任务）与跨站样式表都用它，
+       所以地址得注入到页面里。 *@
     <script>window.__PRINT_BASE__ = '@baseCoreBaseUrl';</script>
     @* defer 保证顺序：先登录态引导，再渲染内核；页面自己的控制器在各自 .razor 末尾。 *@
     <script src="/ticket.js" defer></script>

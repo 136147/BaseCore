@@ -1532,14 +1532,14 @@
             loadTemplates();
         }
 
-        // 后台「预览打印」入口直接开页：/print?code=…&ticket=…&preview=1&embed=1。
-        // 带票据时先等 ticket.js 兑换（成功后它会 reload 一次，票据从地址上消失），
-        // 所以这里只处理「已经没有票据」的那一次加载，避免在会话建立之前就把请求打出去。
+        // 后台「预览打印」入口直接开页：/print?code=…&preview=1&embed=1#Token=…。
+        // 带令牌时先等 ticket.js 落会话（成功后它会 reload 一次，令牌从地址上消失），
+        // 所以这里只处理「已经没有令牌」的那一次加载，避免在会话建立之前就把请求打出去。
         var query = new URLSearchParams(window.location.search || '');
         var directCode = (query.get('code') || '').trim();
-        var carryingTicket = !!(query.get('ticket') || query.get('token')) ||
-            /(?:^#|&)(?:Ticket|ticket|token)=/.test(window.location.hash || '');
-        if (directCode && !carryingTicket) {
+        var carryingToken = !!(query.get('token') || query.get('Token')) ||
+            /(?:^#|&)(?:Token|token)=/.test(window.location.hash || '');
+        if (directCode && !carryingToken) {
             // 先等开关到位再决定「弹预览还是不弹直接打」，避免抢在 info 之前渲染
             loadInfo().catch(function () { /* 读不到就按默认开启继续 */ })
                 .then(function () { openPreviewFor(directCode); });

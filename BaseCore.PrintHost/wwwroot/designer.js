@@ -3490,12 +3490,12 @@
         var params = new URLSearchParams(window.location.search);
         var code = params.get('code');
         var newTemplate = params.get('new') === '1';
-        // 后台直达链接是 /design?code=…&ticket=…&embed=1：票据要先由 ticket.js 兑换，
-        // 它成功后 reload 一次（票据从地址上消失），那之后的这次加载才去取模板；
-        // 否则会在会话建立之前打接口，先弹一个「票据无效」的错误提示。
-        var carryingTicket = !!(params.get('ticket') || params.get('token')) ||
-            /(?:^#|&)(?:Ticket|ticket|token)=/.test(window.location.hash || '');
-        if (carryingTicket) {
+        // 后台直达链接是 /design?code=…&embed=1#Token=…：令牌要先由 ticket.js 落会话，
+        // 它成功后 reload 一次（令牌从地址上消失），那之后的这次加载才去取模板；
+        // 否则会在会话建立之前打接口，先弹一个「登录状态已失效」的错误提示。
+        var carryingToken = !!(params.get('token') || params.get('Token')) ||
+            /(?:^#|&)(?:Token|token)=/.test(window.location.hash || '');
+        if (carryingToken) {
             seedBlankTemplate();
             offerDraftRestore();
             return;

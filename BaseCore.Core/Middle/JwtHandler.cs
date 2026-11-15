@@ -720,7 +720,6 @@ namespace BaseCore.Core.Middle
             // 这些账号通常没有 sys_tenant_config:upd；Save 仍在 CustomActionPermissions 里按权限码校验。
             "UiPrintSetting.Load",
             "Ui.SessionAlive",
-            "ExtAppTicket.Create",
             // 导航菜单是「我的菜单」：后台外壳（含登录时拉一次导航树）每个登录用户都要读，
             // 内容本来就只含本人被授权的菜单。挂到 plat_menu:list / sys_menu:list 上会让
             // 「没有菜单管理权限」的普通账号连后台都进不去（403 → 外壳误判会话失效，一直弹重新登录）。

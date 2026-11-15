@@ -28,7 +28,7 @@ public sealed class PrintHostOptions
     /// <summary>被拉起时，子进程发布目录相对 BaseCore 发布根目录的文件夹名。</summary>
     public string LaunchFolder { get; set; } = "Print";
 
-    /// <summary>对外访问地址（后台承载页用它做票据 TargetOrigin 校验，也用于生成 iframe 地址）。</summary>
+    /// <summary>对外访问地址（后台生成 iframe / 新窗口地址时用它拼站点前缀）。</summary>
     public string PublicUrl { get; set; } = "http://127.0.0.1:5399";
 
     /// <summary>独立监听地址（分号分隔，留空用框架默认）。</summary>
@@ -39,6 +39,12 @@ public sealed class PrintHostOptions
 
     /// <summary>JWT 公钥文件（相对程序目录；由 BaseCore 发布时一起拷过来）。</summary>
     public string JwtFile { get; set; } = "jwt.json";
+
+    /// <summary>
+    /// 会话存活回问间隔（秒）：本服务只验签、看不到 BaseCore 的登录缓存，
+    /// 所以每隔这么久回问一次 <c>POST /api/Auth/Session</c>；0 = 每次请求都问。默认 15 秒。
+    /// </summary>
+    public int SessionCheckSeconds { get; set; } = 15;
 
     /// <summary>平台租户编码。</summary>
     public string PlatformTenantCode { get; set; } = DefaultPlatformTenantCode;

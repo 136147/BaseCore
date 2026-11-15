@@ -623,7 +623,7 @@ namespace BaseCore.Biz.Domain
         private Task<List<SysApiScopeItem>> CollectApiItemsAsync()
         {
             // 排除：令牌管理自身、登录类接口、后台界面专用接口（Ui*）、框架泛型基类
-            var skipControllers = new[] { "SysApiToken", "PlatApiToken", "Auth", "PlatAuth", "Captcha", "ExtAppTicket" };
+            var skipControllers = new[] { "SysApiToken", "PlatApiToken", "Auth", "PlatAuth", "Captcha" };
             var skipPrefixes = new[] { "Ui", "BaseModel", "BaseMst" };
             // 平台模式（平台管理员在维护平台令牌）只列平台接口；租户模式排除平台接口
             var platformOnly = IsPlatformScopeMode;

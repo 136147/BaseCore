@@ -90,6 +90,9 @@ public static class JobHostServiceCollectionExtensions
         services.AddSingleton<JobHostJwtValidator>();
         services.AddSingleton<JobHostTokenCookie>();
 
+        // 会话存活守卫：令牌过得了本地验签不代表后台还认它（退出登录只删 BaseCore 的 Redis 缓存）
+        services.AddSingleton<JobHostSessionGuard>();
+
         // 登录页代理调用 BaseCore 的 /api/auth/login
         services.AddHttpClient(JobHostEndpoints.BaseCoreClientName, client =>
         {

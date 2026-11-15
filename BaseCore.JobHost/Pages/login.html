@@ -113,6 +113,15 @@
         msg.style.color = isError ? '#dc2626' : '#059669';
       }
 
+      // 从任务页带着 reason=loggedout 回来：说明后台已经退出登录、令牌作废了，
+      // 这里要把原因写出来，不然用户只看到「怎么突然回到登录页了」。
+      (function () {
+        var params = new URLSearchParams(window.location.search || '');
+        if (params.get('reason') === 'loggedout') {
+          show('登录状态已失效（后台已退出登录），请重新登录。', true);
+        }
+      })();
+
       form.addEventListener('submit', async function (event) {
         event.preventDefault();
 

@@ -54,7 +54,7 @@ public sealed class JobHostOptions
     /// <summary>任务相对 URL 的基地址（旧语义：HTTP 拉任务时也是它）。</summary>
     public string ApiBaseUrl { get; set; } = "http://127.0.0.1:5199";
 
-    /// <summary>登录页代理调用的 BaseCore 站点地址（<c>/api/auth/login</c>、<c>/api/ExtAppTicket/Exchange</c> 所在站点）。</summary>
+    /// <summary>登录页代理与「会话是否还有效」回问所用的 BaseCore 站点地址（<c>/api/auth/login</c>、<c>/api/Auth/Session</c> 所在站点）。</summary>
     public string BaseCoreBaseUrl { get; set; } = "http://127.0.0.1:5199";
 
     /// <summary>JWT 签名配置文件（相对程序目录，或绝对路径），默认 <c>jwt.json</c>。</summary>
@@ -70,6 +70,13 @@ public sealed class JobHostOptions
 
     /// <summary>Quartz 线程池并发上限。</summary>
     public int MaxConcurrency { get; set; } = 4;
+
+    /// <summary>
+    /// 会话校验结果的缓存秒数：本服务只验签、看不到 BaseCore 的登录缓存，
+    /// 所以要定期回问 <c>POST /api/Auth/Session</c> 才知道「后台是不是已经退出登录了」。
+    /// 默认 15 秒（退出登录最多这么久就对本服务全面生效）；设 0 表示每次请求都问。
+    /// </summary>
+    public int SessionCheckSeconds { get; set; } = 15;
 
     /// <summary>任务未配置超时时的默认超时（秒）。</summary>
     public int DefaultTimeoutSeconds { get; set; } = 30;

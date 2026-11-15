@@ -1,13 +1,15 @@
 @page "/admin/sys/print"
 @inject UiApiClient Api
+@inject UiSessionAccessor SessionAccessor
 @inject IConfiguration Configuration
 @inject IJSRuntime JS
 @inject UiToastService Toast
 
 @* 打印模板：网格维护元数据（编码/名称/分类/参数定义），正文 .rtpf 在打印服务的网页设计器里编辑。
-   操作列的「设计」「预览打印」按一次性票据跳到 BaseCore.PrintHost —— 那边是独立站点，
-   设计界面不显示退出登录等后台操作，票据只能兑换一次、绑定目标站点来源。
-   「新增模板」也不再弹后台表单：直接跳设计器（new=1）建模板，票据里带着当前用户的 JWT，
+   操作列的「设计」「预览打印」跳到 BaseCore.PrintHost —— 那边是独立站点，
+   设计界面不显示退出登录等后台操作。凭证走地址 fragment（#Token=…）：不进服务端日志、不发 Referer，
+   打印服务的 ticket.js 读到后立刻从地址上抹掉，再 POST 自己的 /api/session 换成加密 Cookie。
+   「新增模板」也不再弹后台表单：直接跳设计器（new=1）建模板，令牌里带着当前用户的身份，
    保存时 BaseCore 的 Add 接口按令牌自动写创建人。 *@
 <EntityCrud @ref="_crud"
             Title="打印模板"
@@ -131,33 +133,30 @@
     /// </remarks>
     private async Task OpenNewTemplateAsync()
     {
-        var ticket = await CreateTicketAsync();
-        if (ticket is null)
+        var token = await ReadSessionTokenAsync();
+        if (token is null)
         {
             return;
         }
 
-        var url = PrintHostBase + "/design?new=1&ticket=" + Uri.EscapeDataString(ticket) + "&embed=1";
+        var url = PrintHostBase + "/design?new=1&embed=1#Token=" + Uri.EscapeDataString(token);
         await JS.InvokeVoidAsync("open", url, "_blank");
     }
 
-    /// <summary>申请打印服务的一次性票据（60 秒有效、只能用一次、绑定目标站点来源）</summary>
-    private async Task<string?> CreateTicketAsync()
+    /// <summary>
+    /// 取当前后台会话的令牌（服务端会话里就有，页面 JS 拿不到）。
+    /// 打印服务用它换自己的加密 Cookie；取不到就让用户回登录页，别打开一个必然 401 的界面。
+    /// </summary>
+    private async Task<string?> ReadSessionTokenAsync()
     {
-        var ticketResult = await Api.PostAsync<ExtAppTicketCreateResult>("/api/ExtAppTicket/Create", new
+        var session = await SessionAccessor.GetAsync();
+        if (session is null || string.IsNullOrWhiteSpace(session.Token))
         {
-            appCode = "printhost",
-            menuCode = "sys_print_template"
-        });
-
-        if (!ticketResult.Succeeded || ticketResult.Data is null || string.IsNullOrWhiteSpace(ticketResult.Data.Ticket))
-        {
-            Toast.Show(string.IsNullOrWhiteSpace(ticketResult.Message) ? "申请打印服务票据失败，请稍后重试。" : ticketResult.Message,
-                UiToastLevel.Danger, 4);
+            Toast.Show("登录状态已失效，请重新登录后再打开打印服务。", UiToastLevel.Danger, 4);
             return null;
         }
 
-        return ticketResult.Data.Ticket;
+        return session.Token;
     }
 
     /// <summary>
@@ -180,14 +179,14 @@
             return;
         }
 
-        // 票据 60 秒内有效、只能兑换一次，并且绑定目标站点来源：外部页面必须由浏览器直连兑换
-        var ticket = await CreateTicketAsync();
-        if (ticket is null)
+        // 令牌走 fragment：不进服务端日志、不发 Referer，打印服务读到后立刻抹掉再换 Cookie
+        var token = await ReadSessionTokenAsync();
+        if (token is null)
         {
             return;
         }
 
-        var query = "?code=" + Uri.EscapeDataString(code) + "&ticket=" + Uri.EscapeDataString(ticket);
+        var query = "?code=" + Uri.EscapeDataString(code);
         // 平台身份进打印服务时，这一行的租户就是「工作租户」：列表/保存/复制/删除都收窄到它，
         // 否则平台令牌没有租户过滤，会把所有租户的模板混在一起（打印服务端会记住这个 tenant）。
         var tenantId = row.TryGetValue("tenantId", out var tenantValue) ? UiFieldCatalog.RawOf(tenantValue) : string.Empty;
@@ -196,9 +195,10 @@
             query += "&tenant=" + Uri.EscapeDataString(tenantId);
         }
 
+        var fragment = "#Token=" + Uri.EscapeDataString(token);
         var url = designer
-            ? PrintHostBase + "/design" + query + "&embed=1"
-            : PrintHostBase + "/print" + query + "&preview=1&embed=1";
+            ? PrintHostBase + "/design" + query + "&embed=1" + fragment
+            : PrintHostBase + "/print" + query + "&preview=1&embed=1" + fragment;
 
         await JS.InvokeVoidAsync("open", url, "_blank");
     }

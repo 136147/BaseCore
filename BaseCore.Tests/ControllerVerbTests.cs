@@ -7,7 +7,7 @@ namespace BaseCore.Tests;
 /// <summary>
 /// 接口动词约定：所有控制器动作都要「支持 POST」。
 /// 没有 <c>[HttpPost]</c> 的动作靠 Furion 的命名约定（Get/Find/Fetch/Query → GET，其余兜底 POST），
-/// 所以判定要把约定算进来，否则 <c>ExtAppTicketController.Exchange</c> 会被误判。
+/// 所以判定要把约定算进来，否则兜底 POST 的动作（如 <c>AuthController.Session</c>）会被误判。
 /// </summary>
 public class ControllerVerbTests
 {

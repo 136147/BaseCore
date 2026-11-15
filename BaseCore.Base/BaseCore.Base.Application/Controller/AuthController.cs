@@ -60,6 +60,22 @@ namespace BaseCore.Base.Application.Controller
         }
 
         /// <summary>
+        /// 会话存活校验：当前访问令牌背后的登录会话是否还在（在 = true）
+        /// </summary>
+        /// <remarks>
+        /// 给「只有 jwt.json 公钥、看不到 Redis 登录缓存」的外部应用（定时任务 5299、打印 5399）用的。
+        /// 它们自己验签只能看出「签名对、没过期」，后台退出登录后本地令牌依旧有效，表现就是
+        /// 「后台退了、刷新外部应用页面还能看到数据」。本接口不做任何业务，答案就是鉴权链本身：
+        /// <c>JwtHandler</c> 会校验登录缓存存在且缓存里的 Token 与请求令牌一致，会话被退掉必然 401，
+        /// 外部应用据此清掉自己的 Cookie 并提示重新登录。返回值只有 true，不携带用户信息。
+        /// </remarks>
+        [HttpPost]
+        public bool Session()
+        {
+            return true;
+        }
+
+        /// <summary>
         /// 令牌续期：用访问令牌 + 刷新令牌换一对新令牌（访问令牌可已过期）
         /// </summary>
         /// <remarks>

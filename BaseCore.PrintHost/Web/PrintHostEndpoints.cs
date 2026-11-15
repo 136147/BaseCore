@@ -23,7 +23,7 @@ public sealed class LoginRequest
     public string? Password { get; set; }
 }
 
-/// <summary>带令牌的请求体（票据兑换完成后由页面回传令牌）。</summary>
+/// <summary>带令牌的请求体（页面把后台直投的会话令牌回传给本服务落 Cookie）。</summary>
 public sealed class TokenRequest
 {
     /// <summary>访问令牌。</summary>
@@ -180,31 +180,56 @@ public static class PrintHostEndpoints
     }
 
     /// <summary>
-    /// 用令牌建立会话（<c>/print?token=</c> 与 BaseCore 外部应用票据兑换后都走这里）。
+    /// 用会话令牌建立会话（<c>/print#Token=</c>、<c>?token=</c> 与后台承载页直投的令牌都走这里）。
     /// </summary>
-    private static Task<IResult> SessionAsync(
+    /// <remarks>
+    /// 验签只说明「令牌是本系统签发的、还没过期」。后台退出登录只删 BaseCore 的登录缓存，
+    /// 令牌签名依旧有效，所以这里必须再回问一次 BaseCore（<c>POST /api/Auth/Session</c>），
+    /// 否则「后台点了退出、回到打印页刷新」还是能进。
+    /// </remarks>
+    private static async Task<IResult> SessionAsync(
         HttpContext context,
         TokenRequest request,
         PrintHostJwtValidator validator,
-        PrintHostTokenCookie cookie)
+        PrintHostTokenCookie cookie,
+        IHttpClientFactory httpClientFactory,
+        IOptions<PrintHostOptions> options,
+        ILoggerFactory loggerFactory,
+        CancellationToken cancellationToken)
     {
-        var (valid, principal, error) = validator.Validate(request.Token);
+        var requested = PrintHostJwtValidator.Normalize(request.Token);
+        var token = requested.Length > 0 ? requested : PrintHostJwtValidator.Normalize(cookie.Read(context));
+
+        var (valid, principal, error) = validator.Validate(token);
         if (!valid || principal is null)
         {
-            return Task.FromResult<IResult>(Results.Json(new { ok = false, message = error ?? "访问令牌无效。" }));
+            cookie.Clear(context);
+            return Results.Json(new
+            {
+                ok = false,
+                loggedOut = true,
+                message = error ?? "访问令牌无效，请重新登录。"
+            });
         }
 
-        var token = PrintHostJwtValidator.Normalize(request.Token);
+        var (alive, sessionMessage) = await PrintHostSessionCheck.CheckAsync(
+            httpClientFactory, options.Value, token, loggerFactory.CreateLogger(typeof(PrintHostSessionCheck)), cancellationToken);
+        if (!alive)
+        {
+            cookie.Clear(context);
+            return Results.Json(new { ok = false, loggedOut = true, message = sessionMessage });
+        }
+
         cookie.Write(context, token, PrintHostIdentity.ExpiryUtc(principal));
 
         var identity = PrintHostIdentity.Create(principal, token);
-        return Task.FromResult<IResult>(Results.Json(new
+        return Results.Json(new
         {
             ok = true,
             tenantId = identity.TenantId,
             userName = identity.UserName,
             redirect = "/print"
-        }));
+        });
     }
 
     /// <summary>

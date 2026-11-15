@@ -58,6 +58,10 @@ public static class PrintHostServiceCollectionExtensions
         services.AddSingleton<PrintHostJwtValidator>();
         services.AddSingleton<PrintHostTokenCookie>();
 
+        // 会话存活守卫：本服务只验签、看不到 BaseCore 的登录缓存，靠它定期回问「这个会话还在不在」，
+        // 否则后台退出登录后本服务仍会一直认那张旧令牌（页面刷新照样满屏数据）。
+        services.AddSingleton<PrintHostSessionGuard>();
+
         // /print 与 /design 是 Razor 组件页（静态 SSR：外壳由服务端渲染，表格/预览/打印的交互仍在页面 JS 里），
         // 所以这里注册本宿主唯一的一套 Blazor 组件服务；后台管理面（BaseCore.Admin）已整体移除，
         // 不会再出现两套 MapRazorComponents 重复注册 /_blazor/*（AmbiguousMatchException）的问题。

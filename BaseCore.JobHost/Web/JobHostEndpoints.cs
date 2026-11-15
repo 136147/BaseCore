@@ -161,23 +161,59 @@ public static class JobHostEndpoints
     }
 
     /// <summary>
-    /// 用令牌建立会话（<c>/jobs?token=</c> 与 BaseCore 外部应用票据兑换后都走这里）。
+    /// 用令牌建立会话（<c>/jobs?token=</c> 与 BaseCore 外部应用票据兑换后都走这里），
+    /// 同时是「当前会话还在不在」的探针：请求体里不给令牌时回落到加密 Cookie。
     /// </summary>
+    /// <remarks>
+    /// 两个职责合并是有意的：页面刷新时只剩 Cookie（sessionStorage 可能已经被清），
+    /// 它就发一个空对象过来问「我还登录着吗」，服务端自己从 Cookie 取令牌。
+    /// 只看本地验签是不够的——后台退出登录后令牌依旧签名有效，所以还要回问一次 BaseCore，
+    /// 详见 <see cref="JobHostSessionCheck"/>。
+    /// </remarks>
     private static async Task<IResult> SessionAsync(
         HttpContext context,
         TokenRequest request,
         JobHostJwtValidator validator,
-        JobHostTokenCookie cookie)
+        JobHostTokenCookie cookie,
+        IHttpClientFactory httpClientFactory,
+        IOptions<JobHostOptions> options,
+        ILoggerFactory loggerFactory,
+        CancellationToken cancellationToken)
     {
-        await Task.CompletedTask;
-
-        var (valid, principal, error) = validator.Validate(request.Token);
-        if (!valid || principal is null)
+        var token = JobHostJwtValidator.Normalize(request.Token);
+        if (token.Length == 0)
         {
-            return Results.Json(new { ok = false, message = error ?? "访问令牌无效。" });
+            token = JobHostJwtValidator.Normalize(cookie.Read(context));
         }
 
-        var token = JobHostJwtValidator.Normalize(request.Token);
+        var (valid, principal, error) = validator.Validate(token);
+        if (!valid || principal is null)
+        {
+            // 令牌坏了/过期了：留着这条 Cookie 只会让页面每次刷新都白试一遍
+            cookie.Clear(context);
+            return Results.Json(new
+            {
+                ok = false,
+                loggedOut = true,
+                message = error ?? "访问令牌无效。"
+            });
+        }
+
+        var logger = loggerFactory.CreateLogger("BaseCore.JobHost.Session");
+        var (alive, message) = await JobHostSessionCheck.CheckAsync(
+            httpClientFactory, options.Value, token, logger, cancellationToken);
+
+        if (!alive)
+        {
+            cookie.Clear(context);
+            return Results.Json(new
+            {
+                ok = false,
+                loggedOut = true,
+                message = message ?? "登录状态已失效，请重新登录。"
+            });
+        }
+
         cookie.Write(context, token, JobHostIdentity.ExpiryUtc(principal));
 
         var identity = JobHostIdentity.Create(principal, token);

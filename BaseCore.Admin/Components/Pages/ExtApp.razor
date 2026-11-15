@@ -12,15 +12,14 @@
 
     为什么用 iframe 而不是直接跳转：跳转会离开后台外壳（左侧菜单、页签全丢），回来还得重新点。
 
-    凭证怎么给目标页（安全要点，见 docs/应用配置-风险与解决方案.md 方案 A/B/D/E）：
-      · 不再把会话令牌拼进网址（?Token= 会进目标站点访问日志、Referer，还容易被复制成“共享链接”）；
-      · 改由服务端签发**一次性票据**（POST /api/ExtAppTicket/Create）：60 秒有效、只能兑换一次、
-        绑定目标站点来源，票据本身不代表权限，丢了也换不到别处的令牌；
-      · 票据出现在 iframe 的 fragment（#Ticket=…）——浏览器不会把 fragment 发给服务端；
-      · 真正的投递走 postMessage：目标页加载后先发 {type:'bc-extapp-ready'}，
-        外壳再用**目标自己的 origin**（绝不用 '*'）把 {type:'bc-extapp-ticket', ticket} 发过去；
-      · 目标页拿到票据后 POST /api/ExtAppTicket/Exchange 换访问令牌（令牌只在响应体里，不进 URL）。
-        两种接法任选：收 postMessage，或从 location.hash 里读 Ticket=…（示例见对接说明页）。
+    凭证怎么给目标页（见 docs/票据机制去掉-方案对比与改动清单-2026-11-15.md）：
+      · 后台会话里直接持有这张 JWT（服务端会话，页面 JS 读不到），所以这里直接用**会话令牌**；
+      · 令牌只出现在 iframe 的 fragment（#Token=…）——浏览器不会把 fragment 发给服务端，
+        目标页读到后应立刻 replaceState 把它从地址上抹掉，再用它换取自己的加密 Cookie；
+      · 目标页还会主动发 {type:'bc-extapp-ready'}，外壳用**目标自己的 origin**（绝不用 '*'）
+        再补投一条 {type:'bc-extapp-token', token}——覆盖“load 早于监听注册”的时序问题；
+      · 只认这两种投递，不再有一次性票据 / Exchange 兑换那一跳（票据换出来的本来就是同一张令牌，
+        却要多依赖一次 Redis、多一次失败机会）。对接示例见 extapp-integration.html。
 
     目标页面若设置了 X-Frame-Options / CSP frame-ancestors 拒绝被嵌入，12 秒后会给出提示，
     这时点「在新窗口打开」。
@@ -37,8 +36,8 @@ else
     <div class="bc-extapp">
         <div class="bc-extapp-bar">
             <span class="bc-extapp-url" title="@_display">@_display</span>
-            @* 新窗口不能沿用 _src：票据是单次使用的，iframe 已经兑换过一次了。
-               新窗口打开时不带票据，目标站点按自己的登录态处理（或提示先登录）。*@
+            @* 新窗口不能沿用 _src：地址里带着会话令牌，复制出去就是一张可用凭证。
+               新窗口打开时不带令牌，目标站点按自己的登录态处理（或提示先登录）。*@
             <a class="btn btn-sm btn-outline-secondary" href="@_plainUrl" target="_blank" rel="noopener noreferrer">在新窗口打开</a>
         </div>
         @if (!string.IsNullOrWhiteSpace(_warning))
@@ -67,8 +66,7 @@ else
     private string? _display;
     private string? _warning;
     private string? _targetOrigin;
-    private string? _ticket;
-    private string? _exchangeUrl;
+    private string? _token;
     private string? _menuCode;
     private ElementReference _frame;
     private IJSObjectReference? _module;
@@ -84,8 +82,7 @@ else
         _display = null;
         _warning = null;
         _targetOrigin = null;
-        _ticket = null;
-        _exchangeUrl = null;
+        _token = null;
         _menuCode = null;
         _attached = false;
 
@@ -113,7 +110,7 @@ else
 
         _menuCode = menu.Code ?? menu.Id.ToString();
 
-        // 先拼一份「不带凭证」的地址：用于展示和「在新窗口打开」（票据只能用一次，不能给它）
+        // 先拼一份「不带凭证」的地址：用于展示和「在新窗口打开」（带令牌的地址不能拿去当共享链接）
         var plain = Compose(menu.AppUrl!, menu.Path, null);
         if (plain.Error is not null)
         {
@@ -124,31 +121,16 @@ else
         _plainUrl = plain.Url;
         _targetOrigin = plain.TargetOrigin;
 
-        // 再向服务端申请一次性票据：60 秒内有效、只能兑换一次、绑定目标站点来源
-        var ticketResult = await Api.PostAsync<ExtAppTicketCreateResult>("/api/ExtAppTicket/Create", new
+        // 会话令牌直接给目标页：它只出现在 fragment（不发服务端），目标页读到后立刻从地址上抹掉。
+        if (string.IsNullOrWhiteSpace(session?.Token))
         {
-            appCode = menu.AppCode,
-            menuCode = _menuCode
-        });
-
-        if (!ticketResult.Succeeded || ticketResult.Data is null || string.IsNullOrWhiteSpace(ticketResult.Data.Ticket))
-        {
-            _message = string.IsNullOrWhiteSpace(ticketResult.Message)
-                ? "申请外部页面票据失败，请稍后重试。"
-                : ticketResult.Message;
+            _message = "当前会话缺少访问令牌，请重新登录后再打开。";
             return;
         }
 
-        _ticket = ticketResult.Data.Ticket;
-        // 兑换地址统一给成绝对地址：外部页面是另一个站点，拿相对路径没法直接 fetch
-        var exchange = string.IsNullOrWhiteSpace(ticketResult.Data.ExchangeUrl)
-            ? "/api/ExtAppTicket/Exchange"
-            : ticketResult.Data.ExchangeUrl;
-        _exchangeUrl = exchange.StartsWith("http", StringComparison.OrdinalIgnoreCase)
-            ? exchange
-            : new Uri(new Uri(Nav.BaseUri), exchange).ToString();
+        _token = session!.Token;
 
-        var result = Compose(menu.AppUrl!, menu.Path, _ticket);
+        var result = Compose(menu.AppUrl!, menu.Path, _token);
         if (result.Error is not null)
         {
             _message = result.Error;
@@ -175,11 +157,11 @@ else
 
     /// <summary>
     /// 组装 iframe 地址：
-    /// 目标 = 应用地址（去尾斜杠） + 菜单路由 + <c>#Ticket=xxx</c>。
+    /// 目标 = 应用地址（去尾斜杠） + 菜单路由 + <c>#Token=xxx</c>。
     /// 菜单路由会做白名单式校验（必须以 / 开头、不能是 //、不能带 .. 或协议头），
     /// 拼完再用 <see cref="Uri"/> 复核最终 origin 与应用 origin 一致，防止越权跳到别的站点。
     /// </summary>
-    private (string? Url, string? TargetOrigin, string? Error) Compose(string appUrl, string? path, string? ticket)
+    private (string? Url, string? TargetOrigin, string? Error) Compose(string appUrl, string? path, string? token)
     {
         var trimmedApp = appUrl.Trim();
         Uri? appUri = Uri.TryCreate(trimmedApp, UriKind.Absolute, out var absoluteApp) ? absoluteApp : null;
@@ -203,10 +185,11 @@ else
             url += path!.StartsWith('/') ? path : "/" + path;
         }
 
-        if (!string.IsNullOrWhiteSpace(ticket))
+        if (!string.IsNullOrWhiteSpace(token))
         {
-            // fragment 不会进服务端日志，也不会跟着 Referer 走
-            url += "#Ticket=" + Uri.EscapeDataString(ticket!);
+            // fragment 不会进服务端日志，也不会跟着 Referer 走；
+            // 菜单路由自己可能已经带 #，那就用 & 接在后面
+            url += (url.Contains('#') ? "&" : "#") + "Token=" + Uri.EscapeDataString(token!);
         }
 
         string targetOrigin;
@@ -266,19 +249,19 @@ else
         return null;
     }
 
-    /// <summary>界面上把票据截断显示，避免整串票据摆在页面上（虽是一次性的，也没必要露全）</summary>
+    /// <summary>界面上把令牌截断显示，避免整串 JWT 摆在页面上（能看出来是干什么的就行）</summary>
     private static string Redact(string url)
     {
-        var index = url.IndexOf("Ticket=", StringComparison.Ordinal);
+        var index = url.IndexOf("Token=", StringComparison.Ordinal);
         if (index < 0)
         {
             return url;
         }
 
         var head = url[..index];
-        var tail = url[(index + "Ticket=".Length)..];
+        var tail = url[(index + "Token=".Length)..];
         var visible = tail.Length > 6 ? tail[..6] : tail;
-        return head + "Ticket=" + visible + "…（已隐藏）";
+        return head + "Token=" + visible + "…（已隐藏）";
     }
 
     /// <summary>在当前账号的导航树里按 Code 找菜单（导航树本身已按权限过滤过）</summary>
@@ -325,17 +308,16 @@ else
             _dotnetRef ??= DotNetObjectReference.Create(this);
             _channel = await _module.InvokeAsync<IJSObjectReference>("attach", _frame, _dotnetRef, _targetOrigin, new
             {
-                ticket = _ticket,
+                token = _token,
                 menu = _menuCode,
-                exchangeUrl = _exchangeUrl,
                 issuedAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
             });
             _attached = true;
         }
         catch (Exception ex)
         {
-            // 脚本加载失败不该让整页空白：票据仍在 fragment 里，目标页退化成读 hash 也能用
-            _warning = "对外部页面的安全投递通道初始化失败（" + ex.GetType().Name + "），已退回 fragment 传递票据。";
+            // 脚本加载失败不该让整页空白：令牌仍在 fragment 里，目标页退化成读 hash 也能用
+            _warning = "对外部页面的安全投递通道初始化失败（" + ex.GetType().Name + "），已退回 fragment 传递令牌。";
             StateHasChanged();
         }
     }

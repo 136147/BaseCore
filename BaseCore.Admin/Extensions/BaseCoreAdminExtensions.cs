@@ -435,7 +435,7 @@ namespace BaseCore.Admin.Extensions
                 var pageIsPlatform = value.StartsWith(prefix + "/plat", StringComparison.OrdinalIgnoreCase);
                 // 内部 Socket 的地址不属于任何“页面区域”（平台/租户都要连），只要求已认证，不比区域
                 var isInternalSocket = value.StartsWith(prefix + "/hub", StringComparison.OrdinalIgnoreCase);
-                // 外部应用「免登录直进」桥也不分区域：它只签一张票据再 302 出去，平台身份与租户身份都要能走。
+                // 外部应用「免登录直进」桥也不分区域：它把会话令牌放进 fragment 再 302 出去，平台身份与租户身份都要能走。
                 var isSsoBridge = value.StartsWith(prefix + "/sso/", StringComparison.OrdinalIgnoreCase);
                 if (!isInternalSocket && !isSsoBridge && isPlatform != pageIsPlatform)
                 {
@@ -576,47 +576,37 @@ namespace BaseCore.Admin.Extensions
 
             // 外部应用「免登录直进」桥（打印服务 5399 / 任务调度 5299 共用）。
             // 浏览器的外部服务登录页只把**应用编码**带到后台登录页（/admin/login?app=printhost），
-            // 登录成功后后台跳到这里：用**当前这张会话令牌**签一张一次性票据，再 302 到
-            // 「应用地址 + 应用配置里的主页路径」（票据在查询串里，目标服务自己 POST /api/ExtAppTicket/Exchange 换令牌）。
+            // 登录成功后后台跳到这里：拿**当前这张会话令牌**，302 到「应用地址 + 主页路径 + #Token=…」。
+            // 令牌放 fragment：不会发给服务端、不进访问日志、不跟 Referer 走；目标页读到后立刻从地址上
+            // 抹掉，再 POST 自己的 /api/session 换成加密 Cookie（不再有一次性票据 / Exchange 那一跳）。
             // 这么走不会新建登录，也就不会再产生一条「没有设备标识、没有界面会话」的在线记录，
             // 更不会把后台自己的登录挤掉（用户报的正是打印服务登录脏数据）。
             // 没登录 → 守卫会把人送去 /admin/login?returnUrl=…，登录完再回来，仍然是一条龙。
             App.MapGet(prefix + "/sso/extapp/auto", async (
                 HttpContext ctx,
-                UiApiClient Api,
+                UiSessionAccessor SessionAccessor,
                 IConfiguration Configuration,
                 string? code,
-                string? path,
-                CancellationToken cancellationToken) =>
+                string? path) =>
             {
                 var appCode = string.IsNullOrWhiteSpace(code) ? "printhost" : code.Trim().ToLowerInvariant();
 
-                // 显式 path 优先（后台承载页/菜单可以指定深链）；没传就用应用配置的主页路径
+                // 显式 path 优先（后台承载页/菜单可以指定深链）；没传就用应用的默认主页
                 var explicitTarget = NormalizeSsoTargetPath(path);
-                var fallbackBase = ResolveSsoFallbackBase(Configuration, appCode);
+                var origin = ResolveSsoFallbackBase(Configuration, appCode);
 
-                var ticket = await Api.PostAsync<ExtAppTicketCreateResult>(
-                    "/api/ExtAppTicket/Create",
-                    new { appCode, menuCode = (string?)null },
-                    cancellationToken);
-
-                if (!ticket.Succeeded
-                    || ticket.Data is null
-                    || string.IsNullOrWhiteSpace(ticket.Data.Ticket))
+                var session = await SessionAccessor.GetAsync();
+                if (session is null || string.IsNullOrWhiteSpace(session.Token))
                 {
-                    // 签不出票据（接口没权限 / 应用没配置地址）：退回该应用自己的登录页，并且别再自动跳回来。
-                    return Results.Redirect(fallbackBase + "/login?sso=none");
+                    // 拿不到会话令牌：退回该应用自己的登录页，并且别再自动跳回来。
+                    return Results.Redirect(origin + "/login?sso=none");
                 }
 
-                var origin = string.IsNullOrWhiteSpace(ticket.Data.TargetOrigin)
-                    ? fallbackBase
-                    : ticket.Data.TargetOrigin.TrimEnd('/');
+                // 落点：显式 path → 该应用的默认主页
+                var target = explicitTarget ?? ResolveSsoHomePath(appCode);
 
-                // 落点：显式 path → 应用配置的主页路径（SYS_APP.HOMEPATH）→ 站点根
-                var target = explicitTarget ?? NormalizeSsoTargetPath(ticket.Data.HomePath) ?? "/";
-
-                // 应用地址就是本站（内部前端，或应用配置里填的是相对地址）：这里没有「换票据」的消费方
-                // （后台是 Cookie 身份，不认 ?ticket=），拼出来只会是「站点根 + ?ticket=…」这种垃圾地址，
+                // 应用地址就是本站（内部前端，或应用地址配的是本站地址）：这里没有「收令牌」的消费方
+                // （后台是 Cookie 身份），拼出来只会是「站点根 + #Token=…」这种垃圾地址，
                 // 所以直接回后台首页；平台身份回平台首页。外部应用（打印服务/任务调度）走下面的正常流程。
                 var bridgeOrigin = ctx.Request.Scheme + "://" + ctx.Request.Host.Value;
                 if (string.Equals(NormalizeOrigin(origin), NormalizeOrigin(bridgeOrigin), StringComparison.Ordinal))
@@ -628,8 +618,7 @@ namespace BaseCore.Admin.Extensions
                     return Results.Redirect(prefix + (isPlatformEntry ? "/plat/home" : "/home"));
                 }
 
-                var separator = target.Contains('?') ? '&' : '?';
-                var url = origin + target + separator + "ticket=" + Uri.EscapeDataString(ticket.Data.Ticket);
+                var url = origin + target + "#Token=" + Uri.EscapeDataString(session.Token);
                 return Results.Redirect(url);
             });
 
@@ -775,7 +764,7 @@ namespace BaseCore.Admin.Extensions
                 var returnUrl = NormalizeLoginReturnPath(form["returnUrl"].ToString(), prefix);
 
                 // 外部服务（打印服务 5399 / 任务调度 5299）的登录页只把「应用编码」带过来，
-                // 登录成功后由后台按应用配置（地址 + 主页路径）签票据跳过去 —— 前端不需要知道任何 IP/端口。
+                // 登录成功后由后台按应用配置（地址 + 主页路径）带着会话令牌跳过去 —— 前端不需要知道任何 IP/端口。
                 var loginApp = NormalizeLoginAppCode(form["app"].ToString());
 
                 // 浏览器端 login.js 用 fetch 提交时不要重定向：重定向会让整页重载，

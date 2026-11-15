@@ -1465,7 +1465,7 @@ internal static class Program
                     scanned++;
 
                     // 没有显式动词特性的动作走 Furion 的命名约定：Get/Find/Fetch/Query → GET，
-                    // Add/Create/Insert/Submit → POST，其余兜底 POST（ExtAppTicket.Exchange 就是兜底 POST）。
+                    // Add/Create/Insert/Submit → POST，其余兜底 POST（AuthController.Session 就是兜底 POST）。
                     // 所以判定「是否支持 POST」要把约定算进来，只看特性会把隐含 POST 误报成失败。
                     if (verbs.Count == 0)
                     {

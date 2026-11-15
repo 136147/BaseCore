@@ -111,7 +111,7 @@ namespace BaseCore.Admin.Extensions
         /// 把站点地址归一成可比较的形式（去空白、去尾部斜杠、小写）。
         /// </summary>
         /// <remarks>
-        /// 比较「票据绑定的 <c>TargetOrigin</c>」「应用配置里的地址」与「本次请求的站点」时必须同口径，
+        /// 比较「应用配置里的地址」与「本次请求的站点」时必须同口径，
         /// 否则 <c>http://127.0.0.1:5399/</c> 与 <c>http://127.0.0.1:5399</c> 会被当成两个站点。
         /// </remarks>
         private static string NormalizeOrigin(string? origin)
@@ -120,11 +120,24 @@ namespace BaseCore.Admin.Extensions
         }
 
         /// <summary>
-        /// 签不出票据时的退路地址：按外部应用编码取它自己的站点地址（<c>PrintHost:PublicUrl</c> /
+        /// 外部应用的默认主页路径（与这两个应用在 <c>SYS_APP.HOMEPATH</c> 里的种子值一致）。
+        /// </summary>
+        /// <remarks>
+        /// 免登录桥只服务自带的两个页面：打印服务 <c>/print</c>（模板列表）、任务调度 <c>/jobs</c>。
+        /// 要落别的深链，调用方用 <c>path=</c> 显式指定（<see cref="NormalizeSsoTargetPath"/> 会收紧）。
+        /// </remarks>
+        private static string ResolveSsoHomePath(string? appCode)
+        {
+            return string.Equals(appCode, "jobhost", StringComparison.OrdinalIgnoreCase) ? "/jobs" : "/print";
+        }
+
+        /// <summary>
+        /// 外部应用的站点地址：按应用编码取它自己的 PublicUrl（<c>PrintHost:PublicUrl</c> /
         /// <c>JobHost:PublicUrl</c>），没配就用本机默认端口。
         /// </summary>
         /// <remarks>
-        /// 早先这里只读 <c>PrintHost:PublicUrl</c>：任务调度（jobhost）签票失败时会被送去打印服务的登录页，
+        /// 免登录桥（<c>/admin/sso/extapp/auto</c>）用它拼目标地址；会话令牌拿不到时也用它退回该应用的登录页。
+        /// 早先这里只读 <c>PrintHost:PublicUrl</c>：任务调度（jobhost）会被送去打印服务的登录页，
         /// 打印服务反过来又把人送回这座桥，看起来就是「点定时任务却打开打印服务」。
         /// </remarks>
         private static string ResolveSsoFallbackBase(IConfiguration configuration, string? appCode)
