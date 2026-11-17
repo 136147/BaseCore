@@ -26,6 +26,8 @@ public class DtoContractTests
         ["PlatLoginOutDto"] = "平台登录响应（令牌 + 用户信息），不是实体行",
         ["LoginOutDto"] = "租户登录响应（令牌 + 用户信息），不是实体行",
         ["NumberSequenceOutDto"] = "流水号生成结果（规则号 + 生成值），不是实体行",
+        ["ReportColumnOutDto"] = "报表查询结果的列描述（字段名 / 显示名 / 是否数值），不是实体行",
+        ["SysReportShareOutDto"] = "分享记录 + 报表编码/名称 + 完整分享地址的合成视图，不是实体行（不吐 TenantId/审计列）",
     };
 
     [Fact]

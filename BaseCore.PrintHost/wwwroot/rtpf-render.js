@@ -444,8 +444,12 @@
         }
 
         if (el.type === 'table') {
+            // 外框画在包裹节点上：宽度固定为设计宽度，高度取「设计高度」为下限（min-height）。
+            // 为什么不能只让高度跟着行数走：设计器画布上表格框是按 el.h 画的一整块矩形，
+            // 预览/打印若只包住数据行，用户给表格加的边框就只剩行线、看不到整块的四周。
+            // 用 min-height 而不是 height：数据行多到超过设计高度时，表格要继续往下长，不能被裁掉。
             node.style.cssText = 'position:absolute;left:' + el.x + MM + ';top:' + el.y + MM +
-                ';width:' + el.w + MM + ';box-sizing:border-box;overflow:hidden;' + borderCss(el);
+                ';width:' + el.w + MM + ';min-height:' + el.h + MM + ';box-sizing:border-box;overflow:hidden;' + borderCss(el);
             var rowsHtml = '<table style="width:100%;border-collapse:collapse;table-layout:fixed;' +
                 'font-size:' + el.fontSize + 'pt;color:' + el.color + ';">';
             if (el.showHeader) {

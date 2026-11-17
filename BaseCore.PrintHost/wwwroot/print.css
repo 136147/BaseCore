@@ -489,7 +489,7 @@ html[data-print-preview="1"] .bc-print-preview-banner {
    旧写法是根节点走 .bc-print-page{min-height:100%}，卡片 padding 一并算进去后主区必然出现整页滚动条。 */
 .bc-design-layout {
     position: absolute;
-    inset: .9rem 1.1rem 1.1rem;
+    inset: .55rem .9rem .7rem;
     display: flex;
     flex-direction: column;
     min-height: 0;
@@ -497,14 +497,14 @@ html[data-print-preview="1"] .bc-print-preview-banner {
 }
 
 html[data-printhost-embedded="1"] .bc-design-layout {
-    inset: .6rem .7rem .8rem;
+    inset: .4rem .6rem .55rem;
 }
 
 .bc-design-card {
     flex: 1 1 auto;
     min-height: 0;
-    gap: .55rem;
-    padding: .55rem .65rem .65rem;
+    gap: .45rem;
+    padding: .45rem .55rem .45rem;
     overflow: hidden;
 }
 
@@ -576,6 +576,10 @@ html[data-printhost-embedded="1"] .bc-design-layout {
     display: grid;
     grid-template-columns: 13.5rem minmax(0, 1fr) 18rem;
     gap: .6rem;
+    /* 必须显式写 stretch：本页跨站加载了 BaseCore.Admin 的 app.css，其中「报表画布设计器」段
+       有同名 `.bc-design-body { align-items: start }`。一旦网格项按内容高度摆放，stage-wrap /
+       stage 就会长到纸面那么高，stage 永不产生滚动条，右下角缩略图也被卡片 overflow:hidden 裁掉。 */
+    align-items: stretch;
 }
 
 .bc-design-palette,
@@ -724,6 +728,133 @@ html[data-printhost-embedded="1"] .bc-design-layout {
     font-size: .74rem;
     color: #475569;
 }
+
+/* 参数条目：点一下选中绑定了它的控件（名称在上、参数名在下，右侧数字是绑定了几处） */
+.bc-design-param {
+    display: flex;
+    align-items: baseline;
+    gap: .3rem;
+    min-width: 0;
+    padding: .2rem .35rem;
+    border: 1px solid #e5eaf2;
+    border-radius: .3rem;
+    background: #fff;
+    color: #475569;
+    font-size: .74rem;
+    text-align: left;
+    cursor: pointer;
+    transition: border-color .12s, background .12s, color .12s;
+}
+
+.bc-design-param:hover {
+    border-color: #bcd0fb;
+    color: var(--print-primary);
+    background: var(--print-primary-weak);
+}
+
+.bc-design-param.has-binding {
+    border-color: #c7d7fb;
+}
+
+.bc-design-param-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 600;
+}
+
+.bc-design-param-key {
+    flex: 0 0 auto;
+    font-family: Consolas, monospace;
+    font-size: .68rem;
+    color: #98a2b3;
+}
+
+.bc-design-param-count {
+    flex: 0 0 auto;
+    margin-left: auto;
+    padding: 0 .3rem;
+    border-radius: .6rem;
+    background: #eff4ff;
+    color: #1d4ed8;
+    font-size: .66rem;
+    line-height: 1.4;
+}
+
+/* 控件列表：与画布同序（上层在前），点条目选中对应控件 */
+.bc-design-elements {
+    display: flex;
+    flex-direction: column;
+    gap: .2rem;
+    max-height: 13rem;
+    overflow: auto;
+    font-size: .74rem;
+    color: #475569;
+}
+
+.bc-design-el {
+    display: flex;
+    align-items: center;
+    gap: .35rem;
+    min-width: 0;
+    padding: .25rem .35rem;
+    border: 1px solid #e5eaf2;
+    border-radius: .3rem;
+    background: #fff;
+    color: #374151;
+    font-size: .74rem;
+    line-height: 1.2;
+    text-align: left;
+    cursor: pointer;
+    transition: border-color .12s, background .12s, color .12s;
+}
+
+.bc-design-el:hover {
+    border-color: #bcd0fb;
+    background: var(--print-primary-weak);
+}
+
+.bc-design-el.is-on {
+    border-color: #2563eb;
+    background: #eff4ff;
+    color: #1d4ed8;
+}
+
+.bc-design-el-glyph {
+    flex: 0 0 auto;
+    width: 1.05rem;
+    height: 1.05rem;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: .25rem;
+    background: #eef2f7;
+    color: #475569;
+    font-size: .6rem;
+    font-style: normal;
+    font-weight: 700;
+}
+
+.bc-design-el-name {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bc-design-el-meta {
+    flex: 0 0 auto;
+    max-width: 5.2rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: #98a2b3;
+    font-size: .68rem;
+}
+
+.bc-design-group-dot[data-tone="list"] { background: #6366f1; }
 
 .bc-design-params .bc-print-tag {
     font-family: Consolas, monospace;
@@ -877,7 +1008,8 @@ html[data-printhost-embedded="1"] .bc-design-layout {
     min-height: 0;
     min-width: 0;
     overflow: auto;
-    padding: 1.1rem 1rem 1.6rem;
+    /* 上下留白收窄（原 1.1rem / 1.6rem）：把高度让给纸面，缩略预览贴得更近 */
+    padding: .7rem 1rem 1.1rem;
     background:
         radial-gradient(circle at 50% 0, rgba(255, 255, 255, .04), transparent 55%),
         #2f3541;
@@ -1014,6 +1146,8 @@ html[data-printhost-embedded="1"] .bc-design-layout {
 
 .dsg-el {
     position: absolute;
+    /* 兜底层级：真正的叠放顺序由 designer.js 的 renderPage 按「层级列表下标」写成 inline z-index，
+       这里只保证节点在纸面之上、网格/版心提示（z-index:0）之下。 */
     z-index: 1;
     box-sizing: border-box;
     cursor: move;
@@ -1023,10 +1157,10 @@ html[data-printhost-embedded="1"] .bc-design-layout {
     overflow: hidden;
 }
 
-/* 选中态：元素抬高并放开 overflow，八个手柄才能画在边框外侧。
-   虚线与手柄都按 --bc-inv 反算尺寸，放大编辑小标签时手柄保持「屏幕 8px」，不会糊满整个元素。 */
+/* 选中态：只放开 overflow 让八个手柄画到边框外侧。
+   注意这里**不能再抬 z-index**：一旦抬层级，被选中的大控件（表格/矩形）会压住它里面的小控件，
+   用户「先选大控件、再点里面的小控件」就永远点不到——叠放顺序必须只由层级列表决定。 */
 .dsg-el.is-selected {
-    z-index: 2;
     overflow: visible;
     outline: calc(1.5px * var(--bc-inv, 1)) dashed #2563eb;
     outline-offset: calc(1px * var(--bc-inv, 1));
@@ -1078,10 +1212,12 @@ html[data-printhost-embedded="1"] .bc-design-layout {
     outline-style: dashed;
 }
 
-/* 框选橡皮筋：画在纸面里，随拖动改 left/top/width/height（px，按纸面坐标算） */
+/* 框选橡皮筋：画在纸面里，随拖动改 left/top/width/height（px，按纸面坐标算）。
+   层级要盖过所有元素：元素的 inline z-index = 10 + 层级下标（见 designer.js 的 LAYER_Z_BASE），
+   控件一多就会超过个位数，所以这里留一个足够高的固定值。 */
 .dsg-marquee {
     position: absolute;
-    z-index: 4;
+    z-index: 9000;
     pointer-events: none;
     border: calc(1px * var(--bc-inv, 1)) dashed #2563eb;
     background: rgba(37, 99, 235, .1);

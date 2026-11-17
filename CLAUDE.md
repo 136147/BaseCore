@@ -56,6 +56,12 @@ dotnet add <项目名>.csproj package <包名>
   不要为了“自证”去造测试数据，也不要在没有要求时做多轮回归。
 - 只有需求里明确要求测试/回归时，才按「后台界面回归验收」等章节的约定执行，并在结束时清理本轮造出来的测试数据。
 - 发布到 `Test/demo` 时**不要整份覆盖 `appsettings.json`**（演示目录有自己的配置），只覆盖程序与 `wwwroot` / `*.staticwebassets.endpoints.json`。
+- **改了静态资源（手册 html、css、js、图片）必须重新 `dotnet publish` 再重启，只覆盖 `wwwroot` 里的原文件不生效**：
+  .NET 10 的静态资源走 `MapStaticAssets`，`*.staticwebassets.endpoints.json` 在 **publish 时**就把每个资源钉成了
+  「预压缩 `.br`/`.gz` 文件 + `Content-Length` + `ETag` + `Last-Modified`」，浏览器带 `Accept-Encoding: br/gzip`
+  时服务端照旧返回 publish 时那份压缩副本（manifest 在进程启动时加载，所以还得重启）——2026-11-15 改操作手册
+  的锚点滚动，第一次只复制了 `tenant.html`，页面上一个字都没变，就是这个坑。验证方法：`dotnet publish` 看
+  `publish-tmp/wwwroot/...` 下 `.br`/`.gz` 的 `LastWriteTime` 与 manifest 里的 `ETag` 是否都变新了。
 - **测试服务必须隐藏启动，桌面上不能留 CMD 窗口**：统一用 `Test/start-demo.ps1 -Restart`（内部先写 `demo/_start-hidden.cmd`
   做启动与日志重定向，再用 WMI `Win32_Process.Create` + `ShowWindow=0` 创建进程）。不要再用裸 `Start-Process`/`cmd /c` 起宿主：
   一来会弹出可见窗口，二来子进程挂在工具会话下，会话超时被杀时演示服务会被连带杀掉。
@@ -743,7 +749,137 @@ nuget.config                 # 包源：nuget.org + 本地迁出分支源（Furi
   打印服务页面照常轮询 `tasks/pending` 逐条认领——浏览器打印必须由人逐份确认，**不要**在服务端做「多份合并出纸」。
   权限码 `print_job:add`（登记在 `JwtHandler.CustomActionPermissions`）。
 
-### 外部应用免登录直进（5399 打印服务 / 5299 任务调度「登录后直接进各自主页」）
+### 报表服务（`BaseCore.ReportHost`）：设计/数据源搬出主宿主，`/api/**` 反向代理回 BaseCore
+
+报表的「列表 / 数据集 / 画布设计」现在有一个独立站点 `BaseCore.ReportHost`（默认 `http://127.0.0.1:5499`，
+发布到 `<发布目录>\Report\`，`ReportHost:Launch=true` 时由 `ReportHostLaunchService` 随宿主拉起，日志落
+`Report\host.out.log|host.err.log`）。为什么这么拆、边界在哪、怎么单独部署，见 `docs/报表服务拆分说明.md`。
+
+- **它不验签、不连库、不持有任何密钥**：页面是 `wwwroot/` 里的静态 HTML/JS（`index.html` + `app.js` +
+  `designer.js` + `reporthost.css`，无 Blazor、无构建），所有数据接口都走 `Web/ReportHostApiProxy.cs`
+  原样转发到 `ReportHost:BaseCoreBaseUrl` 的**白名单前缀**（`/api/SysReport`、`/api/SysDbConnection`、`/api/UiDict`），
+  `Authorization: Bearer` 逐头透传，鉴权/权限码/租户隔离仍由 BaseCore 判定。加白名单只改
+  `ReportHostOptions.AllowedApiPrefixes`（默认值在 `ReportHostOptions.cs`），**不要**为了图省事放行全部 `/api/**`。
+- **令牌只走 URL fragment**：后台「报表管理 → 设计」用 `JS.InvokeVoidAsync("open", …)` 新开
+  `{ReportHost:PublicUrl}/design?code=…&embed=1#Token=<JWT>`（`ReportGrid.TryOpenReportHostDesignerAsync`，
+  写法同打印服务的 `Sys/Print.razor`）——fragment 不进服务端日志、不发 Referer；`app.js` 的 `bootstrapToken()`
+  把它挪进 `sessionStorage` 后立刻 `history.replaceState` 抹掉地址里的令牌。类 Excel（`layoutMode=3`）仍回落到
+  后台自带设计页，打开失败也会回落，所以后台那条路径不能被删。
+- **前端是原生 JS，不要为了「统一技术栈」改成 Blazor/Razor**：`designer.js` 用 pointer 事件做拖拽/四角缩放/
+  网格吸附（`DEFAULT_CANVAS` 1000x600、grid 8），数据结构与 `BaseCore.Admin` 的 `ReportCanvasSpec` 完全一致
+  （`{canvas:{…},components:[{id,type,x,y,w,h,z,props}]}`），保存走 `POST /api/SysReport/Upd`（整条报表 + `layoutMode=2`
+  + `canvasDef` 字符串），预览走 `/api/SysReport/RunByCode`。**生成默认布局时不能读 `state.spec.canvas`**
+  （那时 `state.spec` 还是 null），必须用模块级 `DEFAULT_CANVAS`——踩过 `Cannot read properties of null (reading 'canvas')`。
+- **配置文件必须叫 `reporthost.appsettings.json`**（不能叫 `appsettings.json`：与宿主发布到同一目录会撞
+  `NETSDK1152`），`Program.cs` 里 `AddJsonFile` → 环境文件 → `AddCommandLine(args)`，命令行**最后**加，
+  否则 `Enabled=false` 会把拉起器传的 `--ReportHost:Enabled=true` 盖回去（同 JobHost/PrintHost 的坑）。
+  `ReportHost:Enabled=false` 时进程打三行中文提示直接退出。
+- **发布与装配**：`BaseCore.csproj` 的 `PublishReportHostIntoReportFolder`（`AfterTargets="Publish"`）把
+  ReportHost 发到 `Report\`；`BaseCore.slnx` 里登记了工程；`BaseCore.Tests` 与 `BaseCore.SelfTest` 的
+  「Web 宿主只有 N 个」断言已改成**四个**（BaseCore / JobHost / PrintHost / ReportHost），新增宿主时同步改。
+- **演示环境**（`Test/demo/appsettings.json`）：`ReportHost:Launch=true`、`PublicUrl=http://127.0.0.1:5499`、
+  `BaseCoreBaseUrl=http://127.0.0.1:5199`；`appsettings.json` 不随发布覆盖，改配置要手工同步到 demo。
+
+#### 工作台三个视图（报表列表 / 数据集 / 报表设计）的能力边界
+
+工作台上的操作**全部落到 BaseCore 现有接口**，前端不复制业务规则（校验仍在 `SysReportService`/`SysReportDatasetService`）：
+
+- **报表列表**（`app.js` 的 `renderReports`）：关键字查询 + 分页（10/20/50/100），工具栏「新建报表（→ 四步向导）」
+  「新建看板（→ 画布设计器）」，行内操作只剩 `设计/设计向导`、`运行`、`发布菜单`、`删除`（**不再有「编辑」「复制」**，
+  编码/名称/列设置都在向导里改，`window.RH.confirm` 删前确认）；运行用 `window.open` 打开
+  `{baseCore}/admin/report/view/{code}`（平台身份走 `/admin/plat/…`，`detectPlatform()` 只解 JWT 载荷决定前缀，
+  真伪仍由 BaseCore 校验）。
+- **发布菜单可自定义挂靠位置**（`openPublishDialog` → `POST /api/SysReport/MenuTargets` 取候选、再
+  `POST /api/SysReport/Publish {id,parentMenuId,menuName,icon}`）：以前父菜单写死成「报表列表」那个**页签**，
+  页签下面再挂页签会让后台导航打不开（`SysMenuEnum.Tab` 有子节点就不再是可打开页面）。现在
+  `SysReportService.ResolveTenantParentAsync/ResolvePlatParentAsync` 的优先级是「显式 `parentMenuId`
+  → `report_center`/`plat_report_center` 目录 → 旧页签 → 任意一级目录」，并校验父节点同租户、`Type != Button`。
+- **数据集**：同样的增删改查 + **试运行**（`POST /api/SysReportDataset/Test`，按 `paramDef` 生成参数输入，
+  结果最多渲染 50 行并显示总行数/耗时/截断）。「数据库连接」下拉候选来自 `POST /api/SysDbConnection/List`，
+  类型 0/1 显示 SQL、类型 2 显示接口配置与凭据（凭据留空 = 沿用），外部库不选连接时前端先拦一次。
+- **设计器**（`designer.js`）：组件库、图层、属性面板、pointer 拖拽 + 四角缩放 + 网格吸附、方向键微调（Shift ×4）、
+  Delete、**撤销/重做（Ctrl+Z / Ctrl+Y，快照栈上限 60，连续输入 500ms 合并成一步）**、**复制组件（Ctrl+D）/ 复制粘贴
+  （Ctrl+C/V）**、**八向对齐（左/水平居中/右/上/垂直居中/下/整行宽/整列高）**、**画布设置（宽高 + 网格，缩小后把越界组件拉回）**、
+  **导入/导出画布 JSON**、**缩放（30%–200%，适应宽度；坐标计算要除以 `state.zoom`）**、预览数据、保存（Ctrl+S）。
+- **保存不再无脑写 `layoutMode=2`**：报表原来是表格/图表/类 Excel 布局时先弹「保存画布」选择框
+  （改成画布 / 只存 canvasDef 保留原布局），以前无条件写 2 会把用户在后台调好的布局静默覆盖。
+
+#### 报表 vs 看板：两种东西、两个设计入口（2026-11-16 起）
+
+用户口径：报表管理里其实只有两类东西——**报表**（跑 SQL 出明细/图表，可带参数查询、导出）和**看板**（自由画布编排、大屏）。
+以前「布局方式」列 4 个选项（表格/图表/画布/类 Excel）让用户以为要选一种排版，实际上表格/图表/类 Excel 都只是**报表的呈现方式**：
+
+- **字典文案即口径**：`ReportEnums.cs` 的 `ReportLayoutModeEnum` 的 `[Description]` 改成
+  `报表（表格）`/`报表（图表）`/`看板（画布）`/`报表（类 Excel）`；字典 `REPORT_LAYOUT_MODE` 由
+  `EnsureAllTenantEnumDictionaries` 重启后按 Description 校正存量项名字（`DBSeedService.Dicts.cs` 的 existed 分支会 UPDATE `Name`）。
+- **入口分流**（`ReportGrid.DesignAsync` 与 ReportHost 列表同一口径）：`layoutMode` 0/1 → `{ReportHost}/wizard?code=…`
+  （向导）；2 → `{ReportHost}/design?code=…`（画布设计器）；3 或 ReportHost 没启动 → 仍落到后台自带的
+  `/admin/report/[plat/]sheet|design/{code}` 兜底页。
+- **后台列表不再给「编辑」**：`AllowEdit/AllowCreate=false`，JSON 大表单只留作「详情」查看；新建报表/看板走工具栏两个按钮
+  （`TryOpenReportHostPageAsync("/wizard?new=1")` 与 `"/?new=board"`，`app.js` 的 `boot()` 见到 `new=board` 自动弹「新建看板」）。
+
+#### 四步向导 `wizard.js`（表格报表的新建/编辑就靠它）
+
+`{ReportHost}/wizard?new=1`（新建）或 `?code=`（编辑），四步：**数据源 → 列设置 → 预览设计 → 发布菜单**。
+
+- 第一步把「数据集 + SQL + 参数」放在一起：`ensureDatasetSaved()` 先落库（新建 `Add` 后回查 id；已有 `Upd`），
+  再 `POST /api/SysReportDataset/Test` 跑一次（限 50 行）证明 SQL 可用，才允许下一步——**实测不过就别谈列设置**。
+  ⚠️ 数据集以**编码**为唯一口径：只有 `state.dataset.code === 表单编码` 才 `Upd` 当前行，否则同编码切过去、
+  没有才 `Add`；早期写「有 id 就 Upd」曾把 `demo_user_list` 的编码改掉。
+- 第二步列设置写成 `ColumnDef`（字段/标题/宽度/对齐/格式/显示/快捷/时间范围/顺序）；日期列靠字段名
+  `/(date|time|day)/i` 或首行值 `^\d{4}-\d{2}-\d{2}` 识别，勾「快捷」才给时间范围下拉。
+  服务端 `SysReportService.ApplyColumnDefs` 在 `RunAsync` 的**两条返回路径**都套一次（标题/格式/隐藏/排序，
+  SQL 后来新增的列追加在末尾，全隐藏时保留原列），导出与 PDF 因为都走 `RunByCode` 而自动一致。
+- 报表名称/编码放**第二步顶部**（`rh-rp-name`/`rh-rp-code`）：第三步的 `saveReport()` 要用它们落库，
+  放太后面会出现「点下一步就报『请填写报表名称』」。
+- 第四步复用的就是列表的发布弹窗逻辑（`MenuTargets` + `Publish`），落库后 `onDone()` 回列表。
+
+#### 组件库（`SYS_REPORT_COMPONENT`）：画布组件可复用
+
+「布局方式太多」的解法不是再加布局，而是把**画布上的组件**沉淀成模板：
+
+- 表 `SYS_REPORT_COMPONENT`（实体 `SysReportComponent`，服务 `SysReportComponentService`，控制器
+  `SysReportComponentController`）字段：`Code`(≤20，同租户唯一)、`Name`、`ComponentType`(0 文本/1 表格/2 图表/
+  3 参数/4 图片/5 分隔线)、`Props`(JSON，服务端校验必须是对象并回写紧凑文本)、`Width/Height`(默认尺寸)、`SortNo`、`Remark`。
+  DDL `sql/schema/postgresql/0022_report_component.sql`，`DBInit.cs` 的 `incrementalEntity` 已登记。
+- 设计器里选中组件 → 右侧「保存为组件」→ `POST /api/SysReportComponent/Add`（`props` 就是该组件的 `Props` JSON）；
+  左侧组件库多出「我的组件」，点一下 `addComponentFromTemplate` 就落到画布（尺寸用模板的、`z` 取最上层）。
+- 组件库视图（`/ #/components`）支持「在看板里使用」：选一块看板 → 跳
+  `/design?code=<看板>&component=<组件编码>`，设计器 `mount` 时 `preselectComponent` 自动落组件并 toast。
+- 权限码 `sys_report_component:list|add|upd|del` 已在 `DBInit.Menus.cs` 两套种子里挂到报表页签（自检会校验承载）。
+- 新控制器必须同时补：`DomainStartup` 的 DI、菜单种子、`BaseCore.SelfTest` 权限码承载（这是 2026-11-16 新增模块时踩过的顺序）。
+
+#### ReportHost 的两个坑（都踩过）
+
+- **配置绑定对数组是追加**：`ReportHostOptions.AllowedApiPrefixes` 的初始值必须是空数组，默认白名单放在
+  `DefaultApiPrefixes` 由 `EffectiveApiPrefixes()` 兜底——直接给属性初始值 + 配置文件里再写一份，会得到
+  「同一前缀出现两次」的 `allowedApiPrefixes`（`/api/host-info` 一眼就能看出来）。
+- **`RH.openModal` 是同步执行 `onMount` 的**：`var mask = openModal({onMount(root){…}})` 里 `onMount` 执行时
+  `mask` 还没赋值，联动逻辑必须用形参 `root`，否则 `undefined.querySelector` 会被静默吞掉——表现是数据集表单
+  三个类型区块全都可见（2026-11-16 就是 `syncWhen()` 用了 `mask`，改了 `root` 才正常）。
+- `GET /api/host-info` 只下发 `baseCoreBaseUrl` 与 `allowedApiPrefixes`（literal 路由，优先于 `/api/{**path}` 通配），
+  前端靠它拼「运行」链接；不要为这个再往配置文件里塞主机地址。
+
+### 报表的查询参数与「自定义报表」（日期区间 = 参数对 + 范围预设）
+
+- **一对日期参数就是「范围参数」**：`ReportParamDef` 的 `Name` 是开始日期、`EndName` 是结束日期（两端都要在数据集
+  的 `ParamDef` / SQL 里出现），界面上渲染成「范围预设 + 开始 ~ 结束」而不是两个互不相关的日期框；
+  数据集 SQL 用 `(@beginDate::date is null or createdtime >= @beginDate::date)` 这类「空值即不过滤」写法，
+  这样「无」预设（清空两值）与正常查询共用一条 SQL。
+- **范围预设只有一份实现**：`BaseCore.Admin/Infrastructure/UiDateRange.cs`（`none/today/last7/halfmonth/
+  lastmonth/month/halfyear/year`，`Options` 是 `IReadOnlyList<KeyValuePair<string,string>>`，
+  `Resolve(code, today, month)` 返回含首含尾的两端）。报表参数（`Report/View.razor` 的 `_paramRanges`/`_paramMonths`）
+  与网格列设置的快捷查询（`EntityCrud` 的 `_quickRanges`/`_quickMonths`、列偏好 `QuickRange`）都用它，
+  **不要**在页面里再写一套「近 7 天」的日期算术。默认值：`ParamDef.QuickRange` 优先，配了 `EndName` 就默认 `last7`。
+- **「自定义报表」页就是带参数的报表清单**：`/admin/report/custom`（平台 `/admin/plat/report-custom`）复用
+  `ReportGrid` 并传 `QueryOnly="true"`——隐藏收藏/设计、把「运行」改叫「查询」，点进去仍是
+  `/admin/report/view/{Code}`（发布到菜单后从导航打开也是它），导出走既有 `ExportByCode`/`ExportPdfByCode`。
+  菜单种子在 `DBSeedService.Report.cs` 的两套数组里（`sys_report_custom` / `plat_report_custom`，顺序 3）。
+- **列设置的「快捷范围」**：日期列勾了「快捷」之后多一个下拉（默认「无」），选了多天预设会自动把该列
+  `DateMode` 切成 `range`；查询条件仍按 `ConditionalType=17`（RangeDate）拼半开区间，口径只在
+  `EntityCrud.Filters.cs` 的 `AppendQueryRowFilters` 一处。
+
+
 
 两个独立服务（`BaseCore.PrintHost`、`BaseCore.JobHost`）都不自己维护账号体系：**未登录时把浏览器送去 BaseCore 的
 登录页，登录完由 BaseCore 按「应用配置」签一张一次性票据 302 回该应用主页**，应用拿票据换到同一张令牌后再建自己的会话。

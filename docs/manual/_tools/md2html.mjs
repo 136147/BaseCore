@@ -8,6 +8,12 @@
 //   输出  BaseCore.Admin/wwwroot/manual/platform.html、tenant.html
 //   图片  md 里写 `../../BaseCore.Admin/wwwroot/manual/img/x.png`（GitHub 上能直接看），
 //         渲染成 html 时改写成 `img/x.png`（与 html 同目录）。
+//
+// 发布注意（踩过）：生产/演示环境的静态资源走 MapStaticAssets，`*.staticwebassets.endpoints.json`
+// 在 **publish 时**就把每个资源钉成了「预压缩的 .br/.gz 文件 + Content-Length + ETag + Last-Modified」。
+// 所以重新生成 html 后**只覆盖 wwwroot 里的 html 是不生效的**：浏览器 Accept-Encoding 带 br/gzip，
+// 服务端照旧返回 publish 时那份 .br/.gz，页面看上去「一个字都没变」。正确姿势是
+// `dotnet publish BaseCore` 后整份同步到 Test/demo 并重启（重启才会重新加载 manifest）。
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -26,6 +32,46 @@ const DOCS = [
 const esc = (s) =>
   s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
+/**
+ * 读图片像素尺寸，渲染时写成 width/height 属性。
+ *
+ * 为什么必须写：截图是 `loading="lazy"`，没有固有尺寸时浏览器按高度 0 排版，跳锚点 /
+ * 首屏之后再加载截图会把下面整段内容顶下去（一张 1440×900 铺到 820px 宽就是 ~512px，
+ * 手册里前后有七八张）——表现就是「点目录跳过去，标题被滚过去了」。有了 width/height，
+ * CSS 的 `height:auto` 会按比例先占好位，懒加载也不会抖。
+ */
+const imgSizeCache = new Map();
+function imageSize(file) {
+  if (imgSizeCache.has(file)) return imgSizeCache.get(file);
+  let size = null;
+  try {
+    const fd = fs.openSync(file, 'r');
+    const buf = Buffer.alloc(Math.min(fs.fstatSync(fd).size, 256 * 1024));
+    fs.readSync(fd, buf, 0, buf.length, 0);
+    fs.closeSync(fd);
+    if (buf.toString('latin1', 1, 4) === 'PNG') {
+      size = { w: buf.readUInt32BE(16), h: buf.readUInt32BE(20) };
+    } else if (buf[0] === 0xff && buf[1] === 0xd8) {
+      // JPEG：跳到 SOFn 段读高宽
+      let i = 2;
+      while (i + 9 < buf.length) {
+        if (buf[i] !== 0xff) { i++; continue; }
+        const marker = buf[i + 1];
+        const len = buf.readUInt16BE(i + 2);
+        if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
+          size = { w: buf.readUInt16BE(i + 7), h: buf.readUInt16BE(i + 5) };
+          break;
+        }
+        i += 2 + len;
+      }
+    }
+  } catch {
+    size = null;
+  }
+  imgSizeCache.set(file, size);
+  return size;
+}
+
 /** 行内格式：`code` → **粗体** → [文字](链接) → ![替代文字](图片)。 */
 function inline(text) {
   const codes = [];
@@ -37,7 +83,10 @@ function inline(text) {
   s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
   s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_, alt, src) => {
     const href = src.startsWith(IMG_MD_PREFIX) ? 'img/' + src.slice(IMG_MD_PREFIX.length) : src;
-    return `<img src="${href}" alt="${alt}" loading="lazy" /><span class="shot-cap">${alt}</span>`;
+    // 生成物在 OUT 下，md 里的相对路径按 SRC 解析，两处都试一遍
+    const size = imageSize(path.join(OUT, href)) || imageSize(path.join(SRC, src));
+    const dims = size ? ` width="${size.w}" height="${size.h}"` : '';
+    return `<img src="${href}" alt="${alt}"${dims} loading="lazy" decoding="async" /><span class="shot-cap">${alt}</span>`;
   });
   s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, '<a href="$2">$1</a>');
   s = s.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${esc(codes[Number(i)])}</code>`);
@@ -182,9 +231,13 @@ const PAGE = (doc, { body, toc }) => `<!DOCTYPE html>
 :root {
   --ink: #1f2937; --ink-2: #4b5563; --muted: #6b7280;
   --line: #e5e7eb; --soft: #f8fafc; --brand: #2563eb; --warn: #b45309;
+  /* 吸顶页头的高度：目录跳转要给锚点留出这段，否则标题正好被页头盖住 */
+  --head-h: 3.4rem;
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; }
+/* 目录 / 外链跳锚点时把标题停在页头下方，而不是贴到视口顶端被 sticky 页头遮住 */
+html { scroll-padding-top: calc(var(--head-h) + .8rem); }
 body {
   font: 15px/1.75 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
   color: var(--ink); background: #fff;
@@ -212,7 +265,7 @@ header.bc-doc-head {
 .bc-doc-nav span { background: var(--brand); border-color: var(--brand); color: #fff; }
 .bc-doc-wrap { max-width: 1180px; margin: 0 auto; padding: 1.5rem 1.25rem 4rem; display: flex; gap: 2rem; }
 nav.bc-toc {
-  position: sticky; top: 4.2rem; align-self: flex-start; width: 250px; flex: 0 0 250px;
+  position: sticky; top: calc(var(--head-h) + .8rem); align-self: flex-start; width: 250px; flex: 0 0 250px;
   max-height: calc(100vh - 6rem); overflow: auto; font-size: .86rem;
   border-left: 2px solid var(--line); padding-left: .9rem;
 }
@@ -244,9 +297,13 @@ th { background: var(--soft); font-weight: 600; }
 hr { border: 0; border-top: 1px solid var(--line); margin: 1.6rem 0; }
 .bc-doc-foot { max-width: 1180px; margin: 0 auto; padding: 0 1.25rem 2rem; color: var(--muted); font-size: .8rem; }
 @media (max-width: 960px) {
+  :root { --head-h: 6rem; } /* 页头按钮换行成两排，吸顶高度变高 */
   nav.bc-toc { display: none; }
   .bc-doc-wrap { display: block; padding: .9rem .9rem 3rem; }
   article { max-width: none; }
+}
+@media (max-width: 560px) {
+  :root { --head-h: 8.6rem; } /* 手机宽度下按钮三排 */
 }
 @media print {
   header.bc-doc-head, nav.bc-toc { display: none; }

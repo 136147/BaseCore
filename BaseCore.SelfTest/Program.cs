@@ -228,6 +228,7 @@ internal static class Program
         // 这里显式执行一次登记，覆盖率检查才能按运行期口径计算。
         BaseCore.Messaging.MessagingServiceCollectionExtensions.RegisterPermissionCodes();
         BaseCore.Messaging.Domain.MessageCenterServiceCollectionExtensions.RegisterPermissionCodes();
+        BaseCore.Biz.Domain.DomainStartup.RegisterPermissionCodes();
 
         var assemblies = new[]
         {
@@ -603,6 +604,8 @@ internal static class Program
             ["UiRecycleRestoreOutDto"] = "垃圾站恢复结果",
             ["UiRecyclePurgeOutDto"] = "垃圾站物理删除结果",
             ["SysApiTokenOutDto"] = "令牌契约有意收窄：不继承 SysApiToken，避免 SecretHash/Scopes 原样外泄",
+            ["ReportColumnOutDto"] = "报表查询结果的列描述（字段名 / 显示名 / 是否数值），不是实体行",
+            ["SysReportShareOutDto"] = "分享记录 + 报表编码/名称 + 完整分享地址的合成视图，不是实体行",
         };
 
         var staleExceptions = nonEntityBases.Keys.Where(k => dtoTypes.All(t => t.Name != k)).ToList();
@@ -915,6 +918,36 @@ internal static class Program
             json.Contains("PermissionCheckSkipControllers") && json.Contains("\"Captcha\""));
         Check("代理信任列表仍在配置中（KnownProxies / KnownNetworks）",
             json.Contains("KnownProxies") && json.Contains("KnownNetworks"));
+
+        // P1-1 回归守卫：健康端点的开关不能又退回「只在 Development 才映射」。
+        // 生产形态（直接跑 BaseCore.exe）曾因为 MapDefaultEndpoints 把 /health、/alive 关进
+        // IsDevelopment() 而一律 404，而集成测试的 HostFixture 恒为 Development，CI 永远看不到这个缺口。
+        var endpoints = Path.Combine(root, "BaseCore.Dependencies", "Extensions.cs");
+        var endpointsCode = File.Exists(endpoints) ? StripComments(File.ReadAllText(endpoints)) : string.Empty;
+        Check("健康端点不再只认 Development（读 BaseCore:HealthChecks:Public）",
+            endpointsCode.Contains("BaseCore:HealthChecks:Public", StringComparison.Ordinal),
+            endpoints);
+        Check("appsettings.json 显式写出 HealthChecks 开关（生产形态也有 /health）",
+            json.Contains("\"HealthChecks\"", StringComparison.Ordinal));
+
+        // P1-6 回归守卫：破坏性迁移（报表布局收敛）必须先归档再删，别把「先删后备份」写回来。
+        var dbInit = Path.Combine(root, "BaseCore.DBCore", "BaseCore.DBCore.Domain", "Method", "DBInit.cs");
+        var dbInitCode = File.Exists(dbInit) ? File.ReadAllText(dbInit) : string.Empty;
+        var archiveIndex = dbInitCode.IndexOf("ArchiveDoomedReports(layoutDb)", StringComparison.Ordinal);
+        var deleteIndex = dbInitCode.IndexOf("DELETE FROM sys_report WHERE layoutmode IN (1, 3)", StringComparison.Ordinal);
+        Check("报表布局收敛先归档再删（ArchiveDoomedReports 出现在第一条 DELETE 之前）",
+            archiveIndex > 0 && deleteIndex > archiveIndex, $"{archiveIndex} / {deleteIndex}");
+
+        // P2-3 回归守卫：JobHost 的 POCO 是手抄的（它不引用 DBCore，独立部署），
+        // 历史上 baseurl / fullurl / requestparams / runningsince / runnowtime 都漏过一次。
+        // 这里只钉「后加过的列」，不试图做全量一致性比对（SugarColumn 改名会让全量比对误报）。
+        var jobEntities = Path.Combine(root, "BaseCore.JobHost", "Data", "JobEntities.cs");
+        var jobPoco = File.Exists(jobEntities) ? File.ReadAllText(jobEntities) : string.Empty;
+        var missingPoco = new[] { "BaseUrl", "FullUrl", "RequestParams", "RunningSince", "RunNowTime" }
+            .Where(name => !jobPoco.Contains(" " + name + " {", StringComparison.Ordinal))
+            .ToList();
+        Check("JobHost 手抄 POCO 仍带齐后加的列（BaseUrl/FullUrl/RequestParams/RunningSince/RunNowTime）",
+            missingPoco.Count == 0, "缺：" + string.Join(", ", missingPoco));
     }
 
     private static string? FindRepositoryRoot()
@@ -1104,14 +1137,15 @@ internal static class Program
             .Select(Path.GetFileName)
             .OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
             .ToArray();
-        // 2026-11：定时任务调度独立成 BaseCore.JobHost、打印服务独立成 BaseCore.PrintHost
-        // （都自带前后端、可独立部署），与主宿主 BaseCore 一起是仅有的三个 Web 宿主；
-        // 模块 .Application 仍然一律是类库。
-        Check("解决方案里只有 BaseCore / BaseCore.JobHost / BaseCore.PrintHost 三个 Web 宿主（模块 .Application 都是类库）",
-            webHosts.Length == 3
-            && string.Equals(webHosts[0], "BaseCore.csproj", StringComparison.OrdinalIgnoreCase)
-            && string.Equals(webHosts[1], "BaseCore.JobHost.csproj", StringComparison.OrdinalIgnoreCase)
-            && string.Equals(webHosts[2], "BaseCore.PrintHost.csproj", StringComparison.OrdinalIgnoreCase),
+        // 2026-11：定时任务调度独立成 BaseCore.JobHost、打印服务独立成 BaseCore.PrintHost、
+        // 报表设计/数据源独立成 BaseCore.ReportHost（都自带前后端、可独立部署），
+        // 与主宿主 BaseCore 一起是仅有的四个 Web 宿主；模块 .Application 仍然一律是类库。
+        Check("解决方案里只有 BaseCore / BaseCore.JobHost / BaseCore.PrintHost / BaseCore.ReportHost 四个 Web 宿主（模块 .Application 都是类库）",
+            webHosts.Length == 4
+            && webHosts.Contains("BaseCore.csproj", StringComparer.OrdinalIgnoreCase)
+            && webHosts.Contains("BaseCore.JobHost.csproj", StringComparer.OrdinalIgnoreCase)
+            && webHosts.Contains("BaseCore.PrintHost.csproj", StringComparer.OrdinalIgnoreCase)
+            && webHosts.Contains("BaseCore.ReportHost.csproj", StringComparer.OrdinalIgnoreCase),
             string.Join(", ", webHosts));
     }
 

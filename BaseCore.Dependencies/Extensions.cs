@@ -108,9 +108,14 @@ public static class Extensions
 
     public static WebApplication MapDefaultEndpoints(this WebApplication app)
     {
-        // Adding health checks endpoints to applications in non-development environments has security implications.
-        // See https://aka.ms/dotnet/aspire/healthchecks for details before enabling these endpoints in non-development environments.
-        if (app.Environment.IsDevelopment())
+        // 健康端点是否对外开放：默认 **开**，显式配 BaseCore:HealthChecks:Public=false 才关。
+        //
+        // 原来这里只有 `app.Environment.IsDevelopment()` 一道门（Aspire 模板的默认写法，理由是「非开发环境暴露
+        // 健康端点有安全影响」）。但那让**生产形态（直接跑 BaseCore.exe）探活 404**，而集成测试自己设了
+        // Development 再轮询 /health，永远看不到这个缺口；同一套系统里 ReportHost 的 /health 又是无条件的，
+        // 两套口径。现在改成配置开关：默认对外（只回 status 与检查项名，不洩露配置），要收紧就在部署机上关。
+        var publicHealth = !bool.TryParse(app.Configuration["BaseCore:HealthChecks:Public"], out var v) || v;
+        if (publicHealth || app.Environment.IsDevelopment())
         {
             // All health checks must pass for app to be considered ready to accept traffic after starting
             app.MapHealthChecks(HealthEndpointPath);

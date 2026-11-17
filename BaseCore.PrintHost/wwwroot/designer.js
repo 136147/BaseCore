@@ -835,6 +835,8 @@
             menu.appendChild(menuButton('上移一层', '', function () { reorderSelection('up'); }));
             menu.appendChild(menuButton('下移一层', '', function () { reorderSelection('down'); }));
             menu.appendChild(menuButton('置于底层', '', function () { reorderSelection('back'); }));
+            // 被上层控件（大表格/矩形）盖住时右键菜单也进不来，这里给「往下穿一层」的入口
+            menu.appendChild(menuButton('选取下层元素', 'Alt+点击', selectUnderSelection, count !== 1));
             menuSep(menu);
         }
 
@@ -956,6 +958,41 @@
         return style === 'dashed' || style === 'dotted' ? style : 'solid';
     }
 
+    /**
+     * 元素边框默认粗细：线条/矩形本身就是「用边框画出来的图形」，表格默认有外框，
+     * 其余控件默认 0（不画边框）。必须和 rtpf-render.js 的 defaultBorderWidth 一致，
+     * 否则画布上看到的边框和打印出来的对不上。
+     */
+    function defaultBorderWidthOf(item) {
+        var type = item && item.type;
+        return (type === 'rect' || type === 'line' || type === 'table') ? 0.2 : 0;
+    }
+
+    /**
+     * 边框粗细：显式写成 0 就是 0。
+     * 这里不能用 `item.borderWidth || 0.2`：0 是假值，会把「去掉边框」悄悄顶回 0.2mm，
+     * 画布上看着还有框、打印时却是 0（渲染内核用的是 parseFloat 判 0），用户就会觉得改了没反应。
+     */
+    function borderWidthOf(item) {
+        var width = parseFloat(item && item.borderWidth);
+        return isFinite(width) ? Math.max(0, width) : defaultBorderWidthOf(item);
+    }
+
+    /**
+     * 「显示边框」勾回来时恢复的粗细。只记在本次编辑里、不写进模板：
+     * 模板里只认 borderWidth 一个字段（rtpf-render 会把不认识的键丢掉），
+     * 多存一个 backup 字段既会在保存时污染 .rtpf，也容易和真值不同步。
+     */
+    var lastBorderWidth = {};
+
+    /**
+     * 画布元素的叠放基准层级。
+     * 叠放顺序只认「层级列表」（state.doc.elements 的下标）：renderPage 给每个节点写 z-index = 基准 + 下标。
+     * 为什么不能靠 CSS 的 `.dsg-el{z-index:1}` + `.is-selected{z-index:2}`：所有元素同层级时顺序靠 DOM，
+     * 可一旦选中，被选中的那个就跳到 2、压住其它全部——大控件（表格/矩形）一选中，里面的小控件既看不见也点不到。
+     */
+    var LAYER_Z_BASE = 10;
+
     function drawElement(item) {
         var node = document.createElement('div');
         node.className = 'dsg-el' + (isSelected(item.id) ? ' is-selected' : '') +
@@ -967,9 +1004,9 @@
         if (item.type === 'line') {
             node.style.height = '0';
             node.style.top = (item.y + item.h / 2) + 'mm';
-            node.style.borderTop = (item.borderWidth || 0.2) + 'mm ' + borderStyleOf(item) + ' ' + (item.borderColor || '#9aa3af');
+            node.style.borderTop = borderWidthOf(item) + 'mm ' + borderStyleOf(item) + ' ' + (item.borderColor || '#9aa3af');
         } else if (item.type === 'rect') {
-            node.style.border = (item.borderWidth || 0.2) + 'mm ' + borderStyleOf(item) + ' ' + (item.borderColor || '#9aa3af');
+            node.style.border = borderWidthOf(item) + 'mm ' + borderStyleOf(item) + ' ' + (item.borderColor || '#9aa3af');
             node.style.borderRadius = '1mm';
         } else if (item.type === 'image') {
             node.innerHTML = '<span style="display:flex;align-items:center;justify-content:center;width:100%;height:100%;' +
@@ -1026,7 +1063,7 @@
         }
 
         // 通用控件边框（rect/line 本身就用边框画图形，这里跳过，避免把 1mm 圆角矩形画成方框叠两层）
-        var borderWidth = parseFloat(item.borderWidth) || 0;
+        var borderWidth = borderWidthOf(item);
         if (item.type !== 'line' && item.type !== 'rect' && borderWidth > 0) {
             node.style.border = borderWidth + 'mm ' + borderStyleOf(item) + ' ' + (item.borderColor || '#9aa3af');
             node.style.boxSizing = 'border-box';
@@ -1087,14 +1124,21 @@
         }
         page.appendChild(drawMarginBox(config));
 
-        (state.doc.elements || []).forEach(function (item) {
-            page.appendChild(drawElement(item));
+        (state.doc.elements || []).forEach(function (item, index) {
+            var node = drawElement(item);
+            // 层级 = 列表下标：后加的在下标更大处，自然压在先加的上面；
+            // 选中只改描边/手柄，不再抬层级（否则被选中的大控件会把里面的小控件盖死）。
+            node.style.zIndex = String(LAYER_Z_BASE + index);
+            page.appendChild(node);
         });
 
         // 纸面尺寸可能刚被「页面设置」改过：自动档要按新纸面重算比例，缩略图也要跟着重画
         syncAutoZoom();
         // 选中态是画在节点上的（.is-selected）：重绘后同步底部快捷条的可点状态
         syncQuickbar();
+        // 左栏两个列表都受「画布内容 + 选中集」影响：重绘时一起同步，选中高亮才不会慢一拍
+        renderElementList();
+        renderParamList();
         // 接回滚动位置（重绘期间被夹到 0 了），顺带重画标尺：刻度是按「纸面相对视口」算的
         if (stage) {
             stage.scrollLeft = scrollLeft;
@@ -1866,9 +1910,11 @@
 
         var html = '';
         if (state.selectedIds.length > 1) {
-            // 多选时属性面板只对「最后点中的那个」生效，不写清楚用户会以为改字号没反应
+            // 多选时属性面板只有「边框」那一组会作用到全部选中元素（整份模板统一去边框是常见诉求），
+            // 其余字段只对最后点中的那个生效，不写清楚用户会以为改字号没反应
             html += '<p class="bc-design-tip bc-design-multi-tip">已选中 ' + state.selectedIds.length +
-                ' 个元素，下面的属性只作用于最后点中的这个；对齐/分布/层级/复制请用底部快捷条或右键菜单。</p>';
+                ' 个元素：「边框」那一组会作用到全部选中元素，其余属性只作用于最后点中的这个；' +
+                '对齐/分布/层级/复制请用底部快捷条或右键菜单。</p>';
         }
         html += '<div class="bc-design-props-group"><h5>元素</h5>' +
             '<label class="bc-print-field"><span>类型</span><input type="text" class="form-control" value="' +
@@ -1883,10 +1929,16 @@
             fieldHtml('高', 'propH', item.h, 'number', '0.5') +
             '</div></div>';
 
-        // 控件边框：rect/line 就是「用边框画的图形」，其余控件默认粗细 0（不画边框），调大后才出现外框
-        html += '<div class="bc-design-props-group"><h5>边框</h5>' +
+        // 控件边框：rect/line 就是「用边框画的图形」，其余控件默认粗细 0（不画边框）。
+        // 「显示边框」勾掉 = 粗细置 0，勾回来 = 恢复上一次的粗细；多选时这一组作用到全部选中元素。
+        var borderWidth = borderWidthOf(item);
+        var multiBorder = state.selectedIds.length > 1;
+        html += '<div class="bc-design-props-group"><h5>边框' +
+            (multiBorder ? '（作用于全部 ' + state.selectedIds.length + ' 个）' : '') + '</h5>' +
+            '<label class="bc-print-check"><input type="checkbox" id="propBorderVisible"' +
+            (borderWidth > 0 ? ' checked' : '') + ' /><span>显示边框（线条 / 矩形取消勾选等于隐藏）</span></label>' +
             '<div class="bc-design-props-row">' +
-            fieldHtml('粗细 (mm)', 'propBorderWidth', item.borderWidth, 'number', '0.1') +
+            fieldHtml('粗细 (mm)', 'propBorderWidth', borderWidth, 'number', '0.1') +
             selectHtml('样式', 'propBorderStyle', item.borderStyle || 'solid',
                 [['solid', '实线'], ['dashed', '虚线'], ['dotted', '点线']]) +
             '</div>' +
@@ -1994,7 +2046,8 @@
                 '</div>';
         }
 
-        html += '<p class="bc-design-tip">方向键微调位置（Shift 加大步长），Delete 删除元素；顶部「网格」按钮开关纸面网格。</p>';
+        html += '<p class="bc-design-tip">方向键微调位置（Shift 加大步长），Delete 删除元素；顶部「网格」按钮开关纸面网格。' +
+            '被别的控件（大表格/矩形）盖住时，按住 Alt 点一下会往下一层选，也可以右键「选取下层元素」。</p>';
         container.innerHTML = html;
         if (panel) {
             panel.scrollTop = keepScroll;
@@ -2020,23 +2073,58 @@
         bindNumber('propW', 'w');
         bindNumber('propH', 'h');
 
-        // 边框粗细/线型改完要立刻重画画布：bindNumber 只写数据，不触发 renderPage
+        // 边框的三项（粗细/线型/颜色）在多选时作用到全部选中元素：
+        // 之前只改 selected()，全选后调粗细看着「没生效」，其实只改了最后点中的那一个。
+        var borderTargets = function () {
+            return state.selectedIds.length > 1 ? selectedItems() : [item];
+        };
+
+        var borderVisibleNode = el('propBorderVisible');
+        if (borderVisibleNode) {
+            borderVisibleNode.addEventListener('change', function () {
+                borderTargets().forEach(function (target) {
+                    if (borderVisibleNode.checked) {
+                        target.borderWidth = lastBorderWidth[target.id] || 0.2;
+                    } else {
+                        var current = borderWidthOf(target);
+                        if (current > 0) {
+                            lastBorderWidth[target.id] = current;
+                        }
+                        target.borderWidth = 0;
+                    }
+                });
+                markDirty();
+            });
+        }
+
         var borderWidthNode = el('propBorderWidth');
         if (borderWidthNode) {
             borderWidthNode.addEventListener('change', function () {
                 var value = parseFloat(borderWidthNode.value);
-                item.borderWidth = isFinite(value) ? Math.min(5, Math.max(0, value)) : 0;
+                // 输入 0 也算有效值（勾选框会随 markDirty 重绘成未勾选），非法值忽略不动数据
+                if (!isFinite(value)) {
+                    return;
+                }
+                value = Math.min(5, Math.max(0, value));
+                borderTargets().forEach(function (target) {
+                    if (value > 0) {
+                        lastBorderWidth[target.id] = value;
+                    } else if (borderWidthOf(target) > 0) {
+                        lastBorderWidth[target.id] = borderWidthOf(target);
+                    }
+                    target.borderWidth = value;
+                });
                 markDirty();
-                renderPage();
             });
         }
 
         var borderStyleNode = el('propBorderStyle');
         if (borderStyleNode) {
             borderStyleNode.addEventListener('change', function () {
-                item.borderStyle = borderStyleNode.value;
+                borderTargets().forEach(function (target) {
+                    target.borderStyle = borderStyleNode.value;
+                });
                 markDirty();
-                renderPage();
             });
         }
 
@@ -2073,7 +2161,19 @@
 
         bindColor('propForeground', 'foreground');
         bindColor('propBackground', 'background');
-        bindColor('propBorderColor', 'borderColor');
+
+        // 边框颜色同样要批量作用（bindColor 只写单个 item，这里单独挂）
+        var borderColorNode = el('propBorderColor');
+        if (borderColorNode) {
+            borderColorNode.addEventListener('input', function () {
+                borderTargets().forEach(function (target) {
+                    target.borderColor = borderColorNode.value;
+                });
+                state.dirty = true;
+                renderPage();
+            });
+            borderColorNode.addEventListener('change', function () { markDirty(); });
+        }
 
         var align = el('propAlign');
         if (align) {
@@ -2149,6 +2249,91 @@
 
     /* ------------------------------------------------------------------ 参数列表（左栏摘要） */
 
+    /* ------------------------------------------------ 左栏：控件列表 / 参数列表 */
+
+    var ELEMENT_TYPE_LABELS = {
+        text: '文本', field: '字段', table: '表格', pageinfo: '页码',
+        image: '图片', qrcode: '二维码', barcode: '条形码', line: '线条', rect: '矩形'
+    };
+
+    var ELEMENT_TYPE_GLYPHS = {
+        text: 'T', field: 'P', table: '▦', pageinfo: '#', image: '▣',
+        qrcode: '▩', barcode: 'ǁ', line: '—', rect: '▭'
+    };
+
+    function elementTypeLabel(item) {
+        return ELEMENT_TYPE_LABELS[item && item.type] || (item && item.type) || '元素';
+    }
+
+    /** 参数名 → 界面上的「名称」（label）；参数被删了就退回参数名 */
+    function paramLabelOf(name) {
+        var hit = (state.doc.params || []).filter(function (param) { return param.name === name; })[0];
+        return hit && hit.label ? hit.label : name;
+    }
+
+    /**
+     * 元素绑定的参数名（没绑定返回空串）。
+     * 字段/图片走 binding，表格/文本/条码走 source；文本与条码内容里的 {{参数名}} / {参数名}
+     * 也算绑定——打印时内核会替换，不认它就会出现「参数点了选不到控件」。
+     */
+    function elementBoundParam(item) {
+        if (!item) { return ''; }
+        if (item.binding) { return String(item.binding); }
+        if (item.source) { return String(item.source); }
+        var text = item.type === 'qrcode' || item.type === 'barcode' ? item.content : item.text;
+        if (typeof text !== 'string' || !text) { return ''; }
+        var match = text.match(/\{\{\s*([A-Za-z_][\w.-]*)\s*\}\}/) || text.match(/\{\s*([A-Za-z_][\w.-]*)\s*\}/);
+        return match ? match[1] : '';
+    }
+
+    function elementsBoundToParam(name) {
+        return (state.doc.elements || []).filter(function (item) { return elementBoundParam(item) === name; });
+    }
+
+    /** 控件列表里的显示名：内容有字就显示内容，字段/图片显示绑定的参数名 */
+    function elementDisplayName(item) {
+        if (item.type === 'field') {
+            var bound = elementBoundParam(item);
+            return bound ? paramLabelOf(bound) : (item.text || '字段');
+        }
+        if (item.type === 'image') { return item.binding ? paramLabelOf(item.binding) : '图片'; }
+        if (item.type === 'table') {
+            var source = elementBoundParam(item);
+            return source ? '表格 · ' + paramLabelOf(source) : '表格';
+        }
+        if (item.type === 'pageinfo') { return item.text === 'total' ? '共 N 页' : '第 N 页'; }
+        if (item.type === 'text' || item.type === 'qrcode' || item.type === 'barcode') {
+            var plain = String((item.type === 'text' ? item.text : item.content) || '').replace(/\s+/g, ' ').trim();
+            return plain || elementTypeLabel(item);
+        }
+        return elementTypeLabel(item);
+    }
+
+    function renderElementList() {
+        var list = el('designElementList');
+        if (!list) { return; }
+        var items = state.doc.elements || [];
+        if (!items.length) {
+            list.innerHTML = '<span class="bc-design-tip">画布还没有控件：点上面的按钮新增一个。</span>';
+            return;
+        }
+        // 倒序显示：数组末尾是「最上层」，列表也从上层往下排，和右键菜单的层级语义一致
+        list.innerHTML = items.slice().reverse().map(function (item) {
+            var bound = elementBoundParam(item);
+            var meta = elementTypeLabel(item) + (bound ? ' · ' + paramLabelOf(bound) : '');
+            var size = roundHalfMm(item.x) + ',' + roundHalfMm(item.y) + ' · ' +
+                roundHalfMm(item.w) + '×' + roundHalfMm(item.h) + 'mm';
+            return '<button type="button" class="bc-design-el' + (isSelected(item.id) ? ' is-on' : '') +
+                '" data-el-select="' + engine.escapeHtml(item.id) + '" data-tone="' + engine.escapeHtml(item.type) +
+                '" title="' + engine.escapeHtml(meta + ' · ' + size) + '">' +
+                '<i class="bc-design-el-glyph" aria-hidden="true">' +
+                engine.escapeHtml(ELEMENT_TYPE_GLYPHS[item.type] || '□') + '</i>' +
+                '<span class="bc-design-el-name">' + engine.escapeHtml(elementDisplayName(item)) + '</span>' +
+                '<span class="bc-design-el-meta">' + engine.escapeHtml(bound ? paramLabelOf(bound) : elementTypeLabel(item)) + '</span>' +
+                '</button>';
+        }).join('');
+    }
+
     function renderParamList() {
         var list = el('designParamList');
         if (!list) { return; }
@@ -2157,9 +2342,82 @@
             return;
         }
         list.innerHTML = state.doc.params.map(function (param) {
-            return '<span class="bc-print-tag" title="' + engine.escapeHtml(param.label + ' · ' + param.type) + '">{{' +
-                engine.escapeHtml(param.name) + '}}</span>';
+            var bound = elementsBoundToParam(param.name);
+            var title = param.label + ' · 参数名 ' + param.name +
+                (bound.length ? '，已绑定 ' + bound.length + ' 个控件（点一下选中它们）' : '，还没有控件绑定');
+            return '<button type="button" class="bc-design-param' + (bound.length ? ' has-binding' : '') +
+                '" data-param-select="' + engine.escapeHtml(param.name) + '" title="' + engine.escapeHtml(title) + '">' +
+                '<span class="bc-design-param-name">' + engine.escapeHtml(param.label) + '</span>' +
+                '<span class="bc-design-param-key">{{' + engine.escapeHtml(param.name) + '}}</span>' +
+                (bound.length ? '<span class="bc-design-param-count">' + bound.length + '</span>' : '') +
+                '</button>';
         }).join('');
+    }
+
+    /** 列表里点控件：Ctrl/⌘/Shift 叠加多选，普通点击单选；选完把纸面滚到能看见它 */
+    function selectFromList(id, additive) {
+        if (!id || !elementById(id)) { return; }
+        if (additive) { toggleSelection(id); } else { selectOnly(id); }
+        renderPage();
+        renderProps();
+        syncQuickbar();
+        revealElement(id);
+    }
+
+    /** 参数点一下：选中所有绑定了它的控件；没绑定时给提示，不改当前选中 */
+    function selectParamBinding(name) {
+        if (!name) { return; }
+        var bound = elementsBoundToParam(name);
+        if (!bound.length) {
+            toast('参数「' + paramLabelOf(name) + '」还没有控件绑定：把字段/表格的数据源选成它，或在文本里写 {{' + name + '}}。');
+            return;
+        }
+        state.selectedIds = bound.map(function (item) { return item.id; });
+        state.selectedId = state.selectedIds[state.selectedIds.length - 1];
+        renderPage();
+        renderProps();
+        syncQuickbar();
+        revealElement(state.selectedId);
+    }
+
+    /** 把元素滚进可视区：左栏选中时控件可能在纸面视野之外，只改选中会像「没反应」 */
+    function revealElement(id) {
+        var stage = el('designStage');
+        var node = document.querySelector('#designPage .dsg-el[data-id="' + id + '"]');
+        if (!stage || !node) { return; }
+        var stageRect = stage.getBoundingClientRect();
+        var rect = node.getBoundingClientRect();
+        var pad = 16;
+        if (rect.top < stageRect.top + pad) {
+            stage.scrollTop -= (stageRect.top + pad - rect.top);
+        } else if (rect.bottom > stageRect.bottom - pad) {
+            stage.scrollTop += (rect.bottom - (stageRect.bottom - pad));
+        }
+        if (rect.left < stageRect.left + pad) {
+            stage.scrollLeft -= (stageRect.left + pad - rect.left);
+        } else if (rect.right > stageRect.right - pad) {
+            stage.scrollLeft += (rect.right - (stageRect.right - pad));
+        }
+        updateMinimapView();
+    }
+
+    function bindLists() {
+        var elements = el('designElementList');
+        if (elements) {
+            elements.addEventListener('click', function (event) {
+                var button = event.target.closest ? event.target.closest('[data-el-select]') : null;
+                if (!button) { return; }
+                selectFromList(button.getAttribute('data-el-select'), event.ctrlKey || event.metaKey || event.shiftKey);
+            });
+        }
+        var params = el('designParamList');
+        if (params) {
+            params.addEventListener('click', function (event) {
+                var button = event.target.closest ? event.target.closest('[data-param-select]') : null;
+                if (!button) { return; }
+                selectParamBinding(button.getAttribute('data-param-select'));
+            });
+        }
     }
 
     /* ------------------------------------------------------------------ 拖拽 / 选中 */
@@ -2474,6 +2732,91 @@
         };
     }
 
+    /**
+     * 指针下压着的元素，按层级从上到下（层级列表靠后 = 更上层，所以倒序遍历）。
+     * 为什么按 client 坐标现算而不是用 event.target：控件互相重叠时 target 只会给最上面那个，
+     * 而被盖住的正是「选不中」的那一个——这里要的是整摞，才能一层层往下穿。
+     */
+    function elementsUnderPoint(clientX, clientY) {
+        var page = el('designPage');
+        if (!page || !state.doc || !state.doc.page) {
+            return [];
+        }
+        var rect = page.getBoundingClientRect();
+        if (!rect.width || !rect.height) {
+            return [];
+        }
+        // 画布可能被 CSS zoom / 容器缩放，只能用「渲染宽高 ÷ 毫米数」折算回毫米
+        var x = (clientX - rect.left) / (rect.width / state.doc.page.width);
+        var y = (clientY - rect.top) / (rect.height / state.doc.page.height);
+        return (state.doc.elements || []).slice().reverse().filter(function (item) {
+            return x >= item.x && x <= item.x + item.w && y >= item.y && y <= item.y + item.h;
+        });
+    }
+
+    /**
+     * Alt+点击：在指针下的那摞元素里往下穿一层（到最底层后回到最上层）。
+     * 用途：大控件（表格/矩形）盖住里面的小控件时，普通点击永远命中大控件，用它可以选到被盖住的小控件。
+     */
+    function selectUnderPoint(clientX, clientY) {
+        var under = elementsUnderPoint(clientX, clientY);
+        if (!under.length) {
+            return false;
+        }
+        var index = -1;
+        for (var i = 0; i < under.length; i++) {
+            if (isSelected(under[i].id)) {
+                index = i;
+                break;
+            }
+        }
+        var next = under[(index + 1) % under.length];
+        if (!next) {
+            return false;
+        }
+        selectOnly(next.id);
+        renderPage();
+        renderProps();
+        return true;
+    }
+
+    /**
+     * 右键菜单的「选取下层元素」：以当前选中元素为锚，沿它中心点那一摞往下穿一层。
+     * 为什么锚点用选中元素中心：菜单是被选中元素弹出来的，用户的心智是「从这一个往下一层」。
+     */
+    function selectUnderSelection() {
+        if (state.selectedIds.length !== 1) {
+            return false;
+        }
+        var current = (state.doc.elements || []).filter(function (item) { return item.id === state.selectedIds[0]; })[0];
+        if (!current) {
+            return false;
+        }
+        var page = el('designPage');
+        var rect = page.getBoundingClientRect();
+        var clientX = rect.left + (current.x + current.w / 2) / state.doc.page.width * rect.width;
+        var clientY = rect.top + (current.y + current.h / 2) / state.doc.page.height * rect.height;
+        var under = elementsUnderPoint(clientX, clientY);
+        if (under.length < 2) {
+            return false;
+        }
+        var index = -1;
+        for (var i = 0; i < under.length; i++) {
+            if (under[i].id === current.id) {
+                index = i;
+                break;
+            }
+        }
+        var next = under[(index + 1) % under.length];
+        if (!next || next.id === current.id) {
+            return false;
+        }
+        selectOnly(next.id);
+        renderPage();
+        renderProps();
+        return true;
+    }
+
     function bindCanvas() {
         var page = el('designPage');
 
@@ -2485,6 +2828,10 @@
             closeContextMenu();
             var target = event.target;
             var additive = event.ctrlKey || event.metaKey || event.shiftKey;
+            // Alt+点击 = 往下一层选：大控件盖住小控件时，普通点击只会命中上层那个
+            if (event.altKey && selectUnderPoint(event.clientX, event.clientY)) {
+                return;
+            }
             var node = target.closest ? target.closest('.dsg-el') : null;
             if (!node) {
                 // 空白处按下：开始框选（Ctrl/Shift 时叠加到已有选中集），单击不拖再算「取消选中」
@@ -3247,8 +3594,7 @@
         })();
 
         // 网格开关：纯看图辅助，不写进 .rtpf、不参与 dirty，只在本机记一份偏好
-        state.grid = readGridPreference();
-        syncGridButton();
+        state.grid = readGridPreference();        syncGridButton();
         // 取不到按钮就跳过（老页面缓存/单独部署 wwwroot 时不该让整段 bind 抛错停掉后续监听）
         var gridBtn = el('designGridBtn');
         if (gridBtn) {
@@ -3483,6 +3829,7 @@
         bindCanvas();
         bindZoomAndMinimap();
         bindRulers();
+        bindLists();
         renderPage();
         renderProps();
         renderParamList();

@@ -39,7 +39,7 @@ jobs:
       - name: 编译（Debug，0 警告 0 错误是当前基线）
         run: dotnet build BaseCore.slnx --no-restore -v q
 
-      - name: 契约测试（xUnit v3 + Microsoft.Testing.Platform，21 项）
+      - name: 契约测试（xUnit v3 + Microsoft.Testing.Platform；数量以 BaseCore.Tests 实际用例为准）
         run: dotnet test BaseCore.Tests/BaseCore.Tests.csproj --no-build -v q
 
       # 集成测试：CI 里没有 PostgreSQL/Redis，夹具起不来宿主时整组 Assert.Skip；
