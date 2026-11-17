@@ -289,6 +289,43 @@
             </div>
         </div>
 
+        @* 表格列设置：列关系在模板里就是 JSON（每列 {title, field, width, align}），
+            这里按行编辑，不再让用户手写「标题|字段|宽度」的竖线文本。
+            弹窗内容由 designer.js 的 openColumnsDialog 现填（一行一列，含上移/下移/删除）。 *@
+        <div class="bc-modal-mask" id="designColumnsMask">
+            <div class="bc-modal bc-print-modal bc-print-modal-wide">
+                <div class="bc-modal-head">
+                    <div><h3 id="designColumnsTitle">表格列设置</h3><p class="bc-print-modal-sub" id="designColumnsSub">一行一列；宽度单位 mm，合计建议不超过表格宽度</p></div>
+                    <button type="button" class="bc-modal-x" id="designColumnsClose" aria-label="关闭">×</button>
+                </div>
+                <div class="bc-modal-body">
+                    <div class="bc-table-wrap bc-print-table-wrap">
+                        <table class="table table-sm bc-table bc-print-table bc-design-col-table">
+                            <thead>
+                                <tr>
+                                    <th style="width:26%">列名（表头）</th>
+                                    <th style="width:26%">字段（取值路径）</th>
+                                    <th style="width:13%">宽度 mm</th>
+                                    <th style="width:13%">对齐</th>
+                                    <th style="width:22%">操作</th>
+                                </tr>
+                            </thead>
+                            <tbody id="designColumnsTbody"></tbody>
+                        </table>
+                    </div>
+                    <div class="bc-design-col-actions">
+                        <button type="button" class="btn btn-outline-secondary btn-sm" id="designColumnsAdd">+ 添加列</button>
+                        <button type="button" class="btn btn-outline-secondary btn-sm" id="designColumnsClear">清空列</button>
+                        <span class="bc-design-tip" id="designColumnsHint">字段支持嵌套路径（如 customer.name）；列名留空时用字段名作表头。</span>
+                    </div>
+                </div>
+                <div class="bc-modal-foot">
+                    <button type="button" class="btn btn-outline-secondary" id="designColumnsCancel">取消</button>
+                    <button type="button" class="btn btn-primary" id="designColumnsOk">确定</button>
+                </div>
+            </div>
+        </div>
+
                 <div class="bc-modal-mask" id="designPreviewMask">
             <div class="bc-modal bc-print-preview-modal">
                 <div class="bc-modal-head">

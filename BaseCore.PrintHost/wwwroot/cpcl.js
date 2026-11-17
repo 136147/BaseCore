@@ -124,7 +124,11 @@
             rowHeight: clampNumber(source.rowHeight, 7, 1, 100),
             headerHeight: clampNumber(source.headerHeight, 8, 0, 100),
             showHeader: source.showHeader !== false,
-            columns: Array.isArray(source.columns) ? source.columns : []
+            // 列关系统一走内核的 normalizeColumns：蓝牙打印也要认老模板里「标题|字段|宽度」的竖线文本，
+            // 自己写一份 Array.isArray 判断会把这些老模板打成「0 列」（表头和数据全空白）
+            columns: engine() && typeof engine().normalizeColumns === 'function'
+                ? engine().normalizeColumns(source.columns)
+                : []
         };
         return normalized;
     }

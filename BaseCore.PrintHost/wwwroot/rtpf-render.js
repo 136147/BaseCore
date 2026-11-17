@@ -151,6 +151,64 @@
             : '';
     }
 
+    /** 一列能取到的对齐方式；其余值（含老模板的空串）一律按左对齐 */
+    function columnAlign(value) {
+        var align = str(value).trim();
+        return align === 'center' || align === 'right' ? align : 'left';
+    }
+
+    /** 早期写法：「标题|字段|宽度|对齐」一行一列的竖线文本 */
+    function parseColumnText(text) {
+        var parts = str(text).split('|');
+        return {
+            title: (parts[0] || '').trim(),
+            field: (parts[1] || '').trim(),
+            width: parts[2],
+            align: (parts[3] || '').trim()
+        };
+    }
+
+    /**
+     * 表格列关系的归一化（全仓唯一口径）。
+     * 为什么单独成函数：列是「一个表格 → 多列 → 每列四个属性」的嵌套结构，
+     * 设计器弹窗、画布预览、打印/预览出表、老模板载入四处都要同一份规则，
+     * 各写一份的结果就是「设计器里能存，打印时认不出来」。
+     *
+     * 能读三种历史写法（读进来后统一成对象数组）：
+     *   1. 对象数组：  [{ "title": "商品", "field": "name", "width": 60, "align": "left" }]
+     *   2. 整串文本：  "商品|name|60\n数量|qty|30"      （老版本把整个文本域原样存进模板）
+     *   3. 行数组：    ["商品|name|60", "数量|qty|30"]
+     * 写出去只认第 1 种：设计器保存时一律序列化成对象数组，不再生成竖线文本。
+     */
+    function normalizeColumns(value) {
+        var raw = [];
+        if (Array.isArray(value)) {
+            raw = value;
+        } else if (typeof value === 'string') {
+            raw = value.split('\n');
+        }
+
+        return raw.map(function (column) {
+            var source = column && typeof column === 'object' && !Array.isArray(column)
+                ? column
+                : parseColumnText(column);
+            var title = str(source && source.title).trim();
+            var field = str(source && source.field).trim();
+            var width = num(source && source.width, 0);
+            return {
+                // 只填了字段没填列名时用字段当表头：比空表头好认，也不会在界面上留一个空格子
+                title: title || field,
+                field: field,
+                // 宽度单位是毫米；0/负数/NaN 说明这一列没填，给默认 30mm，再夹到能打印的范围
+                width: Math.min(600, Math.max(5, width > 0 ? width : 30)),
+                align: columnAlign(source && source.align)
+            };
+        }).filter(function (column) {
+            // 列名和字段都空的行是「加了一行还没填」，不写进模板
+            return !!(column.field || column.title);
+        });
+    }
+
     function normalizeElement(el, index) {
         var type = str(el && el.type) || 'text';
         var out = {
@@ -187,14 +245,7 @@
             rowHeight: num(el && el.rowHeight, 7),
             headerHeight: num(el && el.headerHeight, 8),
             showHeader: el && el.showHeader !== undefined ? !!el.showHeader : true,
-            columns: Array.isArray(el && el.columns) ? el.columns.map(function (c) {
-                return {
-                    title: str(c && c.title),
-                    field: str(c && c.field),
-                    width: num(c && c.width, 30),
-                    align: str(c && c.align) || 'left'
-                };
-            }) : []
+            columns: normalizeColumns(el && el.columns)
         };
         return out;
     }
@@ -549,6 +600,8 @@
         // 设计器新增元素时复用内核的元素归一逻辑（补默认值 + 夹范围），
         // 否则设计器和打印预览对同一元素的默认字段会各写一套、逐渐漂移
         normalizeElement: normalizeElement,
+        // 表格列关系的唯一口径：设计器弹窗与打印/预览都走它（见函数注释里的三种历史写法）
+        normalizeColumns: normalizeColumns,
         paramsOf: paramsOf,
         sampleData: sampleData,
         paginate: paginate,

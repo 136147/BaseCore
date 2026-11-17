@@ -805,6 +805,20 @@
         var none = count === 0;
 
         if (!none) {
+            // 对准表格控件右键：列关系是它最常改的参数，单独给一组放在最上面，
+            // 不用先点属性面板里的按钮（表格常被别的元素盖住，右键是最快的入口）
+            var onlyItem = count === 1 ? selected() : null;
+            if (onlyItem && onlyItem.type === 'table') {
+                menuTitle(menu, '表格列');
+                menu.appendChild(menuButton('列设置…', '列名 / 字段 / 宽度 / 对齐', function () {
+                    openColumnsDialog(onlyItem);
+                }));
+                menu.appendChild(menuButton('添加一列', '', function () {
+                    appendColumn(onlyItem);
+                }));
+                menuSep(menu);
+            }
+
             menuTitle(menu, '已选中 ' + count + ' 个元素');
             menu.appendChild(menuButton('剪切', 'Ctrl+X', cutSelection));
             menu.appendChild(menuButton('复制', 'Ctrl+C', copySelection));
@@ -2030,11 +2044,20 @@
             html += fieldHtml('字号 (pt)', 'propFontSize', item.fontSize, 'number', '0.5');
             html += '<label class="bc-print-check"><input type="checkbox" id="propShowHeader"' +
                 (item.showHeader ? ' checked' : '') + ' /><span>显示表头</span></label>';
-            html += '<label class="bc-print-field"><span>列定义（每行「标题|字段|宽度」）</span>' +
-                '<textarea class="form-control" rows="4" id="propColumns">' +
-                engine.escapeHtml((item.columns || []).map(function (column) {
-                    return column.title + '|' + column.field + '|' + column.width;
-                }).join('\n')) + '</textarea></label>';
+            // 列关系在模板里本来就是 JSON（[{title,field,width,align}]），这里不做文本域：
+            // 竖线文本既要求用户记格式，也表达不了「对齐」和「上移/下移」，改由弹窗按行编辑（打开列设置）。
+            var tableColumns = engine.normalizeColumns(item.columns);
+            html += '<div class="bc-design-columns">' +
+                '<div class="bc-design-columns-head">' +
+                '<span>列（' + tableColumns.length + '）</span>' +
+                '<button type="button" class="btn btn-outline-secondary btn-sm" id="propColumnEdit">列设置…</button>' +
+                '</div>' +
+                '<p class="bc-design-columns-sum">' + (tableColumns.length
+                    ? engine.escapeHtml(tableColumns.map(function (column) {
+                        return (column.title || column.field) + '·' + column.width + 'mm';
+                    }).join('  '))
+                    : '还没有列，点「列设置…」添加列名与字段') + '</p>' +
+                '</div>';
             html += '</div>';
         }
 
@@ -2230,21 +2253,150 @@
             pageInfo.addEventListener('change', function () { item.text = pageInfo.value; markDirty(); });
         }
 
-        var columns = el('propColumns');
-        if (columns) {
-            columns.addEventListener('change', function () {
-                item.columns = columns.value.split('\n').map(function (line) {
-                    var parts = line.split('|');
-                    return {
-                        title: (parts[0] || '').trim(),
-                        field: (parts[1] || '').trim(),
-                        width: parseFloat(parts[2]) || 30,
-                        align: 'left'
-                    };
-                }).filter(function (column) { return column.field || column.title; });
-                markDirty();
+        // 列定义不再用文本域：点按钮打开「表格列设置」弹窗（一行一列，可增删/排序/改对齐）
+        var columnEdit = el('propColumnEdit');
+        if (columnEdit) {
+            columnEdit.addEventListener('click', function () {
+                openColumnsDialog(item);
             });
         }
+    }
+
+    /* ------------------------------------------------------------------ 表格列设置弹窗 */
+
+    /**
+     * 正在编辑列的表格元素。弹窗打开时记住它，点「确定」才写回文档：
+     * 这样「取消」天然什么都不改，不用自己维护一份撤销用的旧值。
+     */
+    var columnDialogItem = null;
+
+    function columnDialogRows() {
+        var tbody = el('designColumnsTbody');
+        return tbody ? Array.prototype.slice.call(tbody.querySelectorAll('tr')) : [];
+    }
+
+    /** 读弹窗里的原始输入（不做归一化：编辑中途允许「列名/字段都还空着」的行存在） */
+    function readColumnInputs() {
+        return columnDialogRows().map(function (tr) {
+            var pick = function (name) {
+                var node = tr.querySelector('[data-col="' + name + '"]');
+                return node ? node.value : '';
+            };
+            return {
+                title: pick('title'),
+                field: pick('field'),
+                width: pick('width'),
+                align: pick('align') || 'left'
+            };
+        });
+    }
+
+    function columnRowHtml(column, index, total) {
+        var align = column.align === 'center' || column.align === 'right' ? column.align : 'left';
+        return '<tr>' +
+            '<td><input type="text" class="form-control form-control-sm" data-col="title" value="' +
+            engine.escapeHtml(column.title || '') + '" placeholder="如 商品" /></td>' +
+            '<td><input type="text" class="form-control form-control-sm" data-col="field" value="' +
+            engine.escapeHtml(column.field || '') + '" placeholder="如 name（可写 row.name）" /></td>' +
+            '<td><input type="number" class="form-control form-control-sm" data-col="width" min="5" max="600" step="1" value="' +
+            column.width + '" /></td>' +
+            '<td><select class="form-select form-select-sm" data-col="align">' +
+            '<option value="left"' + (align === 'left' ? ' selected' : '') + '>左</option>' +
+            '<option value="center"' + (align === 'center' ? ' selected' : '') + '>中</option>' +
+            '<option value="right"' + (align === 'right' ? ' selected' : '') + '>右</option>' +
+            '</select></td>' +
+            '<td class="bc-design-col-ops">' +
+            '<button type="button" class="btn btn-sm btn-outline-secondary" data-col-op="up" title="上移"' +
+            (index === 0 ? ' disabled' : '') + '>↑</button>' +
+            '<button type="button" class="btn btn-sm btn-outline-secondary" data-col-op="down" title="下移"' +
+            (index === total - 1 ? ' disabled' : '') + '>↓</button>' +
+            '<button type="button" class="btn btn-sm btn-outline-danger" data-col-op="remove" title="删除这一列">×</button>' +
+            '</td></tr>';
+    }
+
+    function renderColumnRows(columns) {
+        var tbody = el('designColumnsTbody');
+        if (!tbody) {
+            return;
+        }
+        tbody.innerHTML = columns.map(function (column, index) {
+            return columnRowHtml(column, index, columns.length);
+        }).join('');
+    }
+
+    /**
+     * 打开列设置弹窗。item 是画布上的表格元素；列先过一遍 normalizeColumns，
+     * 所以老模板里存成「标题|字段|宽度」文本的，打开弹窗时也已经拆成一行一列。
+     */
+    function openColumnsDialog(item) {
+        if (!item || item.type !== 'table') {
+            return;
+        }
+        columnDialogItem = item;
+        var title = el('designColumnsTitle');
+        if (title) {
+            title.textContent = '表格列设置';
+        }
+        var sub = el('designColumnsSub');
+        if (sub) {
+            sub.textContent = '一行一列；宽度单位 mm（表格宽 ' + item.w + 'mm，列宽合计超过它会按比例压缩）';
+        }
+        var columns = engine.normalizeColumns(item.columns);
+        renderColumnRows(columns.length ? columns : [{ title: '', field: '', width: 30, align: 'left' }]);
+        openMask('designColumnsMask');
+        // 打开就先聚焦第一行的列名，省一次点击
+        var first = el('designColumnsTbody') && el('designColumnsTbody').querySelector('[data-col="title"]');
+        if (first) {
+            first.focus();
+        }
+    }
+
+    /** 弹窗里的增删与排序：先读回当前输入再重排，避免「改了一半又重排」把未提交的输入冲掉 */
+    function handleColumnDialogAction(event) {
+        var button = event.target.closest('button[data-col-op]');
+        if (!button) {
+            return;
+        }
+        event.preventDefault();
+        var rows = readColumnInputs();
+        var tr = button.closest('tr');
+        var index = columnDialogRows().indexOf(tr);
+        if (index < 0) {
+            return;
+        }
+        var op = button.getAttribute('data-col-op');
+        if (op === 'remove') {
+            rows.splice(index, 1);
+        } else if (op === 'up' && index > 0) {
+            rows.splice(index - 1, 0, rows.splice(index, 1)[0]);
+        } else if (op === 'down' && index < rows.length - 1) {
+            rows.splice(index + 1, 0, rows.splice(index, 1)[0]);
+        }
+        renderColumnRows(rows);
+    }
+
+    /** 写回表格元素的 columns（统一成 JSON 对象数组），并让画布/属性面板/草稿一起更新 */
+    function applyColumnsDialog() {
+        var item = columnDialogItem;
+        columnDialogItem = null;
+        closeMask('designColumnsMask');
+        if (!item) {
+            return;
+        }
+        item.columns = engine.normalizeColumns(readColumnInputs());
+        markDirty();
+    }
+
+    /** 右键菜单「添加一列」：追加一行空白列后直接打开弹窗，接着填列名和字段 */
+    function appendColumn(item) {
+        if (!item || item.type !== 'table') {
+            return;
+        }
+        var columns = engine.normalizeColumns(item.columns);
+        columns.push({ title: '', field: '', width: 30, align: 'left' });
+        item.columns = columns;
+        markDirty();
+        openColumnsDialog(item);
     }
 
     /* ------------------------------------------------------------------ 参数列表（左栏摘要） */
@@ -3541,6 +3693,36 @@
         el('designParamTextClose').addEventListener('click', closeParamTextEditor);
         el('designParamTextCancel').addEventListener('click', closeParamTextEditor);
         el('designParamTextOk').addEventListener('click', commitParamTextEditor);
+
+        // 表格列设置弹窗：行列操作走同一个委托（按钮只带 data-col-op），
+        // 增删/排序都要先读回输入再重排，见 handleColumnDialogAction
+        el('designColumnsClose').addEventListener('click', function () { closeMask('designColumnsMask'); });
+        el('designColumnsCancel').addEventListener('click', function () { closeMask('designColumnsMask'); });
+        el('designColumnsOk').addEventListener('click', applyColumnsDialog);
+        el('designColumnsTbody').addEventListener('click', handleColumnDialogAction);
+        el('designColumnsAdd').addEventListener('click', function () {
+            var rows = readColumnInputs();
+            rows.push({ title: '', field: '', width: 30, align: 'left' });
+            renderColumnRows(rows);
+            var inputs = el('designColumnsTbody').querySelectorAll('[data-col="title"]');
+            if (inputs.length) {
+                inputs[inputs.length - 1].focus();
+            }
+        });
+        el('designColumnsClear').addEventListener('click', function () {
+            renderColumnRows([]);
+        });
+        // Esc 关弹窗：上面那个 document keydown 遇到 INPUT/SELECT 会直接 return，
+        // 用户正停在列名输入框里时按 Esc 就没反应，所以这里单独挂一条（命中弹窗才处理）
+        document.addEventListener('keydown', function (event) {
+            if (event.key !== 'Escape') {
+                return;
+            }
+            var mask = el('designColumnsMask');
+            if (mask && mask.classList.contains('show')) {
+                closeMask('designColumnsMask');
+            }
+        });
 
         el('designPreviewClose').addEventListener('click', function () { closeMask('designPreviewMask'); });
         el('designPreviewCancel').addEventListener('click', function () { closeMask('designPreviewMask'); });

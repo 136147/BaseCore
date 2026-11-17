@@ -1272,6 +1272,81 @@ html[data-printhost-embedded="1"] .bc-design-layout {
     color: #7b8794;
 }
 
+/* 属性面板里的「列」：只显示摘要（列名·宽度），真正的编辑在弹窗里做 */
+.bc-design-columns {
+    display: flex;
+    flex-direction: column;
+    gap: .35rem;
+}
+
+.bc-design-columns-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .4rem;
+}
+
+.bc-design-columns-head > span {
+    font-size: .72rem;
+    color: #7b8794;
+}
+
+.bc-design-columns-sum {
+    margin: 0;
+    font-size: .72rem;
+    line-height: 1.55;
+    color: #475569;
+    word-break: break-all;
+}
+
+/* ---------- 表格列设置弹窗 ---------- */
+/* 弹窗体自己滚：列多时只滚表格，不把按钮条推出视口（与参数定义弹窗同一套收法） */
+#designColumnsMask .bc-print-modal .bc-modal-body {
+    overflow: auto;
+}
+
+#designColumnsMask .bc-print-table {
+    min-width: 0;
+    table-layout: fixed;
+}
+
+#designColumnsMask .bc-print-table td {
+    vertical-align: middle;
+    padding: .25rem .3rem;
+}
+
+#designColumnsMask .bc-print-table .form-control,
+#designColumnsMask .bc-print-table .form-select {
+    height: 1.9rem;
+    padding: .2rem .45rem;
+    font-size: .78rem;
+}
+
+/* 上移 / 下移 / 删除排一行，窄屏也不折成两行挤压输入框 */
+.bc-design-col-ops {
+    display: flex;
+    gap: .2rem;
+    white-space: nowrap;
+}
+
+.bc-design-col-ops .btn {
+    padding: .1rem .45rem;
+    font-size: .78rem;
+    line-height: 1.4;
+}
+
+.bc-design-col-actions {
+    display: flex;
+    align-items: center;
+    gap: .5rem;
+    flex-wrap: wrap;
+    margin-top: .55rem;
+}
+
+.bc-design-col-actions .bc-design-tip {
+    margin: 0;
+}
+
 /* ---------- 提示（Toast） ---------- */
 .bc-job-toast-wrap {
     position: fixed;
