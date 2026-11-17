@@ -6,6 +6,7 @@ using BaseCore.Files.Application.Extensions;
 using BaseCore.JobHost;
 using BaseCore.Messaging;
 using BaseCore.PrintHost;
+using BaseCore.ReportHost;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -57,6 +58,15 @@ if (builder.Configuration.GetValue<bool>($"{BaseCore.PrintHost.PrintHostOptions.
 {
     builder.Services.AddBaseCorePrintHostLauncher(builder.Configuration);
     Console.WriteLine("[BaseCore] 打印服务已随宿主启动（PrintHost:Launch=true，目录 Print\\）。");
+}
+
+// 报表服务（可选）：报表设计/数据源/列表独立成 BaseCore.ReportHost（静态工作台 + /api 反向代理到本宿主）。
+//   ReportHost:Launch=true → 拉起程序目录下 Report\BaseCore.ReportHost.exe（PublicUrl 默认 http://127.0.0.1:5499）
+if (builder.Configuration.GetValue<bool>($"{BaseCore.ReportHost.ReportHostOptions.SectionName}:Launch") ||
+    builder.Configuration.GetValue<bool>($"{BaseCore.ReportHost.ReportHostOptions.SectionName}:AutoStart"))
+{
+    builder.Services.AddBaseCoreReportHostLauncher(builder.Configuration);
+    Console.WriteLine("[BaseCore] 报表服务已随宿主启动（ReportHost:Launch=true，目录 Report\\）。");
 }
 
 var app = builder.Build().UseDefaultServiceProvider();  // Furion 4.9.4.9+ 支持

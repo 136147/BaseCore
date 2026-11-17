@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>报表工作台</title>
+    <script>
+        // 两种形态，界面要能一眼分开：
+        // ① 嵌入形态：后台「报表管理」点「设计/新建」用 `/design?code=…&embed=1#Token=…` 打开（或被 iframe 承载），
+        //    页头（品牌 + 四个页签 + 状态/退出）整块隐藏，右上角只留「返回系统」——只做单纯的设计/查看；
+        // ② 独立形态：浏览器直接打开 `http://<报表服务>/`（例如 http://127.0.0.1:5499/），
+        //    没有令牌时由 app.js 跳后台登录页，登录后由 SSO 桥带着 `#Token=` 回到这里：
+        //    这时**必须**显示完整工作台（报表与看板 / 数据集 / 组件库 / 画布设计都在），
+        //    所以 `#Token=` 本身不能当成嵌入标志——只有 iframe 或查询串里的 `embed=1`/`token=` 才算。
+        (function () {
+            var inFrame = false;
+            try {
+                inFrame = window.parent !== window;
+            } catch (e) {
+                // 跨域访问 window.parent 抛错本身就说明在 iframe 里
+                inFrame = true;
+            }
+            var search = window.location.search || '';
+            // 只认 iframe 与查询串：`#Token=` 是「带令牌」而不是「嵌入」，后台 SSO 登录回来也带它，
+            // 那是完整工作台（页签照常显示）；站内跳转要带 embed 由 app.js 的 pageUrl 负责补。
+            var embedded = inFrame || /(?:^|[?&])(?:embed=1|token=)/i.test(search);
+            if (embedded) {
+                document.documentElement.setAttribute('data-rh-embedded', '1');
+            }
+        })();
+    </script>
+    <link rel="stylesheet" href="/reporthost.css" />
+    <link rel="stylesheet" href="/designer.css" />
+</head>
+<body>
+<!-- 嵌入形态的「返回系统」：脚本开的标签页能关就关（app.js 处理），关不掉再退回后台报表列表。 -->
+<button type="button" class="rh-exit" id="rh-exit" title="关闭本页并回到后台管理">返回系统</button>
+<header class="rh-head">
+    <div class="rh-brand">
+        <span class="rh-logo" aria-hidden="true">▤</span>
+        <span class="rh-brand-text">
+            <span class="rh-brand-title">报表工作台</span>
+            <span class="rh-brand-sub">报表与看板设计、数据集与运行预览</span>
+        </span>
+    </div>
+    <nav class="rh-nav" id="rh-nav">
+        <button type="button" class="rh-tab is-on" data-view="reports">报表与看板</button>
+        <button type="button" class="rh-tab" data-view="datasets">数据集</button>
+        <button type="button" class="rh-tab" data-view="components">组件库</button>
+        <button type="button" class="rh-tab" data-view="designer">画布设计</button>
+    </nav>
+    <div class="rh-head-right">
+        <span class="rh-status" id="rh-status">加载中…</span>
+        <button type="button" class="btn btn-outline-secondary btn-sm" id="rh-refresh" title="重新加载当前页">刷新</button>
+        <div class="rh-user" id="rh-user" hidden>
+            <span class="rh-user-avatar" id="rh-user-avatar" aria-hidden="true"></span>
+            <span class="rh-user-text">
+                <span class="rh-user-name" id="rh-user-name">当前用户</span>
+                <span class="rh-user-tenant" id="rh-user-tenant"></span>
+            </span>
+            <button type="button" class="btn btn-outline-secondary btn-sm" id="rh-logout"
+                    title="退出登录（会一并退出后台会话）">退出登录</button>
+        </div>
+    </div>
+</header>
+
+<main class="rh-main" id="rh-main">
+    <div class="rh-empty">正在加载报表工作台…</div>
+</main>
+
+<div class="rh-toast" id="rh-toast" hidden></div>
+
+<script src="/app.js"></script>
+<script src="/designer.js"></script>
+<script src="/wizard.js"></script>
+</body>
+</html>

@@ -51,6 +51,9 @@
   <Folder Name="/BaseCore.PrintHost/">
     <Project Path="BaseCore.PrintHost/BaseCore.PrintHost.csproj" />
   </Folder>
+  <Folder Name="/BaseCore.ReportHost/">
+    <Project Path="BaseCore.ReportHost/BaseCore.ReportHost.csproj" />
+  </Folder>
   <Folder Name="/BaseCore.SelfTest/">
     <Project Path="BaseCore.SelfTest/BaseCore.SelfTest.csproj" />
   </Folder>

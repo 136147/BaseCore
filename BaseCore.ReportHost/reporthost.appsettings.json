@@ -1,0 +1,15 @@
+{
+  "ReportHost": {
+    "Enabled": false,
+    "Urls": "http://127.0.0.1:5499",
+    "BaseCoreBaseUrl": "http://127.0.0.1:5199",
+    "TimeoutSeconds": 120
+  },
+  "Logging": {
+    "LogLevel": {
+      "Default": "Information",
+      "Microsoft.AspNetCore": "Warning",
+      "System.Net.Http.HttpClient": "Warning"
+    }
+  }
+}

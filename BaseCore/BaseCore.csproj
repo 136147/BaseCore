@@ -76,6 +76,17 @@
              Properties="Configuration=$(Configuration);TargetFramework=$(TargetFramework);PublishDir=$(PublishDir)Print\;SelfContained=false;PublishSingleFile=false" />
   </Target>
 
+  <!--
+    报表服务（BaseCore.ReportHost）同样落到 Report\ 子目录：ReportHost:Launch=true 时宿主拉起
+    Report\BaseCore.ReportHost.exe，它是「静态工作台 + /api 反向代理」，页面上的请求都转发回本宿主（BaseCoreBaseUrl），
+    自己不连库、也不持有密钥，所以发布目录里不需要额外的数据库/Redis 配置。
+  -->
+  <Target Name="PublishReportHostIntoReportFolder" AfterTargets="Publish">
+    <MSBuild Projects="$(MSBuildProjectDirectory)\..\BaseCore.ReportHost\BaseCore.ReportHost.csproj"
+             Targets="Publish"
+             Properties="Configuration=$(Configuration);TargetFramework=$(TargetFramework);PublishDir=$(PublishDir)Report\;SelfContained=false;PublishSingleFile=false" />
+  </Target>
+
   <ItemGroup>
     <ProjectReference Include="..\BaseCore.Base\BaseCore.Base.Application\BaseCore.Base.Application.csproj" />
     <ProjectReference Include="..\BaseCore.Core\BaseCore.Core.csproj" />

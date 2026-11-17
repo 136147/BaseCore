@@ -1,0 +1,1353 @@
+/* 报表工作台样式：独立于 BaseCore.Admin，只服务 BaseCore.ReportHost 的静态页面。
+   设计目标：一屏内完成「找报表 → 设计 → 保存 → 预览」，配色与后台工作台（workbench.css）同一套灰阶 + 主色。 */
+
+:root {
+    --rh-bg: #f4f6f9;
+    --rh-panel: #ffffff;
+    --rh-line: #e2e8f0;
+    --rh-line-strong: #cbd5e1;
+    --rh-text: #1e293b;
+    --rh-muted: #64748b;
+    --rh-primary: #2563eb;
+    --rh-primary-soft: #eff6ff;
+    --rh-danger: #dc2626;
+    --rh-radius: 8px;
+    --rh-head-h: 3.25rem;
+}
+
+* {
+    box-sizing: border-box;
+}
+
+html,
+body {
+    height: 100%;
+}
+
+/* body 字号用「html body」提高优先级：列表页会在页面加载后跨站注入 Bootstrap 的 reboot，
+   它的 body{font-size:1rem} 是后加载的，裸 body 选择器会被它盖掉（工作台整体字会变大一号）。 */
+html body {
+    margin: 0;
+    background: var(--rh-bg);
+    color: var(--rh-text);
+    font: 14px/1.5 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+    display: flex;
+    flex-direction: column;
+}
+
+/* ───────── 顶栏 ─────────
+   与打印服务（workbench.css 的 .bc-print-head）同一套观感：白底、品牌块（图标 + 标题 + 副标题）、
+   分段式页签、右侧用户与「退出登录」。改观感时两边一起看。 */
+.rh-head {
+    height: auto;
+    min-height: var(--rh-head-h);
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 1.25rem;
+    padding: .7rem 1.1rem;
+    background: var(--rh-panel);
+    border-bottom: 1px solid var(--rh-line);
+    box-shadow: 0 1px 2px rgba(15, 23, 42, .04);
+    position: sticky;
+    top: 0;
+    z-index: 20;
+}
+
+/* ───────── 嵌入形态（后台点「设计 / 新建」开的新标签页） ─────────
+   需求：进入工作台只做单纯的设计或查看，不要顶部那几个页签（会把人带去列表/数据集）。
+   所以整条页头隐藏，只留右上角一颗「返回系统」。判定写在 index.html 的 <head> 内联脚本里
+   （iframe 或查询串里的 embed=1 / token=），必须早于样式求值，否则会先闪一下页签。
+   注意：地址上的 `#Token=` 不算嵌入（后台 SSO 登录回来也带它，那时要的是完整工作台）。 */
+html[data-rh-embedded="1"] .rh-head {
+    display: none;
+}
+
+.rh-exit {
+    display: none;
+    position: fixed;
+    top: .6rem;
+    right: .8rem;
+    z-index: 60;
+    align-items: center;
+    gap: .35rem;
+    padding: .35rem .9rem;
+    border: 1px solid var(--rh-line);
+    border-radius: 6px;
+    background: rgba(255, 255, 255, .95);
+    color: var(--rh-text);
+    font: inherit;
+    font-size: .85rem;
+    cursor: pointer;
+    box-shadow: 0 2px 10px rgba(15, 23, 42, .12);
+}
+
+.rh-exit:hover,
+.rh-exit:focus-visible {
+    border-color: var(--rh-primary);
+    color: var(--rh-primary);
+}
+
+html[data-rh-embedded="1"] .rh-exit {
+    display: inline-flex;
+}
+
+.rh-brand {
+    display: flex;
+    align-items: center;
+    gap: .65rem;
+    min-width: 14rem;
+    white-space: nowrap;
+}
+
+.rh-brand-text {
+    display: flex;
+    flex-direction: column;
+    line-height: 1.25;
+}
+
+.rh-brand-title {
+    font-weight: 650;
+    font-size: 1.02rem;
+    letter-spacing: .01em;
+}
+
+.rh-brand-sub {
+    font-size: .72rem;
+    color: var(--rh-muted);
+}
+
+.rh-logo {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 2rem;
+    height: 2rem;
+    border-radius: .55rem;
+    background: var(--rh-primary-soft);
+    color: var(--rh-primary);
+    font-size: 1rem;
+}
+
+/* 页签：分段控件（底槽 + 选中项白底主色 + 底部 2px 短条），与打印服务一致 */
+.rh-nav {
+    display: inline-flex;
+    align-items: center;
+    gap: .15rem;
+    padding: .18rem;
+    border: 1px solid var(--rh-line);
+    border-radius: .55rem;
+    background: #f2f5fa;
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow-x: auto;
+}
+
+.rh-tab {
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--rh-muted);
+    padding: .32rem .8rem;
+    border-radius: .42rem;
+    cursor: pointer;
+    font-size: .82rem;
+    line-height: 1.35;
+    white-space: nowrap;
+    transition: background-color .15s ease, color .15s ease, box-shadow .15s ease;
+}
+
+.rh-tab:hover {
+    background: #e6ecf6;
+    color: var(--rh-text);
+}
+
+.rh-tab.is-on {
+    background: #fff;
+    color: var(--rh-primary);
+    font-weight: 600;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, .12), inset 0 -2px 0 var(--rh-primary);
+}
+
+.rh-head-right {
+    display: flex;
+    align-items: center;
+    gap: .6rem;
+    margin-left: auto;
+}
+
+.rh-status {
+    font-size: .8rem;
+    color: var(--rh-muted);
+    max-width: 22rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* ───────── 顶栏「当前用户」 ───────── */
+/* 报表服务没有自己的会话：身份由浏览器里的令牌回 BaseCore /api/UiProfile/Load 取，
+   所以这里是「读到才显示」，取不到就整块隐藏（不占位、不显示假名字）。 */
+.rh-user {
+    display: flex;
+    align-items: center;
+    gap: .5rem;
+    padding-left: .75rem;
+    margin-left: .15rem;
+    border-left: 1px solid var(--rh-line);
+}
+
+.rh-user-avatar {
+    width: 1.75rem;
+    height: 1.75rem;
+    flex: none;
+    border-radius: 50%;
+    background: var(--rh-primary-soft);
+    color: var(--rh-primary);
+    font-size: .8rem;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    text-transform: uppercase;
+}
+
+.rh-user-text {
+    display: flex;
+    flex-direction: column;
+    line-height: 1.15;
+    min-width: 0;
+    max-width: 12rem;
+}
+
+.rh-user-name {
+    font-size: .84rem;
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.rh-user-tenant {
+    font-size: .72rem;
+    color: var(--rh-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.rh-user-out {
+    padding: .2rem .55rem;
+    font-size: .78rem;
+}
+
+/* 窄屏先把状态文案让出来：身份比「报表 N 条」重要 */
+@media (max-width: 900px) {
+    .rh-status { display: none; }
+    .rh-user-tenant { display: none; }
+}
+
+.rh-btn {
+    border: 1px solid var(--rh-line-strong);
+    background: var(--rh-panel);
+    color: var(--rh-text);
+    padding: .35rem .8rem;
+    border-radius: 6px;
+    cursor: pointer;
+    font-size: .84rem;
+    display: inline-flex;
+    align-items: center;
+    gap: .3rem;
+}
+
+.rh-btn:hover {
+    border-color: var(--rh-primary);
+    color: var(--rh-primary);
+}
+
+.rh-btn:disabled {
+    opacity: .55;
+    cursor: not-allowed;
+}
+
+.rh-btn-primary {
+    background: var(--rh-primary);
+    border-color: var(--rh-primary);
+    color: #fff;
+}
+
+.rh-btn-primary:hover {
+    background: #1d4ed8;
+    color: #fff;
+}
+
+.rh-btn-ghost {
+    border-color: transparent;
+    background: transparent;
+}
+
+.rh-btn-sm {
+    padding: .18rem .5rem;
+    font-size: .8rem;
+}
+
+/* ───────── 主区 ───────── */
+.rh-main {
+    flex: 1;
+    min-height: 0;
+    padding: .9rem 1.1rem 1.1rem;
+    display: flex;
+    flex-direction: column;
+    gap: .75rem;
+    overflow: auto;
+}
+
+/* 画布设计器独占主区时，外层留白让给画布：底部/左右各收几个像素，画布能多出一行控件的高度 */
+.rh-main:has(.rh-design-shell) {
+    padding: .45rem .7rem .55rem;
+    gap: .4rem;
+}
+
+.rh-card {
+    background: var(--rh-panel);
+    border: 1px solid var(--rh-line);
+    border-radius: .6rem;
+    padding: .85rem 1rem 1rem;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, .04);
+}
+
+/* 列表页复用后台的 .bc-print-page（撑满主区、卡片定高、表格内部滚动、分页贴底）。
+   主区是 flex 纵向容器，这里只需要把它拉满；尺寸细节全在 app.css / workbench.css 里。 */
+.rh-main > .bc-print-page {
+    flex: 1 1 auto;
+    min-height: 0;
+    height: auto;
+}
+
+/* ───────── 列表页工具条：关键字 / 类别 / 类型要定宽 ─────────
+   Bootstrap 的 .form-control 与 .form-select 默认 width:100%，而 .bc-print-search 是 flex + wrap：
+   不定宽时每个输入框各占一整行，「查询 / 重置」被挤到下一行，类型下拉也把工具条撑开。
+   打印服务的 print.css 里 #printKeyword/#printCategory/#printType 就是逐个定宽修的，这里同理。 */
+.bc-print-search #rh-keyword { width: 15rem; }
+.bc-print-search #rh-category { width: 9rem; }
+.bc-print-search #rh-type { width: 9rem; }
+.bc-print-search #rh-ds-keyword { width: 15rem; }
+.bc-print-search #rh-ds-type { width: 10rem; }
+/* 下拉在窄屏上也别撑破容器 */
+.bc-print-search .form-control,
+.bc-print-search .form-select { max-width: 100%; }
+
+/* ───────── 操作列：列宽不够时要换行，不能把按钮直接切掉 ─────────
+   app.css 给 .bc-table 设了 table-layout:fixed、给 .bc-col-actions 设了 white-space:nowrap，
+   而 .bc-row-actions 是没有 flex-wrap 的 inline-flex —— 报表行最多 5 颗按钮（设计向导/运行/大屏/发布/删除），
+   超出的部分会被单元格直接裁掉，界面表现就是「操作列有按钮被隐藏」。
+   PrintHost 的 print.css 修过同一处，这里补等价规则（工作台不加载 print.css）。 */
+.bc-print-table th.bc-col-actions,
+.bc-print-table td.bc-col-actions {
+    white-space: normal;
+}
+
+.bc-print-table td.bc-col-actions .bc-row-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .25rem;
+    justify-content: flex-start;
+}
+
+/* 按钮自带的外边距在 5 颗挤一格时会额外吃掉宽度，换行排布统一交给 gap */
+.bc-print-table td.bc-col-actions .btn {
+    margin: 0;
+}
+
+/* 列宽也放宽一点：workbench.css 给 .bc-print-table 的 min-width 是 780px，按 20% 算操作列只有 156px，
+   5 颗按钮要折成三行；加上「分享」后报表行最多 6 颗，1100px 下操作列约 242px，两行放得下，
+   其它列也不会被压得过窄。 */
+.bc-print-page .bc-print-table {
+    min-width: 1100px;
+}
+
+/* ───────── 分享弹窗（/api/SysReportShare/*） ─────────
+   固定地址一行：输入框吃掉剩余宽度并按优先级收缩，否则「复制 / 打开」会被挤到下一行。 */
+.rh-share-row {
+    display: flex;
+    align-items: center;
+    gap: .4rem;
+    flex-wrap: wrap;
+    margin: .6rem 0;
+}
+
+.rh-share-row .form-control {
+    flex: 1 1 20rem;
+    min-width: 0;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: .85rem;
+}
+
+.rh-share-meta {
+    color: var(--rh-muted, #6b7280);
+    font-size: .86rem;
+}
+
+.rh-share-warn {
+    margin-top: .6rem;
+    padding: .5rem .75rem;
+    border: 1px solid #fde68a;
+    border-radius: .5rem;
+    background: #fffbeb;
+    color: #92400e;
+}
+
+
+.rh-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .75rem;
+    flex-wrap: wrap;
+    margin-bottom: .7rem;
+}
+
+.rh-card-title {
+    font-weight: 600;
+    font-size: .95rem;
+}
+
+.rh-card-desc {
+    color: var(--rh-muted);
+    font-size: .82rem;
+    margin-top: .15rem;
+}
+
+.rh-toolbar {
+    display: flex;
+    align-items: center;
+    gap: .5rem;
+    flex-wrap: wrap;
+}
+
+/* 查询条件在左、动作按钮在右（与打印服务列表的工具条同一排法） */
+.rh-toolbar-left {
+    display: flex;
+    align-items: center;
+    gap: .5rem;
+    flex-wrap: wrap;
+    min-width: 0;
+}
+
+.rh-toolbar-right {
+    display: flex;
+    align-items: center;
+    gap: .5rem;
+    flex-wrap: wrap;
+    margin-left: auto;
+}
+
+.rh-input {
+    border: 1px solid var(--rh-line-strong);
+    border-radius: 6px;
+    padding: .38rem .55rem;
+    font-size: .86rem;
+    min-width: 12rem;
+    background: #fff;
+    color: var(--rh-text);
+}
+
+.rh-input:focus {
+    outline: 2px solid #bfdbfe;
+    border-color: var(--rh-primary);
+}
+
+/* ───────── 表格（口径对齐打印服务的 .bc-table：表头灰底压扁、行距 1.45、淡斑马纹） ───────── */
+.rh-table-wrap {
+    overflow: auto;
+    background: #fff;
+    border: 1px solid #e5e7eb;
+    border-radius: .5rem;
+}
+
+.rh-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: .84rem;
+    line-height: 1.45;
+    color: #1f2937;
+}
+
+.rh-table th,
+.rh-table td {
+    text-align: left;
+    white-space: nowrap;
+}
+
+.rh-table th {
+    background: #f9fafb;
+    color: #4b5563;
+    font-weight: 600;
+    font-size: .82rem;
+    letter-spacing: .01em;
+    padding: .34rem .6rem;
+    border-bottom: 1px solid #e5e7eb;
+    position: sticky;
+    top: 0;
+    z-index: 1;
+}
+
+.rh-table td {
+    vertical-align: middle;
+    padding: .45rem .7rem;
+    border-bottom: 1px solid #f1f5f9;
+}
+
+/* 斑马纹很淡，只为让长表格横向读数不串行 */
+.rh-table tbody tr:nth-child(even) > td {
+    background: #fcfdff;
+}
+
+.rh-table tbody tr:hover > td {
+    background: #f4f7fb;
+}
+
+.rh-table tbody tr:last-child > td {
+    border-bottom: none;
+}
+
+.rh-table .rh-actions {
+    display: flex;
+    gap: .3rem;
+}
+
+.rh-table .rh-actions .rh-btn {
+    padding: .16rem .5rem;
+    font-size: .78rem;
+    line-height: 1.3;
+}
+
+.rh-badge {
+    display: inline-block;
+    padding: .1rem .45rem;
+    border-radius: .3rem;
+    background: #f1f5f9;
+    color: #475569;
+    font-size: .72rem;
+    border: none;
+}
+
+.rh-badge-on {
+    background: #ecfdf5;
+    color: #047857;
+}
+
+.rh-badge-board {
+    background: #eef2ff;
+    color: #4338ca;
+}
+
+.rh-empty {
+    padding: 2.5rem 1rem;
+    text-align: center;
+    color: var(--rh-muted);
+}
+
+.rh-error {
+    padding: .7rem .9rem;
+    border: 1px solid #fecaca;
+    background: #fef2f2;
+    color: #b91c1c;
+    border-radius: 6px;
+    font-size: .85rem;
+}
+
+/* ───────── 设计器 ───────── */
+.rh-designer {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: 11.5rem minmax(0, 1fr) 17rem;
+    gap: .75rem;
+    align-items: stretch;
+}
+
+.rh-pane {
+    background: var(--rh-panel);
+    border: 1px solid var(--rh-line);
+    border-radius: var(--rh-radius);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+}
+
+.rh-pane-head {
+    flex: none;
+    padding: .5rem .7rem;
+    border-bottom: 1px solid var(--rh-line);
+    font-size: .84rem;
+    font-weight: 600;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .4rem;
+}
+
+.rh-pane-body {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    padding: .6rem;
+}
+
+.rh-palette {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: .4rem;
+}
+
+.rh-palette button {
+    border: 1px solid var(--rh-line-strong);
+    background: #fff;
+    border-radius: 6px;
+    padding: .45rem .2rem;
+    cursor: pointer;
+    font-size: .8rem;
+    color: var(--rh-text);
+}
+
+.rh-palette button:hover {
+    border-color: var(--rh-primary);
+    color: var(--rh-primary);
+    background: var(--rh-primary-soft);
+}
+
+.rh-layers {
+    margin-top: .8rem;
+    border-top: 1px solid var(--rh-line);
+    padding-top: .6rem;
+}
+
+.rh-layer {
+    display: flex;
+    align-items: center;
+    gap: .35rem;
+    padding: .28rem .4rem;
+    border-radius: 5px;
+    cursor: pointer;
+    font-size: .8rem;
+    color: var(--rh-muted);
+}
+
+.rh-layer.is-on {
+    background: var(--rh-primary-soft);
+    color: var(--rh-primary);
+    font-weight: 600;
+}
+
+.rh-layer span.rh-layer-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* 画布 */
+.rh-stage-wrap {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    padding: .75rem;
+    background: #eef2f7;
+}
+
+.rh-stage {
+    position: relative;
+    margin: 0 auto;
+    background: #fff;
+    border: 1px solid var(--rh-line-strong);
+    box-shadow: 0 1px 3px rgb(15 23 42 / 8%);
+}
+
+.rh-stage.rh-grid {
+    background-image:
+        linear-gradient(to right, #eef2f7 1px, transparent 1px),
+        linear-gradient(to bottom, #eef2f7 1px, transparent 1px);
+    background-size: 20px 20px;
+}
+
+.rh-canvas-item {
+    position: absolute;
+    border: 1px dashed #94a3b8;
+    background: #fff;
+    cursor: move;
+    overflow: hidden;
+    user-select: none;
+    touch-action: none;
+}
+
+.rh-canvas-item.is-on {
+    border: 1px solid var(--rh-primary);
+    box-shadow: 0 0 0 2px #bfdbfe;
+}
+
+.rh-canvas-item .rh-item-text {
+    padding: .25rem .35rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.rh-canvas-item .rh-item-hint {
+    color: #94a3b8;
+    font-size: .8rem;
+    padding: .4rem .5rem;
+}
+
+.rh-canvas-handle {
+    position: absolute;
+    width: 9px;
+    height: 9px;
+    background: #fff;
+    border: 1px solid var(--rh-primary);
+    border-radius: 2px;
+}
+
+.rh-canvas-handle[data-dir="se"] {
+    right: -5px;
+    bottom: -5px;
+    cursor: nwse-resize;
+}
+
+.rh-canvas-handle[data-dir="sw"] {
+    left: -5px;
+    bottom: -5px;
+    cursor: nesw-resize;
+}
+
+.rh-canvas-handle[data-dir="ne"] {
+    right: -5px;
+    top: -5px;
+    cursor: nesw-resize;
+}
+
+.rh-canvas-handle[data-dir="nw"] {
+    left: -5px;
+    top: -5px;
+    cursor: nwse-resize;
+}
+
+/* 属性面板 */
+.rh-field {
+    display: flex;
+    flex-direction: column;
+    gap: .2rem;
+    margin-bottom: .55rem;
+}
+
+.rh-field > label {
+    font-size: .78rem;
+    color: var(--rh-muted);
+}
+
+.rh-field input,
+.rh-field select,
+.rh-field textarea {
+    border: 1px solid var(--rh-line-strong);
+    border-radius: 5px;
+    padding: .3rem .45rem;
+    font-size: .82rem;
+    font-family: inherit;
+    background: #fff;
+    color: var(--rh-text);
+    width: 100%;
+}
+
+.rh-field textarea {
+    min-height: 3.6rem;
+    resize: vertical;
+}
+
+.rh-row2 {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: .45rem;
+}
+
+.rh-hint {
+    color: var(--rh-muted);
+    font-size: .78rem;
+    line-height: 1.5;
+}
+
+.rh-sep {
+    height: 1px;
+    background: var(--rh-line);
+    margin: .7rem 0;
+}
+
+/* 提示条 */
+.rh-toast {
+    position: fixed;
+    right: 1rem;
+    bottom: 1.25rem;
+    background: #0f172a;
+    color: #fff;
+    padding: .55rem .9rem;
+    border-radius: 6px;
+    font-size: .85rem;
+    box-shadow: 0 6px 18px rgb(15 23 42 / 25%);
+    z-index: 60;
+    max-width: 26rem;
+}
+
+.rh-toast.is-error {
+    background: #991b1b;
+}
+
+@media (max-width: 1100px) {
+    .rh-designer {
+        grid-template-columns: 9.5rem minmax(0, 1fr) 14rem;
+    }
+}
+
+@media (max-width: 860px) {
+    .rh-designer {
+        grid-template-columns: 1fr;
+        grid-template-rows: auto minmax(18rem, 1fr) auto;
+    }
+}
+
+/* ───────── 设计器补充（designer.js 用到的类名） ───────── */
+.rh-design-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .75rem;
+    flex-wrap: wrap;
+}
+
+.rh-design-title {
+    min-width: 0;
+}
+
+.rh-design-state {
+    font-size: .8rem;
+    color: #b45309;
+    white-space: nowrap;
+}
+
+.rh-pane-title {
+    flex: none;
+    padding: .5rem .7rem;
+    border-bottom: 1px solid var(--rh-line);
+    font-size: .84rem;
+    font-weight: 600;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .4rem;
+}
+
+.rh-count {
+    color: var(--rh-muted);
+    font-weight: 400;
+}
+
+.rh-palette-item {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: .2rem;
+    border: 1px solid var(--rh-line-strong);
+    background: #fff;
+    border-radius: 6px;
+    padding: .45rem .2rem;
+    cursor: pointer;
+    font-size: .78rem;
+    color: var(--rh-text);
+    font-family: inherit;
+}
+
+.rh-palette-item:hover {
+    border-color: var(--rh-primary);
+    color: var(--rh-primary);
+    background: var(--rh-primary-soft);
+}
+
+.rh-palette-icon {
+    font-size: .95rem;
+    line-height: 1;
+    color: var(--rh-primary);
+}
+
+.rh-palette + .rh-pane-title {
+    margin-top: .8rem;
+}
+
+.rh-layer {
+    display: block;
+    padding: .2rem 0;
+}
+
+.rh-layer-row {
+    display: flex;
+    align-items: center;
+    gap: .3rem;
+    padding: .25rem .35rem;
+    border-radius: 5px;
+    cursor: pointer;
+    font-size: .8rem;
+    color: var(--rh-muted);
+}
+
+.rh-layer-row:hover {
+    background: #f8fafc;
+}
+
+.rh-layer-row.is-on {
+    background: var(--rh-primary-soft);
+    color: var(--rh-primary);
+    font-weight: 600;
+}
+
+.rh-layer-type {
+    flex: none;
+    font-size: .72rem;
+    padding: 0 .25rem;
+    border-radius: 3px;
+    border: 1px solid var(--rh-line-strong);
+    background: #fff;
+}
+
+.rh-layer-text {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.rh-layer-ops {
+    display: flex;
+    gap: .1rem;
+    opacity: 0;
+}
+
+.rh-layer-row:hover .rh-layer-ops {
+    opacity: 1;
+}
+
+.rh-icon-btn {
+    border: 1px solid var(--rh-line-strong);
+    background: #fff;
+    border-radius: 4px;
+    width: 1.15rem;
+    height: 1.15rem;
+    line-height: 1;
+    font-size: .72rem;
+    color: var(--rh-muted);
+    cursor: pointer;
+    padding: 0;
+}
+
+.rh-icon-btn:hover {
+    color: var(--rh-primary);
+    border-color: var(--rh-primary);
+}
+
+.rh-icon-danger:hover {
+    color: var(--rh-danger);
+    border-color: var(--rh-danger);
+}
+
+.rh-stage {
+    background-image:
+        linear-gradient(to right, #f1f5f9 1px, transparent 1px),
+        linear-gradient(to bottom, #f1f5f9 1px, transparent 1px);
+}
+
+.rh-stage-hint {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #94a3b8;
+    font-size: .85rem;
+    pointer-events: none;
+}
+
+.rh-canvas-item.is-selected {
+    border: 1px solid var(--rh-primary);
+    box-shadow: 0 0 0 2px #bfdbfe;
+}
+
+body.rh-dragging {
+    cursor: grabbing;
+    user-select: none;
+}
+
+body.rh-dragging .rh-canvas-item {
+    cursor: grabbing;
+}
+
+.rh-item-param {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    height: 100%;
+    padding: .2rem .45rem;
+    font-size: .8rem;
+}
+
+.rh-item-param-label {
+    color: var(--rh-muted);
+    font-size: .72rem;
+}
+
+.rh-item-param-value {
+    color: var(--rh-text);
+}
+
+.rh-item-line {
+    height: 100%;
+    min-height: 1px;
+}
+
+.rh-item-image {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+}
+
+.rh-item-table {
+    height: 100%;
+    overflow: hidden;
+    padding: .15rem .2rem;
+}
+
+.rh-mini {
+    width: 100%;
+    border-collapse: collapse;
+    table-layout: fixed;
+    font-size: .74rem;
+}
+
+.rh-mini th,
+.rh-mini td {
+    border-bottom: 1px solid var(--rh-line);
+    padding: .18rem .3rem;
+    text-align: left;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.rh-mini thead th {
+    background: #f8fafc;
+    color: var(--rh-muted);
+    font-weight: 600;
+}
+
+.rh-mini-empty {
+    color: var(--rh-muted);
+    text-align: center;
+}
+
+.rh-chart {
+    display: block;
+    width: 100%;
+    height: 100%;
+}
+
+.rh-check {
+    display: flex;
+    align-items: center;
+    gap: .3rem;
+    font-size: .8rem;
+    color: var(--rh-text);
+    padding-top: 1.15rem;
+}
+
+.rh-num {
+    display: flex;
+    flex-direction: column;
+    gap: .15rem;
+    font-size: .72rem;
+    color: var(--rh-muted);
+    min-width: 0;
+}
+
+.rh-num .rh-input {
+    min-width: 0;
+}
+
+.rh-input {
+    min-width: 0;
+}
+
+.rh-color {
+    padding: .1rem;
+    height: 1.9rem;
+    cursor: pointer;
+}
+
+.rh-props-ops {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .35rem;
+    margin-top: .35rem;
+    padding-top: .5rem;
+    border-top: 1px solid var(--rh-line);
+}
+
+.rh-btn-danger {
+    color: var(--rh-danger);
+    border-color: #fecaca;
+}
+
+.rh-btn-danger:hover {
+    color: #fff;
+    background: var(--rh-danger);
+    border-color: var(--rh-danger);
+}
+
+/* ───────── 工作台增补：弹窗、表单、分页、试运行、设计器工具条 ───────── */
+
+.rh-badge-off {
+    background: #fef3c7;
+    color: #b45309;
+}
+
+.rh-muted {
+    color: var(--rh-muted);
+}
+
+body.rh-modal-open {
+    overflow: hidden;
+}
+
+.rh-modal-mask {
+    position: fixed;
+    inset: 0;
+    z-index: 1200;
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+    padding: 4vh 1rem;
+    background: rgba(15, 23, 42, .45);
+    overflow: auto;
+}
+
+.rh-modal {
+    max-width: calc(100vw - 2rem);
+    background: var(--rh-panel);
+    border-radius: 10px;
+    box-shadow: 0 24px 48px rgba(15, 23, 42, .28);
+    display: flex;
+    flex-direction: column;
+}
+
+.rh-modal-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .6rem;
+    padding: .7rem .9rem;
+    border-bottom: 1px solid var(--rh-line);
+}
+
+.rh-modal-title {
+    font-size: .95rem;
+    font-weight: 600;
+    color: var(--rh-text);
+}
+
+.rh-modal-body {
+    padding: .9rem;
+    max-height: 70vh;
+    overflow: auto;
+}
+
+.rh-modal-foot {
+    display: flex;
+    justify-content: flex-end;
+    gap: .45rem;
+    padding: .65rem .9rem;
+    border-top: 1px solid var(--rh-line);
+}
+
+.rh-form {
+    display: flex;
+    flex-direction: column;
+    gap: .5rem;
+}
+
+.rh-form-row {
+    display: grid;
+    grid-template-columns: 6.5rem 1fr;
+    align-items: start;
+    gap: .6rem;
+    font-size: .82rem;
+}
+
+.rh-form-label {
+    color: var(--rh-muted);
+    padding-top: .42rem;
+    text-align: right;
+}
+
+.rh-form-control {
+    display: flex;
+    flex-direction: column;
+    gap: .2rem;
+    min-width: 0;
+}
+
+.rh-form-control textarea.rh-input {
+    min-height: 4.6rem;
+    resize: vertical;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: .78rem;
+}
+
+.rh-form-hint {
+    color: var(--rh-muted);
+    font-size: .72rem;
+    line-height: 1.5;
+}
+
+.rh-form-hint code {
+    background: #f1f5f9;
+    border-radius: 4px;
+    padding: 0 .2rem;
+}
+
+.rh-pager {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    column-gap: .6rem;
+    row-gap: .35rem;
+    padding: .6rem .2rem .1rem;
+    font-size: .84rem;
+}
+
+.rh-pager .rh-btn {
+    padding: .18rem .55rem;
+    font-size: .8rem;
+    line-height: 1.3;
+}
+
+.rh-pager-info {
+    color: var(--rh-muted);
+    font-size: .84rem;
+    margin-right: auto;
+}
+
+
+.rh-pager-size {
+    width: 6.6rem;
+}
+
+.rh-toolbar {
+    display: flex;
+    align-items: center;
+    gap: .35rem;
+    flex-wrap: wrap;
+    font-size: .84rem;
+}
+
+.rh-toolbar .rh-input {
+    width: 12rem;
+    height: 1.9rem;
+    padding: .12rem .45rem;
+    font-size: .82rem;
+    border-radius: .4rem;
+}
+
+.rh-toolbar .rh-btn {
+    padding: .18rem .55rem;
+    font-size: .8rem;
+    line-height: 1.3;
+}
+
+.rh-actions {
+    display: flex;
+    gap: .3rem;
+    flex-wrap: wrap;
+}
+
+.rh-table-compact table {
+    font-size: .78rem;
+}
+
+.rh-test-result {
+    margin-top: .6rem;
+}
+
+.rh-zoom-bar {
+    display: flex;
+    align-items: center;
+    gap: .3rem;
+    padding: .3rem .1rem .4rem;
+    color: var(--rh-muted);
+    font-size: .78rem;
+}
+
+.rh-zoom-label {
+    min-width: 2.6rem;
+    text-align: center;
+}
+
+.rh-align-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: .3rem;
+}
+
+.rh-align-grid .rh-btn {
+    padding: .22rem .3rem;
+    font-size: .72rem;
+    white-space: nowrap;
+}
+
+@media (max-width: 720px) {
+    .rh-form-row {
+        grid-template-columns: 1fr;
+    }
+
+    .rh-form-label {
+        text-align: left;
+        padding-top: 0;
+    }
+
+    .rh-align-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+
+/* ───────── 报表向导（表格报表四步） ───────── */
+.rh-wizard .rh-card-head { align-items: flex-start; }
+.rh-steps { display: flex; gap: .4rem; margin: .2rem 0 .9rem; flex-wrap: wrap; }
+.rh-step { display: flex; align-items: center; gap: .4rem; padding: .35rem .7rem; border: 1px solid var(--rh-line); border-radius: 999px; background: #fff; color: var(--rh-muted); cursor: default; font-size: .82rem; }
+.rh-step.is-on { border-color: var(--rh-primary); color: var(--rh-primary); background: #eef4ff; font-weight: 600; }
+.rh-step.is-done { color: #15803d; border-color: #bbf7d0; background: #f0fdf4; cursor: pointer; }
+.rh-step-no { width: 1.15rem; height: 1.15rem; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: #eef1f6; font-size: .72rem; }
+.rh-step.is-on .rh-step-no { background: var(--rh-primary); color: #fff; }
+.rh-step.is-done .rh-step-no { background: #dcfce7; color: #15803d; }
+.rh-step-body { min-height: 8rem; }
+.rh-wizard-foot { display: flex; justify-content: flex-end; gap: .5rem; margin-top: 1rem; padding-top: .8rem; border-top: 1px solid var(--rh-line); }
+.rh-form-wide .rh-form-row { align-items: flex-start; }
+.rh-form-input { width: 100%; padding: .38rem .5rem; border: 1px solid var(--rh-line); border-radius: 6px; font-size: .84rem; background: #fff; color: inherit; }
+.rh-form-input:focus { outline: 2px solid #c7d7fe; outline-offset: 0; border-color: #93b4f8; }
+.rh-form-code { font-family: Consolas, 'Courier New', monospace; font-size: .8rem; line-height: 1.45; }
+.rh-form-static { padding: .32rem .5rem; background: #f8fafc; border: 1px solid var(--rh-line); border-radius: 6px; font-size: .84rem; }
+.rh-form-static code { font-size: .8rem; }
+.rh-input-num { width: 5.4rem; }
+.rh-param-row { display: grid; grid-template-columns: 1.1fr 1.1fr .95fr auto 1fr auto; gap: .35rem; align-items: center; margin-bottom: .35rem; }
+.rh-param-row .rh-form-input { min-width: 0; }
+.rh-palette-title { margin: .6rem .1rem .3rem; font-size: .74rem; font-weight: 600; color: var(--rh-muted); letter-spacing: .04em; }
+@media (max-width: 900px) {
+    .rh-param-row { grid-template-columns: 1fr 1fr; }
+}

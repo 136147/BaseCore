@@ -1,0 +1,849 @@
+/* 报表画布设计器（对齐打印模板设计器的观感：深色机架 + 标尺 + 坐标读数 + 快捷条 + 右键菜单）。
+   主题变量沿用 reporthost.css 的 --rh-*，这里只补设计器自己的结构样式。 */
+
+.rh-design-shell {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: .4rem;
+}
+
+/* ───────── 顶部工具条 ───────── */
+
+.rh-ds-head {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .7rem;
+    padding: .4rem .6rem;
+    background: var(--rh-panel);
+    border: 1px solid var(--rh-line);
+    border-radius: var(--rh-radius);
+}
+
+.rh-ds-meta {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: .1rem;
+}
+
+.rh-ds-meta .rh-card-title {
+    font-size: .92rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.rh-ds-meta .rh-card-desc {
+    margin: 0;
+    font-size: .76rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.rh-ds-tools {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .3rem;
+}
+
+.rh-ds-tools .rh-btn {
+    height: 30px;
+    padding: 0 .6rem;
+    font-size: .78rem;
+    display: inline-flex;
+    align-items: center;
+    border-radius: 6px;
+}
+
+.rh-ds-tools .rh-btn-primary {
+    min-width: 5.6rem;
+    justify-content: center;
+}
+
+.rh-ds-state {
+    padding: 0 .3rem;
+    font-size: .76rem;
+    color: var(--rh-muted);
+    white-space: nowrap;
+}
+
+.rh-ds-sep {
+    width: 1px;
+    height: 18px;
+    margin: 0 .2rem;
+    background: var(--rh-line);
+}
+
+/* 网格/吸附这类开关：按下态用主色浅底 */
+.rh-ds-toggle.is-on {
+    background: var(--rh-primary-soft);
+    border-color: #bcd0fb;
+    color: var(--rh-primary);
+}
+
+/* 缩放条：等宽数字，避免 100% → 90% 时按钮横跳 */
+.rh-ds-zoom {
+    display: inline-flex;
+    align-items: center;
+    gap: .1rem;
+}
+
+.rh-ds-zoom .rh-btn {
+    padding: 0 .35rem;
+    min-width: 1.8rem;
+    justify-content: center;
+}
+
+.rh-ds-zoom-label {
+    min-width: 2.8rem;
+    text-align: center;
+    font-size: .76rem;
+    font-variant-numeric: tabular-nums;
+    color: var(--rh-muted);
+    user-select: none;
+}
+
+/* ───────── 三栏主体 ───────── */
+
+.rh-ds-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: 13.5rem minmax(0, 1fr) 18.5rem;
+    gap: .55rem;
+}
+
+.rh-ds-side {
+    display: flex;
+    flex-direction: column;
+    gap: .45rem;
+    min-height: 0;
+    overflow: auto;
+    padding: .6rem;
+    border: 1px solid var(--rh-line);
+    border-radius: var(--rh-radius);
+    background: #fbfcfe;
+}
+
+.rh-ds-side h4 {
+    margin: 0;
+    font-size: .76rem;
+    font-weight: 650;
+    color: #374151;
+}
+
+.rh-ds-side h5 {
+    margin: 0 0 .3rem;
+    font-size: .7rem;
+    font-weight: 650;
+    letter-spacing: .04em;
+    color: #7b8794;
+    display: flex;
+    align-items: center;
+    gap: .3rem;
+}
+
+.rh-ds-group {
+    display: flex;
+    flex-direction: column;
+    gap: .35rem;
+}
+
+.rh-ds-group + .rh-ds-group {
+    padding-top: .5rem;
+    border-top: 1px dashed #e5eaf2;
+}
+
+.rh-ds-dot {
+    width: .42rem;
+    height: .42rem;
+    border-radius: 50%;
+    background: #94a3b8;
+}
+
+.rh-ds-dot[data-tone="chart"] { background: #0ea5e9; }
+.rh-ds-dot[data-tone="data"] { background: #10b981; }
+.rh-ds-dot[data-tone="text"] { background: #2563eb; }
+.rh-ds-dot[data-tone="layout"] { background: #f59e0b; }
+.rh-ds-dot[data-tone="mine"] { background: #8b5cf6; }
+
+.rh-ds-palette {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: .35rem;
+}
+
+.rh-ds-palette.is-mine {
+    grid-template-columns: 1fr;
+}
+
+/* 调色板按钮是原生 <button draggable="true">：图块 + 名称，拖拽与点击复用同一个 add 逻辑 */
+.rh-ds-pal {
+    display: flex;
+    align-items: center;
+    gap: .35rem;
+    min-width: 0;
+    padding: .38rem .42rem;
+    border: 1px solid #dfe5ee;
+    border-radius: .4rem;
+    background: #fff;
+    color: #374151;
+    font-size: .76rem;
+    line-height: 1.15;
+    text-align: left;
+    cursor: grab;
+    user-select: none;
+    transition: border-color .12s, background .12s, color .12s, box-shadow .12s;
+}
+
+.rh-ds-pal:hover {
+    border-color: #bcd0fb;
+    color: var(--rh-primary);
+    background: var(--rh-primary-soft);
+    box-shadow: 0 1px 3px rgba(37, 99, 235, .12);
+}
+
+.rh-ds-pal:active {
+    cursor: grabbing;
+}
+
+.rh-ds-pal.is-dragging {
+    opacity: .4;
+}
+
+.rh-ds-glyph {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    width: 1.2rem;
+    height: 1.2rem;
+    border-radius: .25rem;
+    background: #eef2f7;
+    color: #475569;
+    font-size: .66rem;
+    font-weight: 700;
+}
+
+.rh-ds-pal[data-tone="chart"] .rh-ds-glyph { background: #e0f2fe; color: #0369a1; }
+.rh-ds-pal[data-tone="data"] .rh-ds-glyph { background: #dcfce7; color: #15803d; }
+.rh-ds-pal[data-tone="text"] .rh-ds-glyph { background: #dbeafe; color: #1d4ed8; }
+.rh-ds-pal[data-tone="layout"] .rh-ds-glyph { background: #fef3c7; color: #b45309; }
+.rh-ds-pal[data-tone="mine"] .rh-ds-glyph { background: #ede9fe; color: #6d28d9; }
+
+.rh-ds-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.rh-ds-tip {
+    font-size: .7rem;
+    line-height: 1.6;
+    color: #98a2b3;
+}
+
+/* 图层行（沿用 .rh-layer-row 的观感，只把拖入口收进侧栏） */
+.rh-ds-side .rh-layer-row {
+    user-select: none;
+}
+
+/* ───────── 画布机架 + 标尺 ───────── */
+
+.rh-ds-stage-wrap {
+    position: relative;
+    display: grid;
+    grid-template-columns: 22px minmax(0, 1fr);
+    grid-template-rows: 22px minmax(0, 1fr);
+    min-height: 0;
+    min-width: 0;
+    overflow: hidden;
+    border: 1px solid #1e232b;
+    border-radius: .45rem;
+    background: #363c47;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .05);
+}
+
+.rh-ds-corner {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: .56rem;
+    color: #7c8798;
+    background: #1b2028;
+    border-right: 1px solid #1e232b;
+    border-bottom: 1px solid #1e232b;
+    user-select: none;
+}
+
+.rh-ds-ruler {
+    position: relative;
+    overflow: hidden;
+    background: #20252d;
+    user-select: none;
+}
+
+.rh-ds-ruler-h {
+    border-bottom: 1px solid #1e232b;
+}
+
+.rh-ds-ruler-v {
+    border-right: 1px solid #1e232b;
+}
+
+.rh-ds-ruler canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+}
+
+/* 指针十字线：橙色，和选框蓝、网格灰区分开 */
+.rh-ds-cursor {
+    position: absolute;
+    display: none;
+    background: #ff9f43;
+    pointer-events: none;
+}
+
+.rh-ds-ruler-h .rh-ds-cursor {
+    top: 0;
+    left: 0;
+    width: 1px;
+    height: 100%;
+}
+
+.rh-ds-ruler-v .rh-ds-cursor {
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 1px;
+}
+
+.rh-ds-stage {
+    position: relative;
+    min-height: 0;
+    min-width: 0;
+    overflow: auto;
+    /* 上下留白收窄过（原 1.1rem / 1.6rem）：设计器里肉眼能用的画布高度优先，
+       底部只留 1.1rem 给右下角缩略预览与左下角坐标读数让位。改这里要同步 designer.js 的 STAGE_PAD_Y。 */
+    padding: .7rem 1rem 1.1rem;
+    background:
+        radial-gradient(circle at 50% 0, rgba(255, 255, 255, .04), transparent 55%),
+        #363c47;
+}
+
+/* page-holder 撑出「缩放后的真实占位」，滚动条才对得上（page 本身用 transform:scale） */
+.rh-ds-holder {
+    position: relative;
+    margin: 0 auto;
+}
+
+.rh-ds-page {
+    position: absolute;
+    top: 0;
+    left: 0;
+    background: #fff;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, .32), 0 12px 30px rgba(0, 0, 0, .34);
+    outline: 1px solid rgba(255, 255, 255, .12);
+    transform-origin: top left;
+    overflow: hidden;
+}
+
+/* 网格：纯 CSS 渐变，垫在组件下方且不吃指针事件；--rh-grid-step 由 JS 写入画布网格像素 */
+.rh-ds-gridbg {
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    --step: var(--rh-grid-step, 32px);
+    background-image:
+        repeating-linear-gradient(to right, #eef2f7 0 1px, transparent 1px var(--step)),
+        repeating-linear-gradient(to bottom, #eef2f7 0 1px, transparent 1px var(--step));
+}
+
+.rh-ds-gridbg.is-off {
+    display: none;
+}
+
+/* 对齐参考线：拖拽时临时出现的吸附提示 */
+.rh-ds-guide {
+    position: absolute;
+    z-index: 40;
+    display: none;
+    background: #f472b6;
+    pointer-events: none;
+}
+
+.rh-ds-guide.is-v {
+    top: 0;
+    width: 1px;
+    height: 100%;
+}
+
+.rh-ds-guide.is-h {
+    left: 0;
+    width: 100%;
+    height: 1px;
+}
+
+/* 框选橡皮筋 */
+.rh-ds-marquee {
+    position: absolute;
+    z-index: 45;
+    display: none;
+    border: 1px dashed var(--rh-primary);
+    background: rgba(37, 99, 235, .08);
+    pointer-events: none;
+}
+
+/* 左下角坐标读数 */
+.rh-ds-coords {
+    position: absolute;
+    left: .55rem;
+    bottom: .6rem;
+    z-index: 6;
+    display: inline-flex;
+    align-items: baseline;
+    gap: .2rem;
+    padding: .18rem .42rem;
+    border-radius: .35rem;
+    font-size: .7rem;
+    line-height: 1.2;
+    font-variant-numeric: tabular-nums;
+    color: #e2e8f0;
+    background: rgba(15, 23, 42, .62);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, .38);
+    pointer-events: none;
+    user-select: none;
+}
+
+.rh-ds-coords em {
+    font-size: .62rem;
+    font-style: normal;
+    color: #94a3b8;
+}
+
+.rh-ds-coords b {
+    min-width: 2.2rem;
+    font-weight: 600;
+    text-align: right;
+}
+
+/* 右下角缩略预览：整块画布的缩小版 + 当前可见范围框，按住拖动可平移（见 designer.js 的 renderMinimap）。
+   叠在机架右下角，不占画布滚动区域；画布很大时靠它找方位比来回滚更快。 */
+.rh-ds-minimap {
+    position: absolute;
+    right: .55rem;
+    bottom: .6rem;
+    z-index: 7;
+    padding: .28rem;
+    border-radius: .4rem;
+    background: rgba(15, 23, 42, .68);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, .38);
+    opacity: .92;
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+}
+
+.rh-ds-minimap.is-dragging {
+    cursor: grabbing;
+    opacity: 1;
+}
+
+.rh-ds-minimap-sheet {
+    position: relative;
+    overflow: hidden;
+    border-radius: .15rem;
+    background: #fff;
+}
+
+.rh-ds-minimap-el {
+    position: absolute;
+    display: block;
+    border-radius: 1px;
+    background: #cbd5e1;
+}
+
+.rh-ds-minimap-el[data-type="text"] { background: #93c5fd; }
+.rh-ds-minimap-el[data-type="table"] { background: #86efac; }
+.rh-ds-minimap-el[data-type="chart"] { background: #7dd3fc; }
+.rh-ds-minimap-el[data-type="param"] { background: #c4b5fd; }
+.rh-ds-minimap-el[data-type="image"] { background: #fcd34d; }
+.rh-ds-minimap-el[data-type="line"] { background: #94a3b8; height: 1px !important; }
+
+.rh-ds-minimap-view {
+    position: absolute;
+    z-index: 2;
+    display: none;
+    box-sizing: border-box;
+    border: 1px solid #2563eb;
+    background: rgba(37, 99, 235, .12);
+    pointer-events: none;
+}
+
+/* ───────── 底部快捷条（选中就浮出来） ───────── */
+
+.rh-ds-quickbar {
+    position: absolute;
+    left: 50%;
+    bottom: .85rem;
+    z-index: 30;
+    display: none;
+    align-items: center;
+    gap: .2rem;
+    max-width: calc(100% - 11rem);
+    padding: .3rem .45rem;
+    border-radius: .55rem;
+    background: rgba(17, 24, 39, .92);
+    box-shadow: 0 8px 22px rgba(15, 23, 42, .3);
+    transform: translateX(-50%);
+    overflow-x: auto;
+}
+
+.rh-ds-quickbar.is-on {
+    display: flex;
+}
+
+.rh-ds-quickbar-info {
+    padding: 0 .35rem;
+    color: #cbd5e1;
+    font-size: .72rem;
+    white-space: nowrap;
+}
+
+.rh-ds-quickbar .rh-ds-sep {
+    background: rgba(148, 163, 184, .35);
+}
+
+.rh-ds-quick {
+    padding: .2rem .45rem;
+    border: 0;
+    border-radius: .35rem;
+    background: transparent;
+    color: #e2e8f0;
+    font-size: .72rem;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.rh-ds-quick:hover:not(:disabled) {
+    background: rgba(96, 165, 250, .22);
+    color: #fff;
+}
+
+.rh-ds-quick:disabled {
+    color: #64748b;
+    cursor: default;
+}
+
+.rh-ds-quick-danger:hover:not(:disabled) {
+    background: rgba(239, 68, 68, .28);
+}
+
+.rh-ds-quick-primary {
+    background: rgba(37, 99, 235, .85);
+    color: #fff;
+}
+
+.rh-ds-quick-primary:hover:not(:disabled) {
+    background: #2563eb;
+    color: #fff;
+}
+
+/* ───────── 画布右键菜单 ───────── */
+
+.rh-ds-menu {
+    position: fixed;
+    z-index: 2200;
+    display: none;
+    flex-direction: column;
+    min-width: 11.5rem;
+    max-height: 70vh;
+    overflow-y: auto;
+    padding: .3rem;
+    border: 1px solid var(--rh-line);
+    border-radius: .5rem;
+    background: #fff;
+    box-shadow: 0 12px 30px rgba(15, 23, 42, .22);
+}
+
+.rh-ds-menu.is-on {
+    display: flex;
+}
+
+.rh-ds-menu-title {
+    padding: .3rem .5rem .2rem;
+    color: #94a3b8;
+    font-size: .68rem;
+    font-weight: 650;
+    letter-spacing: .04em;
+}
+
+.rh-ds-menu-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .8rem;
+    padding: .28rem .5rem;
+    border: 0;
+    border-radius: .35rem;
+    background: transparent;
+    color: var(--rh-text);
+    font-size: .78rem;
+    text-align: left;
+    cursor: pointer;
+}
+
+.rh-ds-menu-item em {
+    color: #9aa3af;
+    font-size: .68rem;
+    font-style: normal;
+}
+
+.rh-ds-menu-item:hover:not(:disabled) {
+    background: var(--rh-primary-soft);
+    color: var(--rh-primary);
+}
+
+.rh-ds-menu-item:disabled {
+    color: #c3cad5;
+    cursor: default;
+}
+
+.rh-ds-menu-sep {
+    height: 1px;
+    margin: .25rem .35rem;
+    background: var(--rh-line);
+}
+
+/* ───────── 画布组件（多选/八手柄） ───────── */
+
+.rh-canvas-item {
+    cursor: move;
+    user-select: none;
+}
+
+.rh-canvas-item.is-multi {
+    outline: 1px dashed rgba(37, 99, 235, .55);
+    outline-offset: 1px;
+}
+
+.rh-canvas-item.is-selected {
+    z-index: 3;
+    overflow: visible;
+    outline: 1px dashed var(--rh-primary);
+    outline-offset: 1px;
+}
+
+.rh-canvas-handle {
+    position: absolute;
+    z-index: 4;
+    width: 8px;
+    height: 8px;
+    border: 1px solid var(--rh-primary);
+    border-radius: 2px;
+    background: #fff;
+    box-shadow: 0 0 0 1px rgba(255, 255, 255, .65);
+    touch-action: none;
+}
+
+.rh-canvas-handle[data-dir="nw"] { top: -5px; left: -5px; cursor: nwse-resize; }
+.rh-canvas-handle[data-dir="n"]  { top: -5px; left: 50%; margin-left: -4px; cursor: ns-resize; }
+.rh-canvas-handle[data-dir="ne"] { top: -5px; right: -5px; cursor: nesw-resize; }
+.rh-canvas-handle[data-dir="w"]  { top: 50%; left: -5px; margin-top: -4px; cursor: ew-resize; }
+.rh-canvas-handle[data-dir="e"]  { top: 50%; right: -5px; margin-top: -4px; cursor: ew-resize; }
+.rh-canvas-handle[data-dir="sw"] { bottom: -5px; left: -5px; cursor: nesw-resize; }
+.rh-canvas-handle[data-dir="s"]  { bottom: -5px; left: 50%; margin-left: -4px; cursor: ns-resize; }
+.rh-canvas-handle[data-dir="se"] { bottom: -5px; right: -5px; cursor: nwse-resize; }
+
+/* 拖动中禁掉文本选择，免得整页变蓝 */
+body.rh-dragging {
+    user-select: none;
+}
+
+/* 画布空态提示 */
+.rh-ds-empty {
+    position: absolute;
+    left: 50%;
+    top: 38%;
+    transform: translateX(-50%);
+    color: #9aa3af;
+    font-size: .84rem;
+    text-align: center;
+    pointer-events: none;
+}
+
+/* ───────── 属性面板里的设计器专属件 ───────── */
+
+/* 「保存为组件」是组件库的主线入口，给一块常驻的说明卡 */
+.rh-props-save {
+    display: flex;
+    flex-direction: column;
+    gap: .3rem;
+    margin-bottom: .6rem;
+    padding: .5rem;
+    border: 1px solid #cfe0ff;
+    border-radius: .45rem;
+    background: linear-gradient(180deg, #f5f9ff, #eef4ff);
+}
+
+.rh-props-save .rh-btn {
+    align-self: flex-start;
+    height: 28px;
+    padding: 0 .7rem;
+    font-size: .78rem;
+}
+
+.rh-props-save span {
+    color: #64748b;
+    font-size: .7rem;
+    line-height: 1.5;
+}
+
+.rh-props-sub {
+    margin: .6rem 0 .3rem;
+    color: #7b8794;
+    font-size: .7rem;
+    font-weight: 650;
+    letter-spacing: .04em;
+    border-top: 1px dashed #e5eaf2;
+    padding-top: .45rem;
+}
+
+.rh-props-align {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: .3rem;
+}
+
+.rh-props-align .rh-btn {
+    height: 26px;
+    padding: 0 .3rem;
+    font-size: .72rem;
+    justify-content: center;
+}
+
+.rh-props .rh-select,
+.rh-props .rh-input {
+    width: 100%;
+}
+
+/* 设计器里的下拉/多行文本与 .rh-field input 观感一致 */
+.rh-design-shell select.rh-select,
+.rh-design-shell textarea.rh-textarea {
+    border: 1px solid var(--rh-line-strong);
+    border-radius: 5px;
+    padding: .3rem .45rem;
+    font-size: .82rem;
+    font-family: inherit;
+    background: #fff;
+    color: var(--rh-text);
+}
+
+.rh-design-shell textarea.rh-textarea {
+    min-height: 3.2rem;
+    resize: vertical;
+}
+
+.rh-props .rh-check {
+    display: flex;
+    align-items: center;
+    gap: .3rem;
+    margin-bottom: .55rem;
+    font-size: .78rem;
+    color: var(--rh-muted);
+}
+
+/* ───────── 画布上的内容块（表格 / 图表 / 标签） ───────── */
+
+.rh-canvas-table-wrap {
+    height: 100%;
+    overflow: hidden;
+}
+
+.rh-canvas-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+    table-layout: fixed;
+}
+
+.rh-canvas-table th,
+.rh-canvas-table td {
+    padding: 3px 6px;
+    border-bottom: 1px solid #eef2f7;
+    border-right: 1px solid #f4f7fb;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-align: left;
+}
+
+.rh-canvas-table thead th {
+    position: sticky;
+    top: 0;
+    background: #f8fafc;
+    color: #475569;
+    font-weight: 600;
+}
+
+.rh-chart-wrap {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+}
+
+.rh-chart-title {
+    flex: 0 0 auto;
+    padding: 2px 6px;
+    font-size: 12px;
+    font-weight: 600;
+    color: #334155;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.rh-chart-wrap svg.rh-chart {
+    flex: 1 1 auto;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    display: block;
+}
+
+.rh-tag {
+    display: inline-flex;
+    align-items: center;
+    padding: 0 .35rem;
+    border-radius: .25rem;
+    background: #eef2f7;
+    color: #475569;
+    font-size: .72rem;
+}
+
+.rh-ds-side .rh-count {
+    margin-left: .2rem;
+    padding: 0 .3rem;
+    border-radius: 999px;
+    background: #eef2f7;
+    color: #64748b;
+    font-size: .66rem;
+    font-weight: 600;
+}
+
+/* 窄屏：侧栏收窄，属性面板换到底部 */
+@media (max-width: 1280px) {
+    .rh-ds-body {
+        grid-template-columns: 11.5rem minmax(0, 1fr) 15rem;
+    }
+}

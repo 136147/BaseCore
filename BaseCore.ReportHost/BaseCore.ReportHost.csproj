@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);1591</NoWarn>
+    <RootNamespace>BaseCore.ReportHost</RootNamespace>
+    <AssemblyName>BaseCore.ReportHost</AssemblyName>
+  </PropertyGroup>
+
+  <!--
+    报表服务是「静态工作台 + 反向代理」的独立宿主：
+    - 页面与脚本来自本项目的 wwwroot，不依赖 BaseCore.Admin 的 Blazor 运行时；
+    - 数据接口一律转发到 BaseCore（ReportHost:BaseCoreBaseUrl），由 BaseCore 做鉴权与权限码校验，
+      所以这里不需要数据库连接、不需要 JWT 私钥，发布目录里只有程序与 reporthost.appsettings.json。
+  -->
+
+  <ItemGroup>
+    <!-- 配置文件不叫 appsettings.json：和 BaseCore 发布目录里的同名文件撞 NETSDK1152（与 JobHost 同一约定） -->
+    <Content Update="reporthost.appsettings.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+
+</Project>
