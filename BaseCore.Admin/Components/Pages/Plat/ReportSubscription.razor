@@ -1,0 +1,8 @@
+@page "/admin/plat/report-subscription"
+@inject UiApiClient Api
+
+<PageTitle>报表订阅</PageTitle>
+
+<ReportSubscriptionGrid Title="报表订阅"
+                        Description="平台报表订阅：按 Cron 定时生成租户/跨租户报表快照并存到文件服务；「立即运行」用于验证配置。" 
+                        Platform="true" />

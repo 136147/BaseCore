@@ -1,0 +1,530 @@
+@page "/admin/report/design/{Code}"
+@page "/admin/plat/report/design/{Code}"
+@using BaseCore.Admin.Infrastructure
+@using BaseCore.DBCore.ViewModel
+@using System.Text.Json
+@*
+    报表画布设计器（M3 自由布局）：左侧组件库/画布设置，中间画布拖拽，右侧属性面板。
+    画布 JSON 存到 SYS_REPORT.CANVASDEF，同时把 LAYOUTMODE 置 2；运行页按同一份 JSON 渲染。
+    拖拽/缩放用 Blazor 指针事件完成（画布内 pointermove），不额外写 JS。
+*@
+@inject UiApiClient Api
+@inject UiPermissionService Permissions
+@inject UiToastService Toast
+@inject NavigationManager Nav
+
+<PageTitle>@Title</PageTitle>
+
+<div class="bc-page bc-design-page">
+    <div class="bc-page-head">
+        <div>
+            <h1 class="bc-report-title">
+                @(_report?.Name ?? "报表设计器")
+                <span class="bc-design-code">@Code</span>
+            </h1>
+        </div>
+        <div class="bc-toolbar">
+            <button type="button" class="btn btn-sm btn-primary" disabled="@(_saving || _report is null)" @onclick="SaveAsync">
+                @(_saving ? "保存中…" : "保存画布")
+            </button>
+            <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@(_report is null)" @onclick="TogglePreviewAsync">
+                @(_preview ? "退出预览" : "预览")
+            </button>
+            <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="GoBack">返回列表</button>
+        </div>
+    </div>
+
+    @if (!string.IsNullOrWhiteSpace(_error))
+    {
+        <div class="alert alert-warning">@_error</div>
+    }
+
+    @if (_autoLayout)
+    {
+        <div class="alert alert-info">
+            这张报表还没有画布布局，已按报表名/列自动生成初始布局（标题 + 表格/图表），可直接拖动编辑，改完点「保存画布」。
+        </div>
+    }
+
+    @if (_loading)
+    {
+        <div class="bc-report-empty">正在加载报表…</div>
+    }
+    else if (_report is null)
+    {
+        <div class="bc-report-empty">没有找到编码为 @Code 的报表。</div>
+    }
+    else
+    {
+        <div class="bc-design-body">
+            <aside class="bc-design-palette">
+                <div class="bc-design-section">组件库</div>
+                @foreach (var type in ReportCanvasSpec.Types)
+                {
+                    <button type="button"
+                            class="bc-design-add"
+                            disabled="@_preview"
+                            @onclick="() => AddComponent(type)">
+                        + @ReportCanvasSpec.TypeName(type)
+                    </button>
+                }
+
+                <div class="bc-design-section">画布</div>
+                <label class="bc-design-field">
+                    <span>宽</span>
+                    <input type="number" min="320" max="4000" step="10" @bind="_spec!.Canvas.Width" />
+                </label>
+                <label class="bc-design-field">
+                    <span>高</span>
+                    <input type="number" min="200" max="4000" step="10" @bind="_spec!.Canvas.Height" />
+                </label>
+                <label class="bc-design-field">
+                    <span>栅格</span>
+                    <input type="number" min="1" max="40" @bind="_spec!.Canvas.Grid" />
+                </label>
+
+                <div class="bc-design-section">图层（@(_spec?.Components.Count ?? 0)）</div>
+                <div class="bc-design-layers">
+                    @foreach (var item in Layers)
+                    {
+                        <button type="button"
+                                class="bc-design-layer @(item.Id == SelectedId ? "is-active" : null)"
+                                @onclick="() => Select(item.Id)">
+                            @ReportCanvasSpec.TypeName(item.Type)
+                            <span class="bc-design-layer-id">@item.Id</span>
+                        </button>
+                    }
+                </div>
+            </aside>
+
+            <section class="bc-design-stage">
+                <ReportCanvas Spec="_spec"
+                              Result="_result"
+                              Values="_values"
+                              DesignMode="@(!_preview)"
+                              SelectedId="@SelectedId"
+                              OnSelect="Select"
+                              OnDragStart="StartDrag"
+                              OnDragging="Drag"
+                              OnDragEnd="EndDrag" />
+            </section>
+
+            <aside class="bc-design-props">
+                @if (Selected is null)
+                {
+                    <div class="bc-design-section">属性</div>
+                    <p class="bc-muted">在画布上点选一个组件后在这里改位置、尺寸与内容。</p>
+                }
+                else
+                {
+                    <div class="bc-design-section">@ReportCanvasSpec.TypeName(Selected.Type)</div>
+                    <div class="bc-design-grid2">
+                        <label class="bc-design-field"><span>X</span><input type="number" @bind="Selected!.X" /></label>
+                        <label class="bc-design-field"><span>Y</span><input type="number" @bind="Selected!.Y" /></label>
+                        <label class="bc-design-field"><span>宽</span><input type="number" min="20" @bind="Selected!.W" /></label>
+                        <label class="bc-design-field"><span>高</span><input type="number" min="12" @bind="Selected!.H" /></label>
+                    </div>
+
+                    <label class="bc-design-field bc-design-field-col">
+                        <span>层级</span>
+                        <input type="number" @bind="Selected!.Z" />
+                    </label>
+
+                    @if (Selected.Type is "text" or "param")
+                    {
+                        <label class="bc-design-field bc-design-field-col">
+                            <span>@(Selected.Type == "param" ? "参数名" : "文本内容")</span>
+                            <textarea rows="3" @bind="Selected!.Props.Text"></textarea>
+                        </label>
+                    }
+
+                    @if (Selected.Type == "param")
+                    {
+                        <label class="bc-design-field bc-design-field-col">
+                            <span>参数选项（逗号分隔，仅预览用）</span>
+                            <input type="text" placeholder="可选" @bind="ParamOptionsText" />
+                        </label>
+                    }
+
+                    @if (Selected.Type == "image")
+                    {
+                        <label class="bc-design-field bc-design-field-col">
+                            <span>图片地址</span>
+                            <input type="text" placeholder="https://… 或 /api/file/stream?fileKey=…" @bind="Selected!.Props.Url" />
+                        </label>
+                    }
+
+                    @if (Selected.Type == "chart")
+                    {
+                        <label class="bc-design-field">
+                            <span>图表类型</span>
+                            <select @bind="Selected!.Props.ChartType">
+                                <option value="bar">柱状图</option>
+                                <option value="line">折线图</option>
+                                <option value="pie">饼图</option>
+                            </select>
+                        </label>
+                        <label class="bc-design-field bc-design-field-col">
+                            <span>标题</span>
+                            <input type="text" @bind="Selected!.Props.Title" />
+                        </label>
+                        <label class="bc-design-field bc-design-field-col">
+                            <span>分类列（留空取第一列）</span>
+                            <input type="text" @bind="Selected!.Props.LabelField" />
+                        </label>
+                        <label class="bc-design-field bc-design-field-col">
+                            <span>数值列（留空取第一个数值列）</span>
+                            <input type="text" @bind="Selected!.Props.ValueField" />
+                        </label>
+                    }
+
+                    <div class="bc-design-grid2">
+                        <label class="bc-design-field"><span>字号</span><input type="number" min="8" max="72" @bind="Selected!.Props.FontSize" /></label>
+                        <label class="bc-design-field">
+                            <span>对齐</span>
+                            <select @bind="Selected!.Props.Align">
+                                <option value="left">左</option>
+                                <option value="center">中</option>
+                                <option value="right">右</option>
+                            </select>
+                        </label>
+                    </div>
+                    <label class="bc-design-check">
+                        <input type="checkbox" @bind="Selected!.Props.Bold" />
+                        加粗
+                    </label>
+
+                    <div class="bc-design-actions">
+                        <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => Duplicate(Selected)">复制</button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => MoveLayer(1)">置顶</button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="() => MoveLayer(-1)">置底</button>
+                        <button type="button" class="btn btn-sm btn-outline-danger" @onclick="DeleteSelected">删除</button>
+                    </div>
+                }
+            </aside>
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter] public string Code { get; set; } = string.Empty;
+
+    private SysReportOutDto? _report;
+    private ReportCanvasSpec? _spec;
+    private ReportRunResult? _result;
+    private Dictionary<string, string?> _values = new(StringComparer.OrdinalIgnoreCase);
+    private bool _loading;
+    private bool _saving;
+    private bool _preview;
+    private string? _error;
+    private string? _loadedCode;
+    private bool _autoLayout;
+
+    private string Title => (_report?.Name ?? "报表设计") + " - 报表设计";
+
+    private string? SelectedId;
+    private ReportCanvasItem? Selected;
+    private ReportCanvasDragStart? _dragStart;
+    private int _origX;
+    private int _origY;
+    private int _origW;
+    private int _origH;
+
+    private IEnumerable<ReportCanvasItem> Layers
+        => (_spec?.Components ?? []).OrderByDescending(v => v.Z);
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (string.Equals(_loadedCode, Code, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        _loadedCode = Code;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        _error = null;
+        _report = null;
+        _spec = null;
+        _autoLayout = false;
+        SelectedId = null;
+        Selected = null;
+        try
+        {
+            var response = await Api.PostAsync<SysReportOutDto>("/api/SysReport/GetByCode", new { code = Code });
+            if (!response.Succeeded || response.Data is null)
+            {
+                _error = response.Message ?? $"没有找到编码为 {Code} 的报表。";
+                return;
+            }
+
+            _report = response.Data;
+            _spec = ReportCanvasSpec.Parse(_report.CanvasDef);
+
+            // 没有画布（老报表只存了表格/图表布局，或种子数据损坏）时不能让设计器一片空白：
+            // 按报表名与布局类型生成一个能马上拖动/保存的初始布局。
+            if (_spec.Components.Count == 0)
+            {
+                _spec = BuildDefaultSpec(_report);
+                _autoLayout = true;
+            }
+
+            _values = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+            if (_spec.Components.Count > 0)
+            {
+                SelectedId = _spec.Components[0].Id;
+                Selected = _spec.Components[0];
+            }
+        }
+        catch (Exception ex)
+        {
+            _error = $"加载报表失败：{ex.Message}";
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    /// <summary>把「表格」布局转成一张初始画布（标题 + 主体表格），用户进来就能拖。</summary>
+    private static ReportCanvasSpec BuildDefaultSpec(SysReportOutDto report)
+    {
+        var spec = new ReportCanvasSpec();
+
+        var title = spec.Add("text", 24, 16);
+        title.W = 520;
+        title.H = 44;
+        title.Props.Text = report.Name;
+        title.Props.FontSize = 24;
+        title.Props.Bold = true;
+
+        // 布局只剩「表格 / 看板」两种，初始主体固定是表格组件（图表布局已取消，没有图表主体了）。
+        var main = spec.Add("table", 24, 76);
+        main.W = 952;
+        main.H = 480;
+
+        return spec;
+    }
+
+    private void AddComponent(string type)
+    {
+        if (_spec is null || _preview)
+        {
+            return;
+        }
+
+        var item = _spec.Add(type);
+        SelectedId = item.Id;
+        Selected = item;
+    }
+
+    private void Select(string? id)
+    {
+        SelectedId = id;
+        Selected = _spec?.Find(id);
+        if (Selected is not null && Selected.Type == "param" && Selected.Props.Text is not null)
+        {
+            _values[Selected.Props.Text] = _values.TryGetValue(Selected.Props.Text, out var value) ? value : string.Empty;
+        }
+    }
+
+    private string? ParamOptionsText
+    {
+        get => Selected?.Props.Text is null ? null : _values.TryGetValue(Selected.Props.Text, out var value) ? value : null;
+        set
+        {
+            if (Selected?.Props.Text is not null)
+            {
+                _values[Selected.Props.Text] = value;
+            }
+        }
+    }
+
+    private void StartDrag(ReportCanvasDragStart start)
+    {
+        if (_preview || _spec is null)
+        {
+            return;
+        }
+
+        var item = _spec.Find(start.Id);
+        if (item is null)
+        {
+            return;
+        }
+
+        SelectedId = item.Id;
+        Selected = item;
+        _dragStart = start;
+        _origX = item.X;
+        _origY = item.Y;
+        _origW = item.W;
+        _origH = item.H;
+    }
+
+    private void Drag(ReportCanvasDragArgs args)
+    {
+        if (_dragStart is null || _spec is null)
+        {
+            return;
+        }
+
+        var item = _spec.Find(_dragStart.Id);
+        if (item is null)
+        {
+            return;
+        }
+
+        var grid = Math.Max(_spec.Canvas.Grid, 1);
+        var dx = args.ClientX - _dragStart.ClientX;
+        var dy = args.ClientY - _dragStart.ClientY;
+        if (string.Equals(_dragStart.Mode, "resize", StringComparison.OrdinalIgnoreCase))
+        {
+            item.W = Snap(Math.Max(40, _origW + dx), grid);
+            item.H = Snap(Math.Max(24, _origH + dy), grid);
+        }
+        else
+        {
+            item.X = Snap(Math.Max(0, _origX + dx), grid);
+            item.Y = Snap(Math.Max(0, _origY + dy), grid);
+        }
+    }
+
+    private void EndDrag() => _dragStart = null;
+
+    private void Duplicate(ReportCanvasItem? item)
+    {
+        if (_spec is null || item is null || _preview)
+        {
+            return;
+        }
+
+        var copy = new ReportCanvasItem
+        {
+            Id = "c" + Guid.NewGuid().ToString("N")[..8],
+            Type = item.Type,
+            X = item.X + 16,
+            Y = item.Y + 16,
+            W = item.W,
+            H = item.H,
+            Z = _spec.Components.Count == 0 ? 1 : _spec.Components.Max(v => v.Z) + 1,
+            Props = JsonSerializer.Deserialize<ReportCanvasProps>(JsonSerializer.Serialize(item.Props)) ?? new()
+        };
+        _spec.Components.Add(copy);
+        SelectedId = copy.Id;
+        Selected = copy;
+    }
+
+    private void MoveLayer(int direction)
+    {
+        if (Selected is null || _spec is null)
+        {
+            return;
+        }
+
+        _spec.Move(Selected.Id, direction);
+        StateHasChanged();
+    }
+
+    private void DeleteSelected()
+    {
+        if (_spec is null || _preview || string.IsNullOrWhiteSpace(SelectedId))
+        {
+            return;
+        }
+
+        _spec.Remove(SelectedId);
+        SelectedId = null;
+        Selected = null;
+    }
+
+    private void GoBack()
+    {
+        var platform = Nav.Uri.Contains("/plat/", StringComparison.OrdinalIgnoreCase);
+        Nav.NavigateTo(platform ? "/admin/plat/report" : "/admin/sys/report");
+    }
+
+    private async Task TogglePreviewAsync()
+    {
+        _preview = !_preview;
+        if (!_preview)
+        {
+            return;
+        }
+
+        try
+        {
+            var response = await Api.PostAsync<ReportRunResult>("/api/SysReport/RunByCode", new
+            {
+                code = Code,
+                all = true,
+                pageIndex = 1,
+                pageSize = 500
+            });
+            if (response.Succeeded && response.Data is not null)
+            {
+                _result = response.Data;
+                if (!_result.Ok)
+                {
+                    Toast.Danger(_result.Message ?? "预览运行失败。");
+                }
+            }
+            else
+            {
+                Toast.Danger(response.Message ?? "预览运行失败。");
+            }
+        }
+        catch (Exception ex)
+        {
+            Toast.Danger($"预览运行失败：{ex.Message}");
+        }
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_report is null || _spec is null || _saving)
+        {
+            return;
+        }
+
+        _saving = true;
+        try
+        {
+            var response = await Api.PostAsync<System.Text.Json.JsonElement>("/api/SysReport/Upd", new
+            {
+                id = _report.Id,
+                layoutMode = (int)BaseCore.DBCore.Model.ReportLayoutModeEnum.Canvas,
+                canvasDef = _spec.ToJson()
+            });
+            if (response.Succeeded)
+            {
+                _report.LayoutMode = (int)BaseCore.DBCore.Model.ReportLayoutModeEnum.Canvas;
+                _report.CanvasDef = _spec.ToJson();
+                Toast.Success("画布已保存。");
+            }
+            else
+            {
+                Toast.Danger(response.Message ?? "保存失败。");
+            }
+        }
+        catch (Exception ex)
+        {
+            Toast.Danger($"保存失败：{ex.Message}");
+        }
+        finally
+        {
+            _saving = false;
+            StateHasChanged();
+        }
+    }
+
+    private static int Snap(double value, int grid)
+    {
+        var snapped = Math.Round(value / grid, MidpointRounding.AwayFromZero) * grid;
+        return (int)Math.Max(0, snapped);
+    }
+}

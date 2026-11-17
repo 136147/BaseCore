@@ -1,0 +1,2361 @@
+@page "/admin/report/view/{Code}"
+@page "/admin/plat/report/view/{Code}"
+@using System.Globalization
+@using System.Text.Json
+@using BaseCore.DBCore.Model
+@using BaseCore.Admin.Infrastructure
+@inject UiApiClient Api
+@inject UiSessionAccessor SessionAccessor
+@inject UiPermissionService Permissions
+@inject NavigationManager Nav
+@inject IJSRuntime JS
+@inject IConfiguration Configuration
+@inject UiDictCache Dicts
+
+@*
+    报表运行页：发布到菜单后的落地页，只有报表编码（没有主键）。
+    同一个文件承载两个路由：租户 /admin/report/view/{Code}，平台 /admin/plat/report/view/{Code}。
+    数据一律走 HTTP 接口（/api/SysReport/RunByCode|RunByCodeCrossTenant），与平台/租户身份一致。
+*@
+<PageTitle>@(_report?.Name ?? "报表")</PageTitle>
+
+<div class="bc-page bc-report-page">
+    @* 页头与「用户管理」基础网格保持同一套骨架（.bc-page-head + 标题 + 说明浮层 + 右侧按钮），
+       运行页看起来就是一张普通的查询网格，而不是另一个独立系统。 *@
+    <div class="bc-page-head">
+        <div class="bc-page-titles">
+            <h2>@(_report?.Name ?? _code ?? "报表")</h2>
+            <InfoHint Text="@ReportHint" />
+        </div>
+        <div class="bc-page-actions">
+            <button type="button" class="btn btn-primary" disabled="@_running" @onclick="RunAsync">
+                @(_running ? "查询中…" : "查询")
+            </button>
+            <button type="button" class="btn btn-outline-secondary" disabled="@(_running || _result is null)" @onclick="ExportAsync">
+                导出 Excel
+            </button>
+            <button type="button" class="btn btn-outline-secondary" disabled="@(_running || _result is null)" @onclick="ExportPdfAsync">
+                导出 PDF
+            </button>
+            <button type="button" class="btn btn-outline-secondary" disabled="@(_result is null)" @onclick="ToggleColumnPanel">
+                列设置
+            </button>
+            <button type="button" class="btn btn-outline-secondary" disabled="@(_running || _result is null)" @onclick="PrintAsync">
+                打印
+            </button>
+            <button type="button" class="btn btn-outline-secondary" disabled="@(_running || _result is null)" @onclick="PrintTemplateAsync">
+                打印模板
+            </button>
+            <button type="button" class="btn btn-outline-secondary" disabled="@(_report is null)" @onclick="OpenScreenAsync">
+                大屏
+            </button>
+            @if (_canDesign)
+            {
+                <button type="button" class="btn btn-outline-secondary" @onclick="DesignAsync">
+                    设计
+                </button>
+            }
+        </div>
+    </div>
+
+    @if (_loadError is not null)
+    {
+        <div class="alert alert-danger" role="alert">@_loadError</div>
+    }
+
+    @if (_paramDefs.Count > 0 || HasQuickQueryColumns)
+    {
+        @* 参数区 + 快捷查询列做成同一条工具条（.bc-toolbar + 标签/控件成对）：
+           报表自己配的查询字段与「列设置 → 快捷查询」勾出来的列并排放，不再分成两行 *@
+        <div class="bc-toolbar bc-report-params">
+            @foreach (var def in _paramDefs)
+            {
+                @if (IsRangeEnd(def))
+                {
+                    @* 区间结束参数不单独占一格，跟在开始参数的控件里 *@
+                    continue;
+                }
+
+                <label class="bc-report-param">
+                    <span class="bc-report-param-label">
+                        @(string.IsNullOrWhiteSpace(def.Label) ? def.Name : def.Label)
+                        @if (def.Required)
+                        {
+                            <em class="bc-report-required">*</em>
+                        }
+                    </span>
+                    @if (IsDateRange(def))
+                    {
+                        @* 日期区间：一个范围预设（默认近 7 天）带出起止日期，也能手工改成具体某天 *@
+                        <span class="bc-report-range">
+                            <select class="form-control form-control-sm"
+                                    title="时间范围：选预设后自动填起止日期，也可以直接改下面的日期"
+                                    value="@ParamRangeOf(def)"
+                                    @onchange="e => OnParamRangeChanged(def, e.Value?.ToString())">
+                                @foreach (var option in UiDateRange.Options)
+                                {
+                                    <option value="@option.Key">@option.Value</option>
+                                }
+                            </select>
+                            @if (ParamRangeOf(def) == UiDateRange.Month)
+                            {
+                                <input type="month" class="form-control form-control-sm"
+                                       title="选择月份"
+                                       value="@ParamMonthOf(def)"
+                                       @onchange="e => OnParamMonthChanged(def, e.Value?.ToString())" />
+                            }
+                            <input type="date" class="form-control form-control-sm"
+                                   title="@(string.IsNullOrWhiteSpace(def.Label) ? def.Name : def.Label) 开始"
+                                   value="@ValueOf(def.Name)"
+                                   @onchange="e => SetValue(def.Name, e.Value?.ToString())" />
+                            <span class="bc-muted">~</span>
+                            <input type="date" class="form-control form-control-sm"
+                                   title="@(string.IsNullOrWhiteSpace(def.Label) ? def.Name : def.Label) 结束"
+                                   value="@ValueOf(def.EndName)"
+                                   @onchange="e => SetValue(def.EndName, e.Value?.ToString())" />
+                        </span>
+                    }
+                    else
+                    {
+                        @ParamInput(def)
+                    }
+                </label>
+            }
+            @if (_canCrossTenant && _report?.CrossTenant == true)
+            {
+                <label class="bc-report-param bc-report-cross">
+                    <span class="bc-report-param-label">跨租户范围</span>
+                    <span class="bc-report-cross-box">
+                        <input type="checkbox" checked="@_crossTenant" @onchange="OnCrossTenantChanged" />
+                        <input type="text"
+                               class="form-control form-control-sm"
+                               placeholder="租户编码，逗号分隔（留空=当前租户）"
+                               disabled="@(!_crossTenant)"
+                               value="@_tenantCodes"
+                               @onchange="e => SetTenantCodes(e.Value?.ToString())" />
+                    </span>
+                </label>
+            }
+            @* 「列设置 → 快捷查询」勾出来的列：与上面的报表参数并排在同一条工具条里 *@
+            @if (_result is not null)
+            {
+                foreach (var index in VisibleColumnIndexes)
+                {
+                    var quickColumn = _result.Columns[index];
+                    if (!IsQuickQueryColumn(quickColumn.Field))
+                    {
+                        continue;
+                    }
+
+                    <label class="bc-report-param">
+                        <span class="bc-report-param-label">@ColumnLabelOf(quickColumn)</span>
+                        <ReportFilterControl Field="@quickColumn.Field"
+                                             Mode="@QueryModeOf(quickColumn.Field)"
+                                             Label="@ColumnLabelOf(quickColumn)"
+                                             Options="@OptionsOf(quickColumn.Field)"
+                                             Value="@FilterOf(quickColumn.Field)"
+                                             Value2="@FilterToOf(quickColumn.Field)"
+                                             ValueChanged="v => SetFilterValueAsync(quickColumn.Field, v, false)"
+                                             Value2Changed="v => SetFilterValueAsync(quickColumn.Field, v, true)"
+                                             Clear="() => ClearFilterAsync(quickColumn.Field)"
+                                             KeyDown="OnFilterKeyDown" />
+                    </label>
+                }
+            }
+        </div>
+    }
+
+    @if (_runError is not null)
+    {
+        <div class="alert alert-danger" role="alert">@_runError</div>
+    }
+
+    @if (!string.IsNullOrWhiteSpace(_printMessage))
+    {
+        <div class="alert alert-success" role="status">@_printMessage</div>
+    }
+
+    @if (_result is not null && _result.Ok)
+    {
+        @* 行数 / 耗时 / 租户范围挪到表格底部的分页条里（与翻页按钮同一行，用户要求「放到分页控件」） *@
+            @* 排序/筛选提示固定占一行（没有条件时也留空位）：这几条只在点表头排序、
+               填查询行之后才出现，如果按需渲染会让 meta 多出一行，把下面 flex 的网格挤矮 —— 表现就是「一点排序网格高度就变」 *@
+            @* 筛选 / 排序提示也挪到分页条里（见下方 .bc-report-pager），网格上方不再留空行 *@
+
+            @* 列设置：与「用户管理」同一套弹窗（.bc-modal + .bc-modal-head/body/foot），
+               查询/导出仍然按整份结果走（隐藏只影响显示，不影响数据）。 *@
+            @if (_showColumnPanel)
+            {
+                <div class="bc-modal-mask">
+                    <div class="bc-modal bc-column-modal" @onclick:stopPropagation="true">
+                        <div class="bc-modal-head">
+                            <h3>列设置</h3>
+                            <button type="button" class="btn btn-sm btn-link" @onclick="ToggleColumnPanel">×</button>
+                        </div>
+                        <div class="bc-modal-body">
+                            <p class="bc-muted bc-column-tip">
+                                勾选要显示的列；「列查询」= 表头下面那一行给这一列一个查询控件（控件类型来自设计向导：文本 / 数字区间 / 下拉 / 日期区间），
+                                「快捷查询」= 网格上方那条里给这一列一个控件；两种都一样：填了条件回车（或停顿一下）就带条件重新查库。
+                                ↑↓ 调整列顺序。设置与筛选条件按报表记住，切到别的页签再回来不会重置。
+                            </p>
+                            <div class="bc-report-columns-list">
+                                @foreach (var field in OrderedColumnFields)
+                                {
+                                    var column = _result.Columns.FirstOrDefault(v => string.Equals(v.Field, field, StringComparison.OrdinalIgnoreCase));
+                                    if (column is null)
+                                    {
+                                        continue;
+                                    }
+
+                                    <div class="bc-report-column-row">
+                                        <label class="bc-checkbox">
+                                            <input type="checkbox"
+                                                   checked="@(!_hiddenColumns.Contains(column.Field))"
+                                                   @onchange="e => ToggleColumn(column.Field, e.Value)" />
+                                            <span>@ColumnLabelOf(column)</span>
+                                        </label>
+                                        <label class="bc-checkbox bc-checkbox-quick" title="在表头下的查询行里给这一列一个查询控件（类型按设计向导里配的来）">
+                                            <input type="checkbox"
+                                                   checked="@IsQuickColumn(column.Field)"
+                                                   @onchange="e => ToggleQuickColumn(column.Field, e.Value)" />
+                                            <span>列查询</span>
+                                        </label>
+                                        <label class="bc-checkbox bc-checkbox-quick" title="在网格上方那条快捷查询里给这一列一个控件">
+                                            <input type="checkbox"
+                                                   checked="@IsQuickQueryColumn(column.Field)"
+                                                   @onchange="e => ToggleQuickQueryColumn(column.Field, e.Value)" />
+                                            <span>快捷查询</span>
+                                        </label>
+                                        <label class="bc-report-column-select" title="查询控件的类型：文本 / 数字区间 / 下拉 / 日期 / 日期区间">
+                                            <span>类型</span>
+                                            <select class="form-control form-control-sm"
+                                                    value="@QueryModeOf(column.Field)"
+                                                    disabled="@(!_canDesign)"
+                                                    @onchange="e => SetQueryModeAsync(column.Field, e.Value?.ToString())">
+                                                @foreach (var item in QueryModeItems)
+                                                {
+                                                    <option value="@item.Key">@item.Label</option>
+                                                }
+                                            </select>
+                                        </label>
+                                        <label class="bc-report-column-select" title="显示格式：数字可用 n0/n2/c2/p1，日期可用 yyyy-MM-dd 这类 .NET 格式串">
+                                            <span>格式</span>
+                                            <select class="form-control form-control-sm"
+                                                    value="@(FormatOf(column.Field))"
+                                                    disabled="@(!_canDesign)"
+                                                    @onchange="e => SetColumnFormatAsync(column.Field, e.Value?.ToString())">
+                                                @foreach (var item in FormatItems)
+                                                {
+                                                    <option value="@item.Key">@item.Label</option>
+                                                }
+                                            </select>
+                                        </label>
+                                        <span class="bc-report-column-move">
+                                            <button type="button" class="btn btn-sm btn-link" title="上移" disabled="@(OrderedColumnFields[0] == field)" @onclick="() => MoveColumn(column.Field, -1)">↑</button>
+                                            <button type="button" class="btn btn-sm btn-link" title="下移" disabled="@(OrderedColumnFields[^1] == field)" @onclick="() => MoveColumn(column.Field, 1)">↓</button>
+                                        </span>
+                                    </div>
+                                }
+                            </div>
+                        </div>
+                        <div class="bc-modal-foot">
+                            <button type="button" class="btn btn-sm btn-link" @onclick="ShowAllColumns">全选</button>
+                            <button type="button" class="btn btn-sm btn-link" @onclick="ResetColumns">恢复默认</button>
+                            <button type="button" class="btn btn-sm btn-primary" @onclick="ToggleColumnPanel">完成</button>
+                        </div>
+                    </div>
+                </div>
+            }
+
+            @if (_report?.LayoutMode == (int)BaseCore.DBCore.Model.ReportLayoutModeEnum.Canvas && _canvas is not null)
+            {
+                <div class="bc-report-canvas-card">
+                    <ReportCanvas Spec="_canvas" Result="_result" ItemResults="_itemResults" Values="_values" />
+                </div>
+            }
+
+            @if (_chart is not null && ChartPoints.Count > 0)
+            {
+                <div class="bc-report-chart">
+                    @if (!string.IsNullOrWhiteSpace(_chart.Title))
+                    {
+                        <div class="bc-report-chart-title">@_chart.Title</div>
+                    }
+                    @ChartSvg()
+                </div>
+            }
+
+            <div class="bc-table-wrap">
+                <table class="table table-sm table-hover bc-table">
+                    <thead>
+                        <tr>
+                            @foreach (var index in VisibleColumnIndexes)
+                            {
+                                var column = _result.Columns[index];
+                                var sorted = IsSorted(column.Field);
+                                <th class="@(column.IsNumeric ? "bc-num" : null) @(sorted ? "bc-sorted" : null)"
+                                    title="点击按「@ColumnLabelOf(column)」@(sorted && !_sortDescending ? "降序" : "升序")排列"
+                                    @onclick="() => SortByAsync(column.Field)">
+                                    <span>@ColumnLabelOf(column)</span>
+                                    @* 箭头始终占位（未排序时只是不可见）：只在排序时插入会让表头行高变化，整个网格的高度跟着跳 *@
+                                    <span class="bc-sort-arrow @(sorted ? null : "bc-sort-arrow-idle")">@(sorted && _sortDescending ? "↓" : "↑")</span>
+                                </th>
+                            }
+                        </tr>
+                        @* 列查询行：与基础网格同一个类名（.bc-filter-row）；勾了「列查询」的列按设计向导里配的控件类型给控件，
+                           条件交给服务端（RunByCode 的 Filters / FilterItems → WHERE），不是筛当前页 *@
+                        <tr class="bc-filter-row">
+                            @foreach (var index in VisibleColumnIndexes)
+                            {
+                                var column = _result.Columns[index];
+                                <th>
+                                    @if (IsQuickColumn(column.Field))
+                                    {
+                                        @* 框内 × 清这一列的条件：区间两侧一起清，点一下只清本列并立刻重查 *@
+                                        <ReportFilterControl Field="@column.Field"
+                                                             Mode="@QueryModeOf(column.Field)"
+                                                             Label="@ColumnLabelOf(column)"
+                                                             Options="@OptionsOf(column.Field)"
+                                                             Value="@FilterOf(column.Field)"
+                                                             Value2="@FilterToOf(column.Field)"
+                                                             ValueChanged="v => SetFilterValueAsync(column.Field, v, false)"
+                                                             Value2Changed="v => SetFilterValueAsync(column.Field, v, true)"
+                                                             Clear="() => ClearFilterAsync(column.Field)"
+                                                             KeyDown="OnFilterKeyDown" />
+                                    }
+                                </th>
+                            }
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @if (_result.Rows.Count == 0)
+                        {
+                            <tr>
+                                <td colspan="@Math.Max(1, VisibleColumnIndexes.Count)" class="bc-report-empty">没有符合条件的数据</td>
+                            </tr>
+                        }
+                        else
+                        {
+                            @foreach (var row in _result.Rows)
+                            {
+                                <tr>
+                                    @foreach (var index in VisibleColumnIndexes)
+                                    {
+                                        <td class="@(_result.Columns[index].IsNumeric ? "bc-num" : null)">@CellText(row, index, _result.Columns[index])</td>
+                                    }
+                                </tr>
+                            }
+                        }
+                    </tbody>
+                </table>
+            </div>
+
+            @* 分页与基础网格同款（.bc-pager）：左边是行数 / 耗时 / 租户范围（原来在网格上方单占一行），
+               右边是上一页 / 第 N 页 / 下一页与每页条数 *@
+            <div class="bc-pager bc-report-pager">
+                <span class="bc-report-meta">
+                    <span>共 <b>@_result.Total</b> 行</span>
+                    <span>耗时 @_result.ElapsedMs ms</span>
+                    @if (_result.Truncated)
+                    {
+                        <span class="bc-report-warn">已达数据集行数上限，结果已截断</span>
+                    }
+                    @if (!string.IsNullOrWhiteSpace(_tenantFilterText))
+                    {
+                        <span>租户范围：@_tenantFilterText</span>
+                    }
+                    <span class="bc-report-meta-state">
+                        @if (ActiveFilters.Count > 0)
+                        {
+                            <span class="bc-report-filter-hint">
+                                已按 <b>@ActiveFilters.Count</b> 列筛选
+                                <button type="button" class="btn btn-sm btn-link" @onclick="ClearFiltersAsync">清除筛选</button>
+                            </span>
+                        }
+                        @if (!string.IsNullOrWhiteSpace(_sortField))
+                        {
+                            <span class="bc-muted">
+                                排序：@ColumnLabelOf(_sortField) @(_sortDescending ? "降序" : "升序")
+                                <button type="button" class="btn btn-sm btn-link" @onclick="ClearSortAsync">恢复原顺序</button>
+                            </span>
+                        }
+                    </span>
+                </span>
+                <span class="bc-report-pager-btns">
+                    <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@(_running || _pageIndex <= 1)" @onclick="PrevPageAsync">上一页</button>
+                    <span class="bc-muted">第 @_pageIndex 页</span>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@(_running || !HasNextPage)" @onclick="NextPageAsync">下一页</button>
+                    <span class="bc-muted">每页 @Math.Max(1, _result.PageSize) 条</span>
+                </span>
+            </div>
+    }
+    else if (_result is not null)
+    {
+        <div class="bc-report-empty">@(string.IsNullOrWhiteSpace(_result.Message) ? "查询没有返回结果。" : _result.Message)</div>
+    }
+</div>
+
+@code {
+    [Parameter] public string? Code { get; set; }
+
+    private string? _code;
+    private SysReportOutDto? _report;
+    private ReportRunResult? _result;
+
+    /// <summary>画布控件按数据集编码各取一份结果（键为空串时用 _result）</summary>
+    private Dictionary<string, ReportRunResult?> _itemResults = [];
+    private List<ReportParamDef> _paramDefs = [];
+    private readonly Dictionary<string, string?> _values = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>日期区间参数当前选中的范围预设（参数名 → UiDateRange 编码）</summary>
+    private readonly Dictionary<string, string> _paramRanges = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>「某月」预设选中的月份（参数名 → yyyy-MM）</summary>
+    private readonly Dictionary<string, string> _paramMonths = new(StringComparer.OrdinalIgnoreCase);
+    private ChartSpec? _chart;
+    private ReportCanvasSpec? _canvas;
+    private string? _loadError;
+    private string? _runError;
+    private string? _printMessage;
+    private bool _running;
+    /// <summary>查询进行中又有新条件：等这轮结束后补查一次（条件改了不能按旧结果收场）</summary>
+    private bool _runPending;
+    private bool _loaded;
+    private int _pageIndex = 1;
+    private int _pageSize;
+    private bool _isPlatform;
+    private bool _canCrossTenant;
+    private bool _canDesign;
+    private bool _crossTenant;
+    private string _tenantCodes = string.Empty;
+    private string? _tenantFilterText;
+
+    /// <summary>列设置里被隐藏的列（按结果列字段名），只影响显示，不影响查询/导出</summary>
+    private readonly HashSet<string> _hiddenColumns = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>列的显示顺序（结果列字段名）；结果里新出现的列自动追加到末尾</summary>
+    private readonly List<string> _columnOrder = [];
+
+    /// <summary>报表列定义（设计向导里配的列规格：标题/格式/列查询控件/候选/快捷查询），按字段名索引</summary>
+    private readonly Dictionary<string, ReportColumnDef> _columnDefs = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>列查询（表头下面那一行）：勾了的列按列定义里的控件类型给查询控件</summary>
+    private readonly HashSet<string> _queryColumns = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>是否已经确定过列查询列；false = 默认所有列都能列查询</summary>
+    private bool _queryConfigured;
+
+    /// <summary>快捷查询（网格上方那条）：勾了的列在工具条里给一个控件</summary>
+    private readonly HashSet<string> _quickQueryColumns = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>是否已经确定过快查列；false = 默认没有（向导里勾过的会自动进来）</summary>
+    private bool _quickQueryConfigured;
+
+    /// <summary>区间条件的终点（起点存在 <see cref="_filters"/> 里，老的偏好照样能直接读）</summary>
+    private readonly Dictionary<string, string?> _filterTos = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>下拉列的候选（值 → 显示名）：来自列定义里的数据字典编码或手填的「值=显示名」</summary>
+    private readonly Dictionary<string, List<KeyValuePair<string, string>>> _queryOptions = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// 列筛选条件（结果列字段名 → 关键字）。随请求发给服务端、由报表运行逻辑拼进 SQL 的 WHERE，
+    /// 所以翻页、导出、打印看到的都是同一份「筛选后的结果」，而不是把当前页再筛一遍。
+    /// </summary>
+    private readonly Dictionary<string, string?> _filters = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>排序列（结果列字段名）与方向：同样是服务端排序，翻页不丢顺序</summary>
+    private string? _sortField;
+    private bool _sortDescending;
+
+    /// <summary>快捷查询输入的防抖令牌：连续敲字只发最后一次查询</summary>
+    private CancellationTokenSource? _filterCts;
+
+    /// <summary>列设置面板是否展开</summary>
+    private bool _showColumnPanel;
+
+    /// <summary>页头「!」浮层里的说明：类别/数据集/编码 + 一句话用法（与基础网格的 Description 同位）</summary>
+    private string ReportHint
+    {
+        get
+        {
+            var parts = new List<string>();
+            if (!string.IsNullOrWhiteSpace(_report?.Category))
+            {
+                parts.Add(_report!.Category!);
+            }
+
+            if (!string.IsNullOrWhiteSpace(_report?.DatasetName))
+            {
+                parts.Add("数据集 " + _report!.DatasetName);
+            }
+
+            if (!string.IsNullOrWhiteSpace(_code))
+            {
+                parts.Add("编码 " + _code);
+            }
+
+            parts.Add("改参数就自动重新查库（也可以点「查询」）；表头下的查询行、表头排序都会带条件重新查库，导出/打印按当前筛选结果走");
+            return string.Join(" · ", parts);
+        }
+    }
+
+    /// <summary>当前生效的列筛选（只留非空关键字），发给服务端的 Filters（文本列走这里，等价于「包含」）</summary>
+    private Dictionary<string, string?> ActiveFilters
+    {
+        get
+        {
+            var filters = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+            foreach (var pair in _filters)
+            {
+                if (!string.IsNullOrWhiteSpace(pair.Value) && QueryModeOf(pair.Key) == "text")
+                {
+                    filters[pair.Key] = pair.Value!.Trim();
+                }
+            }
+
+            return filters;
+        }
+    }
+
+    /// <summary>
+    /// 当前生效的结构化列条件（数字区间 / 下拉等值 / 日期区间），发给服务端的 FilterItems；
+    /// 与 <see cref="ActiveFilters"/> 一起按 AND 生效。
+    /// </summary>
+    private List<ReportFilterItem> ActiveFilterItems
+    {
+        get
+        {
+            var items = new List<ReportFilterItem>();
+            var names = new HashSet<string>(_filters.Keys, StringComparer.OrdinalIgnoreCase);
+            foreach (var name in _filterTos.Keys)
+            {
+                names.Add(name);
+            }
+
+            foreach (var name in names)
+            {
+                var value = FilterOf(name);
+                var to = FilterToOf(name);
+                if (string.IsNullOrWhiteSpace(value) && string.IsNullOrWhiteSpace(to))
+                {
+                    continue;
+                }
+
+                switch (QueryModeOf(name))
+                {
+                    case "number":
+                        items.Add(new ReportFilterItem { Field = name, Operator = "numBetween", Value = value, Value2 = to });
+                        break;
+
+                    case "select":
+                        items.Add(new ReportFilterItem { Field = name, Operator = "eq", Value = value });
+                        break;
+
+                    case "date":
+                    case "dateRange":
+                        items.Add(new ReportFilterItem { Field = name, Operator = "between", Value = value, Value2 = to });
+                        break;
+
+                    default:
+                        // text 走 Filters（老口径「包含」），不重复发
+                        break;
+                }
+            }
+
+            return items;
+        }
+    }
+
+
+    /// <summary>列设置里按「记住的顺序 + 结果列」排好的全部字段（含隐藏列）</summary>
+    private IReadOnlyList<string> OrderedColumnFields
+    {
+        get
+        {
+            if (_result is null)
+            {
+                return [];
+            }
+
+            var fields = new List<string>(_result.Columns.Count);
+            foreach (var candidate in _columnOrder)
+            {
+                if (fields.Any(v => string.Equals(v, candidate, StringComparison.OrdinalIgnoreCase)))
+                {
+                    continue;
+                }
+
+                if (_result.Columns.Any(column => string.Equals(column.Field, candidate, StringComparison.OrdinalIgnoreCase)))
+                {
+                    fields.Add(candidate);
+                }
+            }
+
+            foreach (var column in _result.Columns)
+            {
+                if (!fields.Any(v => string.Equals(v, column.Field, StringComparison.OrdinalIgnoreCase)))
+                {
+                    fields.Add(column.Field);
+                }
+            }
+
+            return fields;
+        }
+    }
+
+    /// <summary>当前显示的列下标（按记住的列顺序，跳过隐藏列）</summary>
+    private IReadOnlyList<int> VisibleColumnIndexes => _result is null
+        ? []
+        : OrderedColumnFields
+            .Where(candidate => !_hiddenColumns.Contains(candidate))
+            .Select(candidate => _result.Columns.FindIndex(column => string.Equals(column.Field, candidate, StringComparison.OrdinalIgnoreCase)))
+            .Where(index => index >= 0)
+            .ToList();
+
+    private static string ColumnLabelOf(ReportColumnOutDto column)
+        => string.IsNullOrWhiteSpace(column.Label) ? column.Field : column.Label!;
+
+    private string ColumnLabelOf(string? field)
+    {
+        if (_result is null || string.IsNullOrWhiteSpace(field))
+        {
+            return field ?? string.Empty;
+        }
+
+        var column = _result.Columns.FirstOrDefault(v => string.Equals(v.Field, field, StringComparison.OrdinalIgnoreCase));
+        return column is null ? field : ColumnLabelOf(column);
+    }
+
+    /// <summary>列查询（表头行）里的列：默认所有列都给，用户勾过就按勾的来</summary>
+    private bool IsQuickColumn(string field) => !_queryConfigured || _queryColumns.Contains(field);
+
+    /// <summary>快捷查询（上方条）里的列：默认没有，向导里勾了「快捷查询」的自动进来</summary>
+    private bool IsQuickQueryColumn(string field) => _quickQueryColumns.Contains(field);
+
+    /// <summary>有没有勾了「快捷查询」的可见列（决定网格上方那条工具条要不要画）</summary>
+    private bool HasQuickQueryColumns => _result is not null
+        && VisibleColumnIndexes.Any(index => IsQuickQueryColumn(_result.Columns[index].Field));
+
+    /// <summary>列定义的查询控件类型：text / number / select / date / dateRange（没配向导 = text）</summary>
+    private string QueryModeOf(string field)
+        => _columnDefs.TryGetValue(field, out var def) && !string.IsNullOrWhiteSpace(def.QueryMode)
+            ? def.QueryMode!.Trim().ToLowerInvariant()
+            : "text";
+
+    /// <summary>下拉列的候选项（字典优先，其次手填的「值=显示名」）</summary>
+    private IReadOnlyList<KeyValuePair<string, string>> OptionsOf(string field)
+        => _queryOptions.TryGetValue(field, out var options) ? options : [];
+
+    /// <summary>查询控件类型的可选项（写回列定义的 QueryMode）</summary>
+    private static readonly (string Key, string Label)[] QueryModeItems =
+    [
+        ("text", "文本"),
+        ("number", "数字区间"),
+        ("select", "下拉"),
+        ("date", "日期"),
+        ("dateRange", "日期区间")
+    ];
+
+    /// <summary>显示格式的可选项（写回列定义的 Format，空串 = 按类型默认）</summary>
+    private static readonly (string Key, string Label)[] FormatItems =
+    [
+        ("", "默认"),
+        ("n0", "整数"),
+        ("n2", "两位小数"),
+        ("c2", "金额"),
+        ("p1", "百分比"),
+        ("yyyy-MM-dd", "日期"),
+        ("yyyy-MM-dd HH:mm:ss", "日期时间"),
+        ("HH:mm:ss", "时间")
+    ];
+
+    private string FormatOf(string field)
+        => _columnDefs.TryGetValue(field, out var def) && !string.IsNullOrWhiteSpace(def.Format)
+            ? def.Format!
+            : string.Empty;
+
+    /// <summary>拿列定义，没有就按当前结果列建一个（向导没配过列定义的报表也能在这里改）</summary>
+    private ReportColumnDef EnsureColumnDef(string field)
+    {
+        if (_columnDefs.TryGetValue(field, out var def))
+        {
+            return def;
+        }
+
+        var column = _result?.Columns.FirstOrDefault(v => string.Equals(v.Field, field, StringComparison.OrdinalIgnoreCase));
+        def = new ReportColumnDef
+        {
+            Field = field,
+            Label = column is null ? field : ColumnLabelOf(column),
+            Format = column?.Format,
+            Visible = true,
+            Quick = true
+        };
+        _columnDefs[field] = def;
+        return def;
+    }
+
+    /// <summary>改某一列的查询控件类型：写回列定义后重新查询（表头行要换控件）</summary>
+    private async Task SetQueryModeAsync(string field, string? mode)
+    {
+        var def = EnsureColumnDef(field);
+        def.QueryMode = string.IsNullOrWhiteSpace(mode) ? "text" : mode;
+        await SaveColumnDefsAsync();
+        await RunFilteredAsync(0);
+    }
+
+    /// <summary>改某一列的显示格式：格式化在前端做，改完重画即可（列定义同时落库）</summary>
+    private async Task SetColumnFormatAsync(string field, string? format)
+    {
+        var def = EnsureColumnDef(field);
+        def.Format = string.IsNullOrWhiteSpace(format) ? null : format;
+        var column = _result?.Columns.FirstOrDefault(v => string.Equals(v.Field, field, StringComparison.OrdinalIgnoreCase));
+        if (column is not null)
+        {
+            column.Format = def.Format;
+        }
+
+        await SaveColumnDefsAsync();
+        StateHasChanged();
+    }
+
+    /// <summary>
+    /// 把列定义（顺序 / 查询控件 / 格式）存回报表。走的是既有的 /api/SysReport/Upd：
+    /// 服务端 UpdCheckBeforeAsync 会用库里现值补齐没传的字段，所以这里只提交渲染相关的几项。
+    /// </summary>
+    private async Task SaveColumnDefsAsync()
+    {
+        if (_report is null)
+        {
+            return;
+        }
+
+        if (!_canDesign)
+        {
+            _runError = "没有修改报表配置的权限（需要 sys_report:upd），列设置只能存在本机。";
+            return;
+        }
+
+        var ordered = new List<ReportColumnDef>();
+        foreach (var field in OrderedColumnFields)
+        {
+            if (ordered.Any(v => string.Equals(v.Field, field, StringComparison.OrdinalIgnoreCase)))
+            {
+                continue;
+            }
+
+            var column = _result?.Columns.FirstOrDefault(v => string.Equals(v.Field, field, StringComparison.OrdinalIgnoreCase));
+            ordered.Add(EnsureColumnDef(column?.Field ?? field));
+        }
+
+        // 结果里暂时没有、但用户改过的列也一起带上，别把配置丢了
+        foreach (var pair in _columnDefs)
+        {
+            if (!ordered.Any(v => string.Equals(v.Field, pair.Key, StringComparison.OrdinalIgnoreCase)))
+            {
+                ordered.Add(pair.Value);
+            }
+        }
+
+        var json = JsonSerializer.Serialize(ordered, JsonOptions);
+        var response = await Api.PostAsync<JsonElement>("/api/SysReport/Upd", new Dictionary<string, object?>
+        {
+            ["id"] = _report.Id,
+            ["code"] = _report.Code,
+            ["name"] = _report.Name,
+            ["category"] = _report.Category,
+            ["layoutMode"] = _report.LayoutMode,
+            ["columnDef"] = json
+        });
+
+        if (!response.Succeeded)
+        {
+            _runError = string.IsNullOrWhiteSpace(response.Message) ? "保存列设置失败。" : response.Message;
+            return;
+        }
+
+        _report.ColumnDef = json;
+        await LoadColumnDefsAsync();
+    }
+
+    private string FilterOf(string field)
+        => _filters.TryGetValue(field, out var value) ? value ?? string.Empty : string.Empty;
+
+    /// <summary>区间条件的终点（数字/日期列）</summary>
+    private string FilterToOf(string field)
+        => _filterTos.TryGetValue(field, out var value) ? value ?? string.Empty : string.Empty;
+
+    private bool IsSorted(string field)
+        => !string.IsNullOrWhiteSpace(_sortField) && string.Equals(_sortField, field, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>列值变化：更新条件后防抖 400ms 再带条件重新查库（回到第一页）</summary>
+    private async Task OnFilterInput(string field, string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            _filters.Remove(field);
+        }
+        else
+        {
+            _filters[field] = value;
+        }
+
+        await RunFilteredAsync(400);
+    }
+
+    /// <summary>回车：不等防抖，立刻带条件查库</summary>
+    private async Task OnFilterKeyDown(KeyboardEventArgs args)
+    {
+        if (!string.Equals(args.Key, "Enter", StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        await RunFilteredAsync(0);
+    }
+
+    private async Task RunFilteredAsync(int delayMilliseconds)
+    {
+        _filterCts?.Cancel();
+        _filterCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _filterCts = cts;
+        try
+        {
+            if (delayMilliseconds > 0)
+            {
+                await Task.Delay(delayMilliseconds, cts.Token);
+            }
+        }
+        catch (TaskCanceledException)
+        {
+            return;
+        }
+
+        if (cts.IsCancellationRequested)
+        {
+            return;
+        }
+
+        // 上一次查询还在跑就等它结束：RunAsync 在 _running 时直接 return，不等就会把旧结果当成新条件的
+        await WaitForIdleAsync();
+        if (cts.IsCancellationRequested)
+        {
+            return;
+        }
+
+        _pageIndex = 1;
+        await RunAsync();
+        await SavePrefsAsync();
+    }
+
+    /// <summary>等上一次查询结束（最多 8 秒，超时也照发，避免查询异常时把界面卡死）</summary>
+    private async Task WaitForIdleAsync()
+    {
+        for (var waited = 0; _running && waited < 8000; waited += 100)
+        {
+            await Task.Delay(100);
+        }
+    }
+
+    /// <summary>
+    /// 参数（日期区间 / 月份 / 下拉 / 文本框 / 跨租户）改了就自动查库，不用再点「查询」。
+    /// 与查询行走同一个防抖源，连续改几次只发最后一次。
+    /// </summary>
+    private Task AutoRunAsync() => RunFilteredAsync(300);
+
+    /// <summary>只清某一列的查询条件（查询控件里那个 ×），区间两侧一起清，清完立刻重查</summary>
+    private async Task ClearFilterAsync(string field)
+    {
+        var removed = _filters.Remove(field);
+        removed |= _filterTos.Remove(field);
+        if (!removed)
+        {
+            return;
+        }
+
+        _pageIndex = 1;
+        await RunAsync();
+        await SavePrefsAsync();
+    }
+
+    /// <summary>列查询 / 快捷查询控件改值：更新条件后防抖 400ms 再带条件重新查库</summary>
+    private async Task SetFilterValueAsync(string field, string? value, bool isRangeEnd)
+    {
+        var target = isRangeEnd ? _filterTos : _filters;
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            target.Remove(field);
+        }
+        else
+        {
+            target[field] = value;
+        }
+
+        await RunFilteredAsync(400);
+    }
+
+    /// <summary>解析报表列定义，并准备好下拉候选（字典编码 → 选项；手填的「值=显示名」直接拆）</summary>
+    private async Task LoadColumnDefsAsync()
+    {
+        _columnDefs.Clear();
+        _queryOptions.Clear();
+
+        if (!string.IsNullOrWhiteSpace(_report?.ColumnDef))
+        {
+            try
+            {
+                foreach (var def in JsonSerializer.Deserialize<List<ReportColumnDef>>(_report!.ColumnDef!, JsonOptions) ?? [])
+                {
+                    if (!string.IsNullOrWhiteSpace(def.Field))
+                    {
+                        _columnDefs[def.Field] = def;
+                    }
+                }
+            }
+            catch
+            {
+                // 列定义坏了不影响取数：按「没有向导配置」处理（全部列当文本列）
+            }
+        }
+
+        var dictCodes = _columnDefs.Values
+            .Where(def => string.Equals(def.QueryMode?.Trim(), "select", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(def.DictCode))
+            .Select(def => def.DictCode)
+            .Distinct()
+            .ToList();
+        if (dictCodes.Count > 0)
+        {
+            await Dicts.PrefetchAsync(dictCodes);
+        }
+
+        foreach (var def in _columnDefs.Values)
+        {
+            if (!string.Equals(QueryModeOf(def.Field), "select", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var options = new List<KeyValuePair<string, string>>();
+            if (!string.IsNullOrWhiteSpace(def.DictCode))
+            {
+                options.AddRange(Dicts.Get(def.DictCode));
+            }
+
+            if (options.Count == 0 && !string.IsNullOrWhiteSpace(def.QueryOptions))
+            {
+                foreach (var item in def.QueryOptions.Split([',', '，', '\n', '\r', ';', '；'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    var index = item.IndexOf('=');
+                    options.Add(index > 0
+                        ? new KeyValuePair<string, string>(item[..index].Trim(), item[(index + 1)..].Trim())
+                        : new KeyValuePair<string, string>(item, item));
+                }
+            }
+
+            if (options.Count > 0)
+            {
+                _queryOptions[def.Field] = options;
+            }
+        }
+    }
+
+    /// <summary>按报表列定义里的「快捷查询」把上方条默认勾上（用户自己勾过的以偏好为准）</summary>
+    private void ApplyQuickQueryFromColumnDefs()
+    {
+        if (_quickQueryConfigured)
+        {
+            return;
+        }
+
+        _quickQueryColumns.Clear();
+        foreach (var def in _columnDefs.Values)
+        {
+            if (def.QuickQuery)
+            {
+                _quickQueryColumns.Add(def.Field);
+            }
+        }
+    }
+
+    /// <summary>
+    /// 按报表列定义里的「列查询」把表头行默认勾上（用户自己勾过的以偏好为准）。
+    /// 向导里全开等于没配置（默认就是全开），全关属于没意义的配置，也按全开处理。
+    /// </summary>
+    private void ApplyQueryColumnsFromColumnDefs()
+    {
+        if (_queryConfigured || _columnDefs.Count == 0)
+        {
+            return;
+        }
+
+        var enabled = _columnDefs.Values.Where(def => def.Quick).Select(def => def.Field).ToList();
+        if (enabled.Count == 0 || enabled.Count == _columnDefs.Count)
+        {
+            return;
+        }
+
+        _queryColumns.Clear();
+        foreach (var field in enabled)
+        {
+            _queryColumns.Add(field);
+        }
+
+        _queryConfigured = true;
+    }
+
+    private static Dictionary<string, object> FilterClearAttributes(string field)
+        => new() { ["data-report-filter-clear"] = field };
+
+    private async Task ClearFiltersAsync()
+    {
+        if (_filters.Count == 0)
+        {
+            return;
+        }
+
+        _filters.Clear();
+        _pageIndex = 1;
+        await RunAsync();
+        await SavePrefsAsync();
+    }
+
+    /// <summary>点表头：升序 → 降序 → 取消（与基础网格的表头排序同一套手感）</summary>
+    private async Task SortByAsync(string field)
+    {
+        if (IsSorted(field))
+        {
+            if (_sortDescending)
+            {
+                _sortField = null;
+                _sortDescending = false;
+            }
+            else
+            {
+                _sortDescending = true;
+            }
+        }
+        else
+        {
+            _sortField = field;
+            _sortDescending = false;
+        }
+
+        _pageIndex = 1;
+        await RunAsync();
+        await SavePrefsAsync();
+    }
+
+    private async Task ClearSortAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_sortField))
+        {
+            return;
+        }
+
+        _sortField = null;
+        _sortDescending = false;
+        _pageIndex = 1;
+        await RunAsync();
+        await SavePrefsAsync();
+    }
+
+    private void ToggleColumnPanel() => _showColumnPanel = !_showColumnPanel;
+
+    /// <summary>勾选/取消某一列（隐藏列不显示，但它的筛选条件仍然生效）</summary>
+    private void ToggleColumn(string field, object? checkedValue)
+    {
+        if (AsBool(checkedValue))
+        {
+            _hiddenColumns.Remove(field);
+        }
+        else
+        {
+            _hiddenColumns.Add(field);
+        }
+
+        _ = SavePrefsAsync();
+    }
+
+    /// <summary>勾/不勾「列查询」：决定表头下面那一行有没有这一列的查询控件，不动已经填好的条件</summary>
+    private void ToggleQuickColumn(string field, object? checkedValue)
+    {
+        _queryConfigured = true;
+        if (AsBool(checkedValue))
+        {
+            _queryColumns.Add(field);
+        }
+        else
+        {
+            _queryColumns.Remove(field);
+        }
+
+        _ = SavePrefsAsync();
+    }
+
+    /// <summary>勾/不勾「快捷查询」：决定网格上方那条里有没有这一列的控件，不动已经填好的条件</summary>
+    private void ToggleQuickQueryColumn(string field, object? checkedValue)
+    {
+        _quickQueryConfigured = true;
+        if (AsBool(checkedValue))
+        {
+            _quickQueryColumns.Add(field);
+        }
+        else
+        {
+            _quickQueryColumns.Remove(field);
+        }
+
+        _ = SavePrefsAsync();
+    }
+
+    private void MoveColumn(string field, int offset)
+    {
+        var fields = OrderedColumnFields.ToList();
+        var from = fields.FindIndex(v => string.Equals(v, field, StringComparison.OrdinalIgnoreCase));
+        var to = from + offset;
+        if (from < 0 || to < 0 || to >= fields.Count)
+        {
+            return;
+        }
+
+        (fields[from], fields[to]) = (fields[to], fields[from]);
+        _columnOrder.Clear();
+        _columnOrder.AddRange(fields);
+        _ = SavePrefsAsync();
+    }
+
+    private void ShowAllColumns() => _hiddenColumns.Clear();
+
+    /// <summary>恢复默认：全部列显示、按结果列原顺序、列查询全开、快捷查询按报表列定义（已经填好的查询条件不动）</summary>
+    private void ResetColumns()
+    {
+        _hiddenColumns.Clear();
+        _columnOrder.Clear();
+        _queryColumns.Clear();
+        _queryConfigured = false;
+        _quickQueryColumns.Clear();
+        _quickQueryConfigured = false;
+        ApplyQuickQueryFromColumnDefs();
+        _ = SavePrefsAsync();
+    }
+
+    // Blazor 的 change 事件对 checkbox 给 bool；JSON 往返场景可能给字符串，两种都认
+    private static bool AsBool(object? checkedValue) => checkedValue switch
+    {
+        bool flag => flag,
+        null => false,
+        _ => bool.TryParse(checkedValue.ToString(), out var parsed) && parsed
+    };
+
+    /// <summary>偏好按报表编码分开存（localStorage）：切到别的页签再回来，设置与条件都还在</summary>
+    private string PrefKey => "bc.report.pref." + (_code ?? string.Empty);
+
+    private static readonly System.Text.Json.JsonSerializerOptions PrefJson = new()
+    {
+        PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true
+    };
+
+    private sealed class ReportPrefs
+    {
+        public List<string>? Order { get; set; }
+
+        public List<string>? Hidden { get; set; }
+
+        public List<string>? Quick { get; set; }
+
+        public bool QuickConfigured { get; set; }
+
+        /// <summary>列查询（表头行）勾过的列；老偏好里这个信息存在 Quick 上，读的时候兼容</summary>
+        public List<string>? Query { get; set; }
+
+        public bool QueryConfigured { get; set; }
+
+        /// <summary>快捷查询（上方条）勾过的列</summary>
+        public List<string>? QuickBar { get; set; }
+
+        public bool QuickBarConfigured { get; set; }
+
+        /// <summary>区间条件的终点（数字/日期列）</summary>
+        public Dictionary<string, string?>? FilterTos { get; set; }
+
+        public Dictionary<string, string?>? Filters { get; set; }
+
+        public string? SortField { get; set; }
+
+        public bool SortDescending { get; set; }
+
+        public Dictionary<string, string?>? ParamValues { get; set; }
+
+        public Dictionary<string, string>? ParamRanges { get; set; }
+
+        public Dictionary<string, string>? ParamMonths { get; set; }
+    }
+
+    private async Task LoadPrefsAsync()
+    {
+        try
+        {
+            var json = await JS.InvokeAsync<string?>("bcReportView.readPref", PrefKey);
+            if (string.IsNullOrWhiteSpace(json))
+            {
+                return;
+            }
+
+            var prefs = System.Text.Json.JsonSerializer.Deserialize<ReportPrefs>(json, PrefJson);
+            if (prefs is null)
+            {
+                return;
+            }
+
+            _columnOrder.Clear();
+            _columnOrder.AddRange(prefs.Order ?? []);
+            _hiddenColumns.Clear();
+            foreach (var field in prefs.Hidden ?? [])
+            {
+                if (!string.IsNullOrWhiteSpace(field))
+                {
+                    _hiddenColumns.Add(field);
+                }
+            }
+
+            _queryColumns.Clear();
+            // 老偏好里「快捷查询」控制的是表头行，按列查询读；新区分的快捷查询条是 QuickBar
+            foreach (var field in prefs.Query ?? prefs.Quick ?? [])
+            {
+                if (!string.IsNullOrWhiteSpace(field))
+                {
+                    _queryColumns.Add(field);
+                }
+            }
+
+            _queryConfigured = prefs.QueryConfigured || prefs.QuickConfigured;
+
+            _quickQueryColumns.Clear();
+            foreach (var field in prefs.QuickBar ?? [])
+            {
+                if (!string.IsNullOrWhiteSpace(field))
+                {
+                    _quickQueryColumns.Add(field);
+                }
+            }
+
+            _quickQueryConfigured = prefs.QuickBarConfigured;
+
+            _filterTos.Clear();
+            foreach (var pair in prefs.FilterTos ?? [])
+            {
+                if (!string.IsNullOrWhiteSpace(pair.Value))
+                {
+                    _filterTos[pair.Key] = pair.Value;
+                }
+            }
+
+            _filters.Clear();
+            foreach (var pair in prefs.Filters ?? [])
+            {
+                if (!string.IsNullOrWhiteSpace(pair.Value))
+                {
+                    _filters[pair.Key] = pair.Value;
+                }
+            }
+
+            _sortField = prefs.SortField;
+            _sortDescending = prefs.SortDescending;
+
+            // 参数值只认这份报表当前声明的参数：报表改过参数定义后，遗留的键直接丢掉
+            foreach (var pair in prefs.ParamValues ?? [])
+            {
+                if (_paramDefs.Any(def => string.Equals(def.Name, pair.Key, StringComparison.OrdinalIgnoreCase)))
+                {
+                    _values[pair.Key] = pair.Value;
+                }
+            }
+
+            _paramRanges.Clear();
+            foreach (var pair in prefs.ParamRanges ?? [])
+            {
+                _paramRanges[pair.Key] = pair.Value;
+            }
+
+            _paramMonths.Clear();
+            foreach (var pair in prefs.ParamMonths ?? [])
+            {
+                _paramMonths[pair.Key] = pair.Value;
+            }
+        }
+        catch
+        {
+            // 偏好内容坏了不影响取数：按默认值走
+        }
+    }
+
+    private async Task SavePrefsAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_code))
+        {
+            return;
+        }
+
+        try
+        {
+            var prefs = new ReportPrefs
+            {
+                Order = [.. _columnOrder],
+                Hidden = [.. _hiddenColumns],
+                Quick = [.. _queryColumns],
+                QuickConfigured = _queryConfigured,
+                Query = [.. _queryColumns],
+                QueryConfigured = _queryConfigured,
+                QuickBar = [.. _quickQueryColumns],
+                QuickBarConfigured = _quickQueryConfigured,
+                FilterTos = new Dictionary<string, string?>(_filterTos),
+                Filters = ActiveFilters,
+                SortField = _sortField,
+                SortDescending = _sortDescending,
+                ParamValues = new Dictionary<string, string?>(_values),
+                ParamRanges = new Dictionary<string, string>(_paramRanges),
+                ParamMonths = new Dictionary<string, string>(_paramMonths)
+            };
+            var json = System.Text.Json.JsonSerializer.Serialize(prefs, PrefJson);
+            await JS.InvokeVoidAsync("bcReportView.writePref", PrefKey, json);
+        }
+        catch
+        {
+            // 存偏好失败不算错误：本次会话里照旧用内存里的设置
+        }
+    }
+
+    /// <summary>结果列可能变了（数据集改了 SQL）：把记住的顺序对齐成「认识的结果列」</summary>
+    private void NormalizeColumnOrder()
+    {
+        if (_result is null)
+        {
+            return;
+        }
+
+        var fields = OrderedColumnFields;
+        if (fields.Count == _columnOrder.Count && fields.SequenceEqual(_columnOrder, StringComparer.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        _columnOrder.Clear();
+        _columnOrder.AddRange(fields);
+        _ = SavePrefsAsync();
+    }
+
+    private bool HasNextPage => _result is not null && _result.Total > _pageIndex * Math.Max(1, _result.PageSize);
+    private string? TenantFilterText => _tenantFilterText;
+    private List<(string Label, double Value)> ChartPoints { get; } = [];
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (string.Equals(_code, Code, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _code = Code;
+        _loaded = false;
+        _result = null;
+        _chart = null;
+        // 换报表就把上一个报表的列设置/筛选/排序清掉，随后按新报表编码读它自己的偏好
+        _hiddenColumns.Clear();
+        _columnOrder.Clear();
+        _queryColumns.Clear();
+        _queryConfigured = false;
+        _quickQueryColumns.Clear();
+        _quickQueryConfigured = false;
+        _filterTos.Clear();
+        _filters.Clear();
+        _sortField = null;
+        _sortDescending = false;
+        _showColumnPanel = false;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _loadError = null;
+        if (string.IsNullOrWhiteSpace(_code))
+        {
+            _loadError = "缺少报表编码。";
+            return;
+        }
+
+        try
+        {
+            var session = await SessionAccessor.GetAsync();
+            _isPlatform = session?.IsPlatformUser == true;
+            _canCrossTenant = session?.PermissionCodes.Any(x => x.Equals("plat_report:cross_tenant", StringComparison.OrdinalIgnoreCase)) == true;
+            _canDesign = await Permissions.CanAsync("sys_report", "upd");
+
+            var response = await Api.PostAsync<SysReportOutDto>("/api/SysReport/GetByCode", new { code = _code });
+            _report = response.Data;
+            if (_report is null)
+            {
+                _loadError = $"找不到报表「{_code}」，可能已被删除或未发布。";
+                return;
+            }
+
+            _paramDefs = ParseParams(_report.ParamDef);
+            _values.Clear();
+            foreach (var def in _paramDefs)
+            {
+                _values[def.Name] = def.DefaultValue;
+            }
+
+            // 日期区间参数（配了 EndName 的）按默认范围预设填好起止日期，默认近 7 天
+            ApplyParamQuickRanges();
+
+            _chart = ParseChart(_report.ChartDef);
+            _canvas = ReportCanvasSpec.Parse(_report.CanvasDef);
+
+            // 列定义（向导里配的列规格）决定表头查询行用什么控件、上方快捷查询条默认放哪些列
+            await LoadColumnDefsAsync();
+
+            // 这份报表上次用过的参数值/列设置/筛选/排序（localStorage），切页签回来接着用
+            await LoadPrefsAsync();
+            ApplyQueryColumnsFromColumnDefs();
+            ApplyQuickQueryFromColumnDefs();
+            _pageSize = _report.PageSize > 0 ? _report.PageSize : 50;
+            _pageIndex = 1;
+            _loaded = true;
+            await RunAsync();
+        }
+        catch (Exception ex)
+        {
+            _loadError = $"加载报表失败：{ex.Message}";
+        }
+    }
+
+    private void DesignAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_code))
+        {
+            return;
+        }
+
+        var prefix = _isPlatform ? "/admin/plat/report/" : "/admin/report/";
+        Nav.NavigateTo(prefix + "design/" + Uri.EscapeDataString(_code));
+    }
+
+    /// <summary>报表服务地址（大屏由报表服务自己渲染，和打印服务的打开方式一致）。</summary>
+    private string ReportHostBase
+    {
+        get
+        {
+            var configured = Configuration["ReportHost:PublicUrl"];
+            return string.IsNullOrWhiteSpace(configured)
+                ? "http://127.0.0.1:5499"
+                : configured.TrimEnd('/');
+        }
+    }
+
+    /// <summary>
+    /// 大屏：在报表服务（<c>BaseCore.ReportHost</c>）里新标签页打开，不再占用后台页面。
+    /// 令牌走 fragment（不进日志/Referer），和「打印模板」打开打印服务的方式一致。
+    /// JS 里抛出的异常会顺着 JSInterop 冒到服务端并结束整条交互连接（页面上就是「页面发生错误，请刷新重试」），
+    /// 所以这里兜住：打开失败只提示，不能让一个按钮把整个页面打挂。
+    /// </summary>
+    private async Task OpenScreenAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_code))
+        {
+            return;
+        }
+
+        var session = await SessionAccessor.GetAsync();
+        var token = session?.Token;
+        if (string.IsNullOrWhiteSpace(token))
+        {
+            _runError = "登录状态已失效，请重新登录后再打开大屏。";
+            return;
+        }
+
+        var url = ReportHostBase + "/screen/?code=" + Uri.EscapeDataString(_code)
+            + "&embed=1#Token=" + Uri.EscapeDataString(token);
+
+        try
+        {
+            await JS.InvokeVoidAsync("bcOpenUrlInNewTab", url);
+        }
+        catch (JSException ex)
+        {
+            _runError = $"打开大屏窗口失败：{ex.Message}";
+        }
+    }
+
+    private async Task RunAsync()
+    {
+        if (!_loaded)
+        {
+            return;
+        }
+
+        // 正在查的时候又来一次请求（切日期范围、改筛选都可能连着触发）：记一个待办标记，
+        // 等这一轮结束后立刻按最新条件再查一次。以前是直接 return，条件改了却不查库，
+        // 表现就是「切了范围下拉没反应，得手动再点一下日期」。
+        if (_running)
+        {
+            _runPending = true;
+            return;
+        }
+
+        _running = true;
+        _runError = null;
+        try
+        {
+            var request = new ReportRunRequest
+            {
+                Code = _code,
+                Params = new Dictionary<string, string?>(_values),
+                PageIndex = _pageIndex,
+                PageSize = _pageSize,
+                All = false,
+                Filters = ActiveFilters,
+                FilterItems = ActiveFilterItems,
+                OrderBy = _sortField,
+                Descending = _sortDescending
+            };
+
+            var useCross = _crossTenant && _isPlatform;
+            if (useCross)
+            {
+                var tenants = _tenantCodes.Split(new[] { ',', '，', ';', '；', ' ' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                if (tenants.Length == 0)
+                {
+                    _runError = "跨租户查询至少填写一个租户编码。";
+                    return;
+                }
+
+                request.TenantIds = tenants.ToList();
+            }
+
+            var path = useCross ? "/api/SysReport/RunByCodeCrossTenant" : "/api/SysReport/RunByCode";
+            var response = await Api.PostAsync<ReportRunResult>(path, request);
+            _result = response.Data;
+            _tenantFilterText = useCross ? string.Join("、", request.TenantIds ?? []) : null;
+            // 结果列可能变了（数据集改过 SQL）：把记住的列顺序对齐到实际结果列
+            NormalizeColumnOrder();
+            if (_result is not null && !_result.Ok && string.IsNullOrWhiteSpace(_result.Message))
+            {
+                _runError = "查询失败，请检查数据集配置。";
+            }
+
+            BuildChartPoints();
+            await LoadItemResultsAsync();
+        }
+        catch (Exception ex)
+        {
+            _runError = $"查询失败：{ex.Message}";
+        }
+        finally
+        {
+            _running = false;
+            if (_runPending)
+            {
+                _runPending = false;
+                // 期间条件又改过：按最新条件补查一次（不递归太深，只补一轮）
+                _ = InvokeAsync(RunAsync);
+            }
+        }
+    }
+
+    /// <summary>
+    /// 画布上绑了别的数据集（props.datasetCode）的表格/图表，各自取一份结果。
+    /// 不绑的控件继续用报表自身结果（_result），所以这里取不到也不影响页面。
+    /// </summary>
+    private async Task LoadItemResultsAsync()
+    {
+        _itemResults = [];
+        var codes = (_canvas?.Components ?? [])
+            .Select(v => v.Props.DatasetCode)
+            .Where(v => !string.IsNullOrWhiteSpace(v))
+            .Select(v => v!.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (codes.Count == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            var list = await Api.PostAsync<PagedRes<SysReportDatasetOutDto>>(
+                "/api/SysReportDataset/List",
+                new Dictionary<string, object?> { ["pageIndex"] = 1, ["pageSize"] = 200, ["all"] = false });
+            var datasets = list.Data?.Datas ?? [];
+            foreach (var code in codes)
+            {
+                var dataset = datasets.FirstOrDefault(v => string.Equals(v.Code, code, StringComparison.OrdinalIgnoreCase));
+                if (dataset is null)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    var response = await Api.PostAsync<ReportRunResult>(
+                        "/api/SysReportDataset/Test",
+                        new Dictionary<string, object?>
+                        {
+                            ["datasetId"] = dataset.Id,
+                            ["all"] = false,
+                            ["pageIndex"] = 1,
+                            ["pageSize"] = 200
+                        });
+                    _itemResults[code] = response.Data;
+                }
+                catch
+                {
+                    _itemResults[code] = null;
+                }
+            }
+        }
+        catch
+        {
+            // 取数据集清单失败就都回落报表结果，不打断运行页
+        }
+    }
+
+    private async Task PrevPageAsync()
+    {
+        if (_pageIndex <= 1)
+        {
+            return;
+        }
+
+        _pageIndex--;
+        await RunAsync();
+    }
+
+    private async Task NextPageAsync()
+    {
+        if (!HasNextPage)
+        {
+            return;
+        }
+
+        _pageIndex++;
+        await RunAsync();
+    }
+
+    /// <summary>把当前筛选/排序塞进请求体：服务端按它拼 WHERE / ORDER BY，导出与打印自然跟着屏幕走</summary>
+    private void ApplyQueryOptions(Dictionary<string, object?> body)
+    {
+        var filters = ActiveFilters;
+        if (filters.Count > 0)
+        {
+            body["filters"] = filters;
+        }
+
+        var items = ActiveFilterItems;
+        if (items.Count > 0)
+        {
+            body["filterItems"] = items;
+        }
+
+        if (!string.IsNullOrWhiteSpace(_sortField))
+        {
+            body["orderBy"] = _sortField;
+            body["descending"] = _sortDescending;
+        }
+    }
+
+    private async Task ExportAsync()
+    {
+        if (_running)
+        {
+            return;
+        }
+
+        _runError = null;
+        try
+        {
+            var body = new Dictionary<string, object?>
+            {
+                ["code"] = _code,
+                ["params"] = new Dictionary<string, string?>(_values),
+                ["all"] = true
+            };
+            ApplyQueryOptions(body);
+            if (_crossTenant && _isPlatform && !string.IsNullOrWhiteSpace(_tenantCodes))
+            {
+                body["tenantIds"] = _tenantCodes.Split(new[] { ',', '，', ';', '；', ' ' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            }
+
+            var file = await Api.DownloadAsync("/api/SysReport/ExportByCode", body);
+            if (file is null || file.Bytes.Length == 0)
+            {
+                _runError = "导出失败：没有拿到文件内容。";
+                return;
+            }
+
+            var name = file.FileName ?? $"{_code}.xlsx";
+            await JS.InvokeVoidAsync("bcReportView.saveFile", name, file.ContentType ?? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", Convert.ToBase64String(file.Bytes));
+        }
+        catch (Exception ex)
+        {
+            _runError = $"导出失败：{ex.Message}";
+        }
+    }
+
+    private async Task PrintAsync()
+    {
+        if (_result is null)
+        {
+            return;
+        }
+
+        await JS.InvokeVoidAsync("bcReportView.print");
+    }
+
+    private async Task ExportPdfAsync()
+    {
+        if (_running)
+        {
+            return;
+        }
+
+        _runError = null;
+        try
+        {
+            var body = new Dictionary<string, object?>
+            {
+                ["code"] = _code,
+                ["params"] = new Dictionary<string, string?>(_values),
+                ["all"] = true
+            };
+            ApplyQueryOptions(body);
+            if (_crossTenant && _isPlatform && !string.IsNullOrWhiteSpace(_tenantCodes))
+            {
+                body["tenantIds"] = _tenantCodes.Split(new[] { ',', '，', ';', '；', ' ' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            }
+
+            var file = await Api.DownloadAsync("/api/SysReport/ExportPdfByCode", body);
+            if (file is null || file.Bytes.Length == 0)
+            {
+                _runError = "导出 PDF 失败：没有拿到文件内容。";
+                return;
+            }
+
+            var name = file.FileName ?? $"{_code}.pdf";
+            await JS.InvokeVoidAsync("bcReportView.saveFile", name, file.ContentType ?? "application/pdf", Convert.ToBase64String(file.Bytes));
+        }
+        catch (Exception ex)
+        {
+            _runError = $"导出 PDF 失败：{ex.Message}";
+        }
+    }
+
+    private async Task PrintTemplateAsync()
+    {
+        if (_running)
+        {
+            return;
+        }
+
+        _runError = null;
+        _printMessage = null;
+        try
+        {
+            var body = new Dictionary<string, object?>
+            {
+                ["code"] = _code,
+                ["params"] = new Dictionary<string, string?>(_values),
+                ["copies"] = 1
+            };
+            ApplyQueryOptions(body);
+            if (_crossTenant && _isPlatform && !string.IsNullOrWhiteSpace(_tenantCodes))
+            {
+                body["tenantIds"] = _tenantCodes.Split(new[] { ',', '，', ';', '；', ' ' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            }
+
+            var response = await Api.PostAsync<ReportActionResult>("/api/SysReport/PrintByCode", body);
+            var data = response?.Data;
+            if (data is null || !data.Ok)
+            {
+                _runError = data?.Message ?? response?.Message ?? "投递打印任务失败。";
+                return;
+            }
+
+            _printMessage = data.Message;
+        }
+        catch (Exception ex)
+        {
+            _runError = $"投递打印任务失败：{ex.Message}";
+        }
+    }
+
+    private void OnCrossTenantChanged(ChangeEventArgs args)
+    {
+        _crossTenant = args.Value is bool flag && flag;
+        if (!_crossTenant)
+        {
+            _tenantCodes = string.Empty;
+        }
+
+        _ = AutoRunAsync();
+    }
+
+    /// <summary>跨租户编码输入框：改完自动重查</summary>
+    private void SetTenantCodes(string? codes)
+    {
+        _tenantCodes = codes ?? string.Empty;
+        _ = AutoRunAsync();
+    }
+
+    private static List<ReportParamDef> ParseParams(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return [];
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<List<ReportParamDef>>(json, JsonOptions) ?? [];
+        }
+        catch (JsonException)
+        {
+            return [];
+        }
+    }
+
+    private static ChartSpec? ParseChart(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return null;
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<ChartSpec>(json, JsonOptions);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+
+    private static string? CellText(List<object?> row, int index, ReportColumnOutDto column)
+    {
+        if (index >= row.Count)
+        {
+            return string.Empty;
+        }
+
+        var value = row[index];
+        if (value is null)
+        {
+            return string.Empty;
+        }
+
+        if (value is JsonElement element)
+        {
+            return element.ValueKind switch
+            {
+                JsonValueKind.Null or JsonValueKind.Undefined => string.Empty,
+                JsonValueKind.String => element.GetString(),
+                JsonValueKind.Number => element.ToString(),
+                JsonValueKind.True => "是",
+                JsonValueKind.False => "否",
+                _ => element.ToString()
+            };
+        }
+
+        return value switch
+        {
+            bool flag => flag ? "是" : "否",
+            DateTime time => string.IsNullOrWhiteSpace(column.Format) ? time.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) : time.ToString(column.Format, CultureInfo.InvariantCulture),
+            DateTimeOffset time => string.IsNullOrWhiteSpace(column.Format) ? time.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) : time.ToString(column.Format, CultureInfo.InvariantCulture),
+            double number => FormatNumber((decimal)number, column.Format),
+            decimal number => FormatNumber(number, column.Format),
+            float number => FormatNumber((decimal)number, column.Format),
+            _ => Convert.ToString(value, CultureInfo.InvariantCulture)
+        };
+    }
+
+    private static string FormatNumber(decimal value, string? format)
+    {
+        try
+        {
+            return string.IsNullOrWhiteSpace(format)
+                ? value.ToString("0.####", CultureInfo.InvariantCulture)
+                : value.ToString(format, CultureInfo.InvariantCulture);
+        }
+        catch (FormatException)
+        {
+            return value.ToString("0.####", CultureInfo.InvariantCulture);
+        }
+    }
+
+    private static double ToDouble(object? value)
+    {
+        if (value is null)
+        {
+            return 0;
+        }
+
+        if (value is JsonElement element)
+        {
+            if (element.ValueKind == JsonValueKind.Number && element.TryGetDouble(out var number))
+            {
+                return number;
+            }
+
+            if (element.ValueKind == JsonValueKind.String && double.TryParse(element.GetString(), NumberStyles.Any, CultureInfo.InvariantCulture, out var parsed))
+            {
+                return parsed;
+            }
+
+            return 0;
+        }
+
+        return double.TryParse(Convert.ToString(value, CultureInfo.InvariantCulture), NumberStyles.Any, CultureInfo.InvariantCulture, out var result) ? result : 0;
+    }
+
+    private void BuildChartPoints()
+    {
+        ChartPoints.Clear();
+        if (_chart is null || _result is null || !_result.Ok || _result.Columns.Count == 0)
+        {
+            return;
+        }
+
+        var labelIndex = IndexOfField(_chart.LabelField);
+        var valueIndex = IndexOfField(_chart.ValueField);
+        if (valueIndex < 0)
+        {
+            valueIndex = _result.Columns.FindIndex(x => x.IsNumeric);
+            if (valueIndex < 0)
+            {
+                valueIndex = _result.Columns.Count - 1;
+            }
+        }
+
+        if (labelIndex < 0)
+        {
+            labelIndex = valueIndex == 0 ? Math.Min(1, _result.Columns.Count - 1) : 0;
+        }
+
+        foreach (var row in _result.Rows)
+        {
+            var label = CellText(row, labelIndex, _result.Columns[labelIndex]) ?? string.Empty;
+            var value = valueIndex < row.Count ? ToDouble(row[valueIndex]) : 0;
+            ChartPoints.Add((string.IsNullOrWhiteSpace(label) ? "—" : label, value));
+            if (ChartPoints.Count >= 40)
+            {
+                break;
+            }
+        }
+    }
+
+    private int IndexOfField(string? field)
+        => string.IsNullOrWhiteSpace(field)
+            ? -1
+            : _result?.Columns.FindIndex(x => x.Field.Equals(field, StringComparison.OrdinalIgnoreCase)) ?? -1;
+
+    private RenderFragment ChartSvg() => builder =>
+    {
+        var type = (_chart?.Type ?? "bar").Trim().ToLowerInvariant();
+        if (type is "pie" or "doughnut")
+        {
+            BuildPie(builder);
+            return;
+        }
+
+        if (type == "line")
+        {
+            BuildLine(builder);
+            return;
+        }
+
+        BuildBar(builder);
+    };
+
+    private void BuildBar(Microsoft.AspNetCore.Components.Rendering.RenderTreeBuilder builder)
+    {
+        const double width = 680;
+        const double height = 300;
+        const double left = 56;
+        const double bottom = 36;
+        const double top = 16;
+        var max = Math.Max(ChartPoints.Max(x => Math.Abs(x.Value)), 1);
+        var plotWidth = width - left - 16;
+        var plotHeight = height - bottom - top;
+        var step = plotWidth / Math.Max(ChartPoints.Count, 1);
+        var barWidth = Math.Max(6, step * 0.55);
+
+        builder.OpenElement(0, "svg");
+        builder.AddAttribute(1, "viewBox", $"0 0 {width} {height}");
+        builder.AddAttribute(2, "class", "bc-report-svg");
+        builder.AddAttribute(3, "role", "img");
+
+        // 网格线与刻度
+        for (var i = 0; i <= 4; i++)
+        {
+            var y = top + plotHeight * i / 4.0;
+            var value = max * (4 - i) / 4.0;
+            builder.OpenElement(1000 + i * 10, "line");
+            builder.AddAttribute(1001 + i * 10, "x1", left);
+            builder.AddAttribute(1002 + i * 10, "x2", width - 16);
+            builder.AddAttribute(1003 + i * 10, "y1", y);
+            builder.AddAttribute(1004 + i * 10, "y2", y);
+            builder.AddAttribute(1005 + i * 10, "class", "bc-report-grid");
+            builder.CloseElement();
+
+            builder.OpenElement(2000 + i * 10, "text");
+            builder.AddAttribute(2001 + i * 10, "x", left - 8);
+            builder.AddAttribute(2002 + i * 10, "y", y + 4);
+            builder.AddAttribute(2003 + i * 10, "text-anchor", "end");
+            builder.AddAttribute(2004 + i * 10, "class", "bc-report-tick");
+            builder.AddContent(2005 + i * 10, FormatNumber((decimal)value, null));
+            builder.CloseElement();
+        }
+
+        for (var i = 0; i < ChartPoints.Count; i++)
+        {
+            var point = ChartPoints[i];
+            var barHeight = plotHeight * Math.Abs(point.Value) / max;
+            var x = left + step * i + (step - barWidth) / 2;
+            var y = top + plotHeight - barHeight;
+
+            builder.OpenElement(3000 + i * 10, "rect");
+            builder.AddAttribute(3001 + i * 10, "x", x);
+            builder.AddAttribute(3002 + i * 10, "y", y);
+            builder.AddAttribute(3003 + i * 10, "width", barWidth);
+            builder.AddAttribute(3004 + i * 10, "height", Math.Max(barHeight, 1));
+            builder.AddAttribute(3005 + i * 10, "rx", 3);
+            builder.AddAttribute(3006 + i * 10, "class", "bc-report-bar");
+            builder.OpenElement(3007 + i * 10, "title");
+            builder.AddContent(3008 + i * 10, $"{point.Label}：{FormatNumber((decimal)point.Value, null)}");
+            builder.CloseElement();
+            builder.CloseElement();
+
+            builder.OpenElement(4000 + i * 10, "text");
+            builder.AddAttribute(4001 + i * 10, "x", x + barWidth / 2);
+            builder.AddAttribute(4002 + i * 10, "y", height - bottom + 16);
+            builder.AddAttribute(4003 + i * 10, "text-anchor", "middle");
+            builder.AddAttribute(4004 + i * 10, "class", "bc-report-xlabel");
+            builder.AddContent(4005 + i * 10, Trim(point.Label, 8));
+            builder.CloseElement();
+        }
+
+        builder.CloseElement();
+    }
+
+    private void BuildLine(Microsoft.AspNetCore.Components.Rendering.RenderTreeBuilder builder)
+    {
+        const double width = 680;
+        const double height = 300;
+        const double left = 56;
+        const double bottom = 36;
+        const double top = 16;
+        var max = Math.Max(ChartPoints.Max(x => Math.Abs(x.Value)), 1);
+        var plotWidth = width - left - 16;
+        var plotHeight = height - bottom - top;
+        var step = plotWidth / Math.Max(ChartPoints.Count - 1, 1);
+        var points = string.Join(' ', ChartPoints.Select((x, i) => $"{left + step * i:0.##},{top + plotHeight - plotHeight * Math.Abs(x.Value) / max:0.##}"));
+
+        builder.OpenElement(0, "svg");
+        builder.AddAttribute(1, "viewBox", $"0 0 {width} {height}");
+        builder.AddAttribute(2, "class", "bc-report-svg");
+        builder.AddAttribute(3, "role", "img");
+
+        for (var i = 0; i <= 4; i++)
+        {
+            var y = top + plotHeight * i / 4.0;
+            builder.OpenElement(1000 + i * 10, "line");
+            builder.AddAttribute(1001 + i * 10, "x1", left);
+            builder.AddAttribute(1002 + i * 10, "x2", width - 16);
+            builder.AddAttribute(1003 + i * 10, "y1", y);
+            builder.AddAttribute(1004 + i * 10, "y2", y);
+            builder.AddAttribute(1005 + i * 10, "class", "bc-report-grid");
+            builder.CloseElement();
+
+            builder.OpenElement(2000 + i * 10, "text");
+            builder.AddAttribute(2001 + i * 10, "x", left - 8);
+            builder.AddAttribute(2002 + i * 10, "y", y + 4);
+            builder.AddAttribute(2003 + i * 10, "text-anchor", "end");
+            builder.AddAttribute(2004 + i * 10, "class", "bc-report-tick");
+            builder.AddContent(2005 + i * 10, FormatNumber((decimal)(max * (4 - i) / 4.0), null));
+            builder.CloseElement();
+        }
+
+        builder.OpenElement(80, "polyline");
+        builder.AddAttribute(81, "points", points);
+        builder.AddAttribute(82, "fill", "none");
+        builder.AddAttribute(83, "class", "bc-report-line");
+        builder.CloseElement();
+
+        for (var i = 0; i < ChartPoints.Count; i++)
+        {
+            var value = ChartPoints[i].Value;
+            var cx = left + step * i;
+            var cy = top + plotHeight - plotHeight * Math.Abs(value) / max;
+            builder.OpenElement(3000 + i * 10, "circle");
+            builder.AddAttribute(3001 + i * 10, "cx", cx);
+            builder.AddAttribute(3002 + i * 10, "cy", cy);
+            builder.AddAttribute(3003 + i * 10, "r", 3.5);
+            builder.AddAttribute(3004 + i * 10, "class", "bc-report-dot");
+            builder.OpenElement(3005 + i * 10, "title");
+            builder.AddContent(3006 + i * 10, $"{ChartPoints[i].Label}：{FormatNumber((decimal)value, null)}");
+            builder.CloseElement();
+            builder.CloseElement();
+
+            builder.OpenElement(4000 + i * 10, "text");
+            builder.AddAttribute(4001 + i * 10, "x", cx);
+            builder.AddAttribute(4002 + i * 10, "y", height - bottom + 16);
+            builder.AddAttribute(4003 + i * 10, "text-anchor", "middle");
+            builder.AddAttribute(4004 + i * 10, "class", "bc-report-xlabel");
+            builder.AddContent(4005 + i * 10, Trim(ChartPoints[i].Label, 8));
+            builder.CloseElement();
+        }
+
+        builder.CloseElement();
+    }
+
+    private void BuildPie(Microsoft.AspNetCore.Components.Rendering.RenderTreeBuilder builder)
+    {
+        const double size = 300;
+        const double cx = 150;
+        const double cy = 150;
+        const double radius = 104;
+        var total = ChartPoints.Sum(x => Math.Abs(x.Value));
+        if (total <= 0)
+        {
+            total = 1;
+        }
+
+        builder.OpenElement(0, "svg");
+        builder.AddAttribute(1, "viewBox", $"0 0 {size} {size}");
+        builder.AddAttribute(2, "class", "bc-report-svg bc-report-svg-pie");
+        builder.AddAttribute(3, "role", "img");
+
+        var angle = -Math.PI / 2;
+        string[] colors = ["#2563eb", "#0ea5e9", "#10b981", "#f59e0b", "#ef4444", "#8b5cf6", "#14b8a6", "#f97316"];
+
+        for (var i = 0; i < ChartPoints.Count; i++)
+        {
+            var value = Math.Abs(ChartPoints[i].Value);
+            if (value <= 0)
+            {
+                continue;
+            }
+
+            var sweep = value / total * Math.PI * 2;
+            var x1 = cx + radius * Math.Cos(angle);
+            var y1 = cy + radius * Math.Sin(angle);
+            var endAngle = angle + sweep;
+            var x2 = cx + radius * Math.Cos(endAngle);
+            var y2 = cy + radius * Math.Sin(endAngle);
+            var largeArc = sweep > Math.PI ? 1 : 0;
+            var path = $"M {cx:0.##} {cy:0.##} L {x1:0.##} {y1:0.##} A {radius:0.##} {radius:0.##} 0 {largeArc} 1 {x2:0.##} {y2:0.##} Z";
+
+            builder.OpenElement(10 + i * 10, "path");
+            builder.AddAttribute(11 + i * 10, "d", path);
+            builder.AddAttribute(12 + i * 10, "fill", colors[i % colors.Length]);
+            builder.AddAttribute(13 + i * 10, "class", "bc-report-slice");
+            builder.OpenElement(14 + i * 10, "title");
+            builder.AddContent(15 + i * 10, $"{ChartPoints[i].Label}：{FormatNumber((decimal)ChartPoints[i].Value, null)}");
+            builder.CloseElement();
+            builder.CloseElement();
+
+            angle = endAngle;
+        }
+
+        builder.CloseElement();
+    }
+
+    private static string Trim(string value, int max)
+        => value.Length <= max ? value : value[..(max - 1)] + "…";
+
+    /// <summary>参数当前值（Trim 后用于控件回显）</summary>
+    private string? ValueOf(string? name)
+        => name is not null && _values.TryGetValue(name, out var value) ? value : null;
+
+    /// <summary>这是一个「日期区间」的开始参数：配了 EndName 且类型是日期/日期时间</summary>
+    private static bool IsDateRange(ReportParamDef def)
+        => !string.IsNullOrWhiteSpace(def.EndName)
+           && (def.Type == (int)ReportParamTypeEnum.Date || def.Type == (int)ReportParamTypeEnum.DateTime);
+
+    /// <summary>这个参数是别的区间参数的结束参数（不单独渲染一格）</summary>
+    private bool IsRangeEnd(ReportParamDef def)
+        => _paramDefs.Any(x => !string.IsNullOrWhiteSpace(x.EndName)
+                               && string.Equals(x.EndName, def.Name, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>区间默认范围：ParamDef.QuickRange 优先，配了 EndName 默认「近 7 天」</summary>
+    private static string DefaultParamRange(ReportParamDef def)
+    {
+        if (!string.IsNullOrWhiteSpace(def.QuickRange))
+        {
+            return UiDateRange.Normalize(def.QuickRange);
+        }
+
+        return string.IsNullOrWhiteSpace(def.EndName) ? UiDateRange.None : UiDateRange.Last7;
+    }
+
+    /// <summary>区间参数当前选中的范围（没选过就是 ParamDef 的默认值）</summary>
+    private string ParamRangeOf(ReportParamDef def)
+        => _paramRanges.TryGetValue(def.Name, out var code) ? UiDateRange.Normalize(code) : DefaultParamRange(def);
+
+    /// <summary>「某月」当前月份，没选过就是当月</summary>
+    private string ParamMonthOf(ReportParamDef def)
+        => _paramMonths.TryGetValue(def.Name, out var month) && !string.IsNullOrWhiteSpace(month)
+            ? month
+            : DateTime.Today.ToString("yyyy-MM");
+
+    /// <summary>
+    /// 加载报表后按默认范围预设填好所有区间参数的起止值。
+    /// 只填配了 EndName 的（普通日期参数仍用 ParamDef.DefaultValue，不替用户做主）。
+    /// </summary>
+    private void ApplyParamQuickRanges()
+    {
+        _paramRanges.Clear();
+        foreach (var def in _paramDefs.Where(IsDateRange))
+        {
+            var code = DefaultParamRange(def);
+            _paramRanges[def.Name] = code;
+            FillRange(def, code);
+        }
+    }
+
+    /// <summary>区间预设变化：重新算起止日期（「无」= 清空两侧，让用户自己填），然后立刻按新区间查一次</summary>
+    private async Task OnParamRangeChanged(ReportParamDef def, string? code)
+    {
+        var normalized = UiDateRange.Normalize(code);
+        _paramRanges[def.Name] = normalized;
+        FillRange(def, normalized);
+        StateHasChanged();
+        await SavePrefsAsync();
+        // 不走 300ms 防抖：切范围是「一次决定」，用户预期是马上换数据
+        await RunFilteredAsync(0);
+    }
+
+    /// <summary>「某月」换月份</summary>
+    private async Task OnParamMonthChanged(ReportParamDef def, string? month)
+    {
+        _paramMonths[def.Name] = month ?? string.Empty;
+        _paramRanges[def.Name] = UiDateRange.Month;
+        FillRange(def, UiDateRange.Month);
+        StateHasChanged();
+        await SavePrefsAsync();
+        await RunFilteredAsync(0);
+    }
+
+    /// <summary>把范围算出来的起止日期写进两个参数值（结束日期按「含当天」由 SQL 侧决定口径）</summary>
+    private void FillRange(ReportParamDef def, string code)
+    {
+        if (string.IsNullOrWhiteSpace(def.EndName))
+        {
+            return;
+        }
+
+        if (UiDateRange.Normalize(code) == UiDateRange.None)
+        {
+            _values[def.Name] = null;
+            _values[def.EndName] = null;
+            return;
+        }
+
+        var (from, to) = UiDateRange.Resolve(code, DateTime.Today, ParamMonthOf(def));
+        if (def.Type == (int)ReportParamTypeEnum.DateTime)
+        {
+            _values[def.Name] = from + "T00:00";
+            _values[def.EndName] = to + "T23:59";
+        }
+        else
+        {
+            _values[def.Name] = from;
+            _values[def.EndName] = to;
+        }
+    }
+
+    private RenderFragment ParamInput(ReportParamDef def) => builder =>
+    {
+        var type = (ReportParamTypeEnum)def.Type;
+        var current = def.Name != null && _values.TryGetValue(def.Name, out var existing) ? existing : null;
+        var change = Microsoft.AspNetCore.Components.EventCallback.Factory.Create<ChangeEventArgs>(
+            this,
+            new Action<ChangeEventArgs>(args => SetValue(def.Name, args.Value?.ToString())));
+
+        if (type is ReportParamTypeEnum.Select or ReportParamTypeEnum.MultiSelect && def.Options is { Count: > 0 })
+        {
+            builder.OpenElement(0, "select");
+            builder.AddAttribute(1, "class", "form-control form-control-sm");
+            builder.AddAttribute(2, "value", current);
+            builder.AddAttribute(3, "onchange", change);
+            builder.OpenElement(4, "option");
+            builder.AddAttribute(5, "value", string.Empty);
+            builder.AddContent(6, type == ReportParamTypeEnum.MultiSelect ? "全部" : "请选择");
+            builder.CloseElement();
+            foreach (var option in def.Options)
+            {
+                builder.OpenElement(7, "option");
+                builder.AddAttribute(8, "value", option.Value);
+                if (string.Equals(current, option.Value, StringComparison.OrdinalIgnoreCase))
+                {
+                    builder.AddAttribute(9, "selected", true);
+                }
+
+                builder.AddContent(10, string.IsNullOrWhiteSpace(option.Label) ? option.Value : option.Label);
+                builder.CloseElement();
+            }
+
+            builder.CloseElement();
+            return;
+        }
+
+        builder.OpenElement(20, "input");
+        builder.AddAttribute(21, "class", "form-control form-control-sm");
+        builder.AddAttribute(22, "value", current);
+        builder.AddAttribute(23, "onchange", change);
+        // 边输边查：onchange 只在失焦/回车时触发，用户改完条件会觉得「没反应」；
+        // 这里再挂 oninput，真正的节奏由 AutoRunAsync 的 300ms 防抖控制，不会每个按键都查库
+        builder.AddAttribute(26, "oninput", change);
+        builder.AddAttribute(24, "type", type switch
+        {
+            ReportParamTypeEnum.Date => "date",
+            ReportParamTypeEnum.DateTime => "datetime-local",
+            ReportParamTypeEnum.Int or ReportParamTypeEnum.Decimal => "number",
+            _ => "text"
+        });
+        if (type is ReportParamTypeEnum.Int or ReportParamTypeEnum.Decimal)
+        {
+            builder.AddAttribute(25, "step", type == ReportParamTypeEnum.Int ? "1" : "0.01");
+        }
+
+        builder.CloseElement();
+    };
+
+    private void SetValue(string? name, string? value)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return;
+        }
+
+        _values[name] = value;
+        _ = SavePrefsAsync();
+        // 条件变了就自动查，用户不用再去点「查询」
+        _ = AutoRunAsync();
+    }
+
+    private sealed class ChartSpec
+    {
+        public string? Type { get; set; }
+
+        public string? Title { get; set; }
+
+        public string? LabelField { get; set; }
+
+        public string? ValueField { get; set; }
+    }
+}

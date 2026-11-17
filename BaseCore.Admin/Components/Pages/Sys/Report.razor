@@ -1,0 +1,10 @@
+@page "/admin/sys/report"
+@*
+    租户 → 系统 → 报表管理：报表定义列表。
+    发布后的运行页地址是 /admin/report/view/{Code}（发布时写一行 SYS_MENU，Type=Tab）。
+*@
+<PageTitle>报表管理</PageTitle>
+
+<ReportGrid Title="报表管理"
+            Description="维护本租户的报表定义：绑定数据集、选择布局与纸张，发布到左侧菜单后即可按编码打开运行页。"
+            Platform="false" />

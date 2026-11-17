@@ -1,0 +1,213 @@
+@*
+    报表订阅网格：租户页 / 平台页共用。
+    「立即运行」按 Cron 订阅跑一次并生成 CSV 快照存文件服务；「下载快照」取最近一次成功的文件。
+    定时执行由宿主内 ReportSubscriptionWorker 轮询完成（Report:Subscription:PollSeconds，默认 60 秒）。
+*@
+@inject UiApiClient Api
+@inject UiPermissionService Permissions
+@inject UiToastService Toast
+@inject IJSRuntime JS
+
+<EntityCrud Title="@Title"
+            Description="@Description"
+            Controller="SysReportSubscription"
+            Entity="SysReportSubscription"
+            PermissionPrefix="sys_report_subscription"
+            SearchField="name"
+            SearchPlaceholder="按订阅名称或编码模糊查询"
+            Fields="@Columns"
+            FormFields="@EditFields"
+            LabelSpecs="@Labels">
+    <RowActions Context="row">
+        @if (_canRun)
+        {
+            <button type="button"
+                    class="btn btn-sm btn-outline-primary"
+                    data-subscription-run
+                    disabled="@(_busyId is not null)"
+                    @onclick="() => RunAsync(row)">
+                @(IsBusy(row) ? "执行中…" : "立即运行")
+            </button>
+        }
+        <button type="button"
+                class="btn btn-sm btn-outline-secondary"
+                data-subscription-download
+                disabled="@(_busyId is not null)"
+                @onclick="() => DownloadAsync(row)">
+            下载快照
+        </button>
+    </RowActions>
+</EntityCrud>
+
+@code {
+    /// <summary>卡片标题</summary>
+    [Parameter] public string Title { get; set; } = "报表订阅";
+
+    /// <summary>卡片说明</summary>
+    [Parameter] public string Description { get; set; } = "按 Cron 定时生成报表快照（CSV）并存到文件服务；跑失败的原因写在「上次说明」里。填了「推送地址」时，快照生成后会把摘要 JSON 回调过去（失败只记日志，等下一次 Cron）。";
+
+    /// <summary>是否平台页（平台订阅可配置跨租户范围）</summary>
+    [Parameter] public bool Platform { get; set; }
+
+    private bool _canRun;
+    private decimal? _busyId;
+
+    private static readonly string[] Columns =
+    {
+        "code|订阅编码", "name|名称", "reportName|报表", "cron|Cron",
+        "subject|标题", "nextRunTime|下次执行", "lastRunTime|上次执行",
+        "lastStatus|上次状态", "lastMessage|上次说明", "runCount|执行次数", "isEnabled|启用"
+    };
+
+    private static readonly string[] EditFields =
+    {
+        "code|订阅编码|text||required",
+        "name|名称|text||required",
+        "reportId|报表主键|number||required",
+        "cron|Cron 表达式|text||required",
+        "params|运行参数 JSON|textarea",
+        "subject|快照标题|text",
+        "recipients|推送地址|textarea",
+        "remark|备注|textarea",
+        "isEnabled|是否启用|bool"
+    };
+
+    private static readonly string[] Labels =
+    {
+        "reportId=取「报表管理」列表里那条报表的主键",
+        "cron=Quartz 表达式，例如 0 0 8 * * ?（每天 8 点）、0 0/30 * * * ?（每 30 分钟）",
+        "params=形如 {\"beginDate\":\"2026-01-01\"}，键名与报表参数名一致",
+        "recipients=快照生成后 POST 摘要 JSON 的回调地址；多个用逗号或换行分隔，最多 20 个；默认只允许公网地址（内网调试需配置 Report:AllowPrivateNetwork=true）",
+        "lastStatus=0 成功；1 失败（失败原因见「上次说明」）"
+    };
+
+    protected override async Task OnInitializedAsync()
+    {
+        _canRun = await Permissions.CanAsync("sys_report_subscription", "run");
+    }
+
+    private bool IsBusy(Dictionary<string, System.Text.Json.JsonElement> row)
+    {
+        var id = IdOf(row);
+        return id is not null && _busyId == id;
+    }
+
+    private async Task RunAsync(Dictionary<string, System.Text.Json.JsonElement> row)
+    {
+        var id = IdOf(row);
+        if (id is null || _busyId is not null)
+        {
+            return;
+        }
+
+        _busyId = id;
+        StateHasChanged();
+        try
+        {
+            var response = await Api.PostAsync<ReportSubscriptionRunResult>(
+                "/api/SysReportSubscription/Run",
+                new Dictionary<string, object?> { ["id"] = id.Value });
+            var data = response?.Data;
+            if (data is null)
+            {
+                Toast.Danger(response?.Message ?? "执行订阅失败。");
+                return;
+            }
+
+            if (data.Ok)
+            {
+                Toast.Success($"{data.Message} 耗时 {data.DurationMs} ms，共 {data.RowCount} 行。");
+            }
+            else
+            {
+                Toast.Danger(string.IsNullOrWhiteSpace(data.Message) ? "执行订阅失败。" : data.Message!);
+            }
+        }
+        catch (Exception ex)
+        {
+            Toast.Danger($"执行订阅失败：{ex.Message}");
+        }
+        finally
+        {
+            _busyId = null;
+            StateHasChanged();
+        }
+    }
+
+    private async Task DownloadAsync(Dictionary<string, System.Text.Json.JsonElement> row)
+    {
+        var id = IdOf(row);
+        if (id is null || _busyId is not null)
+        {
+            return;
+        }
+
+        _busyId = id;
+        StateHasChanged();
+        try
+        {
+            var file = await Api.DownloadAsync(
+                "/api/SysReportSubscription/Download",
+                new Dictionary<string, object?> { ["id"] = id.Value });
+            if (file is null)
+            {
+                Toast.Danger("该订阅还没有可下载的快照：先点「立即运行」生成一次。");
+                return;
+            }
+
+            var name = string.IsNullOrWhiteSpace(file.FileName) ? "report.csv" : file.FileName!;
+            await JS.InvokeVoidAsync("bcReportView.saveFile", name, file.ContentType ?? "text/csv",
+                Convert.ToBase64String(file.Bytes));
+        }
+        catch (Exception ex)
+        {
+            Toast.Danger($"下载快照失败：{ex.Message}");
+        }
+        finally
+        {
+            _busyId = null;
+            StateHasChanged();
+        }
+    }
+
+    private static decimal? IdOf(Dictionary<string, System.Text.Json.JsonElement> row)
+        => GetDecimal(row, "id");
+
+    private static decimal? GetDecimal(Dictionary<string, System.Text.Json.JsonElement> row, string name)
+    {
+        var element = GetElement(row, name);
+        if (element is null)
+        {
+            return null;
+        }
+
+        if (element.Value.ValueKind == System.Text.Json.JsonValueKind.Number && element.Value.TryGetDecimal(out var number))
+        {
+            return number;
+        }
+
+        return element.Value.ValueKind == System.Text.Json.JsonValueKind.String
+               && decimal.TryParse(element.Value.GetString(), out var parsed)
+            ? parsed
+            : null;
+    }
+
+    private static System.Text.Json.JsonElement? GetElement(
+        Dictionary<string, System.Text.Json.JsonElement> row, string name)
+    {
+        if (row.TryGetValue(name, out var element))
+        {
+            return element;
+        }
+
+        foreach (var pair in row)
+        {
+            if (string.Equals(pair.Key, name, StringComparison.OrdinalIgnoreCase))
+            {
+                return pair.Value;
+            }
+        }
+
+        return null;
+    }
+}

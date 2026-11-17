@@ -755,6 +755,13 @@
             return "文件预览";
         }
 
+        // 报表的运行/设计页带编码（/admin/report/design/{code}），永远匹配不到菜单，
+        // 不给中文名就会落到最后一行显示成 path 串（用户看到的「页签是英文」就是这个）。
+        if (ReportPageTitle(path) is { } reportTitle)
+        {
+            return reportTitle;
+        }
+
         // 外部应用的承载页 /admin/extapp/{菜单code}：标题取该菜单的名称
         const string extPrefix = "/admin/extapp/";
         if (path.StartsWith(extPrefix, StringComparison.OrdinalIgnoreCase))
@@ -771,6 +778,46 @@
         }
 
         return FallbackTitles.TryGetValue(path, out var title) ? title : path.TrimStart('/');
+    }
+
+    /// <summary>
+    /// 报表相关页面的中文页签名。
+    /// </summary>
+    /// <remarks>
+    /// 这些路径带编码参数，菜单树里只有列表页（/report），精确匹配必然落空。
+    /// 编码拼在标题后面：同一个页面同时开两张报表时页签能区分开。
+    /// </remarks>
+    private static string? ReportPageTitle(string path)
+    {
+        foreach (var prefix in new[] { "/admin/plat/report/", "/admin/report/" })
+        {
+            if (!path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var rest = path[prefix.Length..];
+            var slash = rest.IndexOf('/');
+            var page = (slash < 0 ? rest : rest[..slash]).ToLowerInvariant();
+            var code = slash < 0 ? string.Empty : rest[(slash + 1)..];
+            var name = page switch
+            {
+                "design" or "sheet" => "报表设计",
+                "view" => "报表查看",
+                "custom" => "自定义报表",
+                "bigscreen" => "报表大屏",
+                _ => null
+            };
+
+            if (name is null)
+            {
+                return null;
+            }
+
+            return string.IsNullOrWhiteSpace(code) ? name : $"{name} · {code}";
+        }
+
+        return null;
     }
 
     private static IEnumerable<MenuTreeOut> FlattenMenus(IEnumerable<MenuTreeOut> menus)

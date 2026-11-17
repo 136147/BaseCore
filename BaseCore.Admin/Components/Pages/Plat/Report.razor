@@ -1,0 +1,11 @@
+@page "/admin/plat/report"
+@*
+    平台 → 报表管理：跨租户报表定义列表。
+    平台页的按钮权限码与租户页相同（sys_report:*，按钮挂在 plat_report / plat_report_dataset 页签下），
+    因此 PermissionPrefix 仍传 sys_report，只把 Platform 置 true 决定运行页地址。
+*@
+<PageTitle>报表管理</PageTitle>
+
+<ReportGrid Title="报表管理"
+            Description="维护平台报表；开启「跨租户汇总」后可在运行页选择租户范围（需平台管理员权限）。"
+            Platform="true" />

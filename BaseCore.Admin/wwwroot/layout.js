@@ -1,3 +1,26 @@
+// 新标签页打开：走「程序点一下 <a target=_blank rel=noopener>」这条路。
+// 为什么不用 window.open(url, '_blank', 'noopener') 再判空：带 noopener 时 Chrome（以及按规范实现的其他
+// 浏览器）**无论开没开成功都返回 null**，于是正常打开了也会误报「被浏览器拦截了」——2026-11-16 的
+// 大屏按钮就是这条假警报；程序触发的 <a> 点击也不会被弹窗拦截器拦，所以根本不用再判拦截。
+// 做成全局函数（而不是某个对象的方法）：bcLayout / bcHomeSearch / bcReportView 都要用，
+// 挂在某个命名空间下时很容被调用方写成别的命名空间（2026-11-16 就因此报过
+// 「window.bcLayout.openUrlInNewTab is not a function」，直接把交互连接打挂）。
+window.bcOpenUrlInNewTab = function (url) {
+    try {
+        var link = document.createElement('a');
+        link.href = url;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.style.display = 'none';
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        return true;
+    } catch (e) {
+        return false;
+    }
+};
+
 // 布局级浏览器端小工具（window.bcLayout）
 // 背景：.bc-content 是布局里持久存在的滚动容器，SPA 切换页签时 Blazor 只替换它的子内容，
 // 不会重置 scrollTop —— 上一页滚动过之后切到别的页签，新页会以“已经滚下去”的形态出现，
@@ -741,4 +764,177 @@ window.bcTopbar = (function () {
         }
     };
 })();
+
+// ---- 首页菜单搜索（HomeMenuSearch.razor） -----------------------------------
+// 两个首页（/admin/home、/admin/plat/home）共用：候选面板的「点别处收起」，
+// 以及搜索历史在 localStorage 里的读写。历史键由 Blazor 侧拼好传进来：
+//   bc.home-search.v1:{tenant|platform}:{tenantId}:{account}
+// 按作用域 + 租户 + 账号隔离，换账号登录不会看到上一个人的历史。
+window.bcHomeSearch = {
+    watch: function (el, dotNetRef) {
+        if (!el || !dotNetRef) {
+            return false;
+        }
+
+        window.bcHomeSearch.unwatch(el);
+
+        var close = function () {
+            window.bcHomeSearch.unwatch(el);
+            try {
+                dotNetRef.invokeMethodAsync('CloseFromOutside');
+            } catch (e) {
+                // 组件已释放（切页/登出）：忽略
+            }
+        };
+
+        var onPointerDown = function (ev) {
+            var target = ev.target;
+            if (target && el.contains(target)) {
+                return;
+            }
+            close();
+        };
+
+        var onKeyDown = function (ev) {
+            if (ev.key === 'Escape') {
+                close();
+            }
+        };
+
+        el.__bcHomeSearchPointerDismiss = onPointerDown;
+        el.__bcHomeSearchKeyDismiss = onKeyDown;
+        document.addEventListener('pointerdown', onPointerDown, true);
+        document.addEventListener('keydown', onKeyDown, true);
+        return true;
+    },
+
+    unwatch: function (el) {
+        if (!el) {
+            return false;
+        }
+        if (el.__bcHomeSearchPointerDismiss) {
+            document.removeEventListener('pointerdown', el.__bcHomeSearchPointerDismiss, true);
+            el.__bcHomeSearchPointerDismiss = null;
+        }
+        if (el.__bcHomeSearchKeyDismiss) {
+            document.removeEventListener('keydown', el.__bcHomeSearchKeyDismiss, true);
+            el.__bcHomeSearchKeyDismiss = null;
+        }
+        return true;
+    },
+
+    // 历史以 JSON 字符串存取（Blazor 侧用 System.Text.Json 解析）。
+    // 隐私模式/被禁用时 localStorage 会抛异常，这里一律吞掉：搜索本身不受影响。
+    historyLoad: function (key) {
+        try {
+            return window.localStorage.getItem(key);
+        } catch (e) {
+            return null;
+        }
+    },
+
+    historySave: function (key, json) {
+        try {
+            window.localStorage.setItem(key, json);
+            return true;
+        } catch (e) {
+            return false;
+        }
+    },
+
+    historyClear: function (key) {
+        try {
+            window.localStorage.removeItem(key);
+            return true;
+        } catch (e) {
+            return false;
+        }
+    },
+
+    // 菜单配成「新窗口打开」的页签：与侧栏菜单一致，不占后台页签栏
+    openInNewWindow: function (href) {
+        return window.bcOpenUrlInNewTab(href);
+    },
+
+    // 键盘上下移动候选项后，把当前项滚进面板可视区
+    scrollActive: function () {
+        var el = document.querySelector('.bc-home-search-result.is-active');
+        if (el && typeof el.scrollIntoView === 'function') {
+            el.scrollIntoView({ block: 'nearest' });
+        }
+    }
+};
+
+// ---- 报表运行页：导出文件保存 / 打印 ----
+// 导出走 Blazor 侧 UiApiClient.DownloadAsync（带会话令牌），拿到字节后在这里落盘：
+// 不用 <a download> 直链，避免令牌进 URL。
+window.bcReportView = {
+    saveFile: function (name, contentType, base64) {
+        try {
+            var binary = atob(base64);
+            var bytes = new Uint8Array(binary.length);
+            for (var i = 0; i < binary.length; i++) {
+                bytes[i] = binary.charCodeAt(i);
+            }
+
+            var blob = new Blob([bytes], { type: contentType || 'application/octet-stream' });
+            var url = URL.createObjectURL(blob);
+            var link = document.createElement('a');
+            link.href = url;
+            link.download = name || 'report.xlsx';
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+        } catch (e) {
+            window.alert('导出文件保存失败：' + e);
+        }
+    },
+
+    print: function () {
+        window.print();
+    },
+
+    // 大屏 / 独立窗口：同站新标签页打开。
+    // 不要用 window.open(...) 拿到 null 就弹「被浏览器拦截」：带 noopener 时它恒为 null；
+    // 也不要用某个命名空间下的方法（2026-11-16 大屏按钮就因为写成 window.bcLayout.x 而报
+    // 「is not a function」把交互连接打挂）。
+    openWindow: function (url) {
+        return window.bcOpenUrlInNewTab(url);
+    },
+
+    closeWindow: function () {
+        try { window.close(); } catch (e) { /* 非脚本打开的窗口浏览器会拒绝，忽略 */ }
+    },
+
+    requestFullscreen: function () {
+        var el = document.documentElement;
+        if (el.requestFullscreen) {
+            el.requestFullscreen().catch(function () { /* 用户拒绝/不支持，保持原样 */ });
+        }
+    },
+
+    // 报表运行页的「按报表记住」偏好：列设置/列顺序/筛选/排序/参数值。
+    // 存 localStorage 而不是 sessionStorage —— 切页签、刷新、关掉浏览器再进来都还在；
+    // 组件本身会被销毁（页签切换 = 重新导航），只能靠这里把它接回来。
+    readPref: function (key) {
+        try {
+            return window.localStorage.getItem(key);
+        } catch (e) {
+            return null;
+        }
+    },
+
+    writePref: function (key, json) {
+        try {
+            if (json) {
+                window.localStorage.setItem(key, json);
+            } else {
+                window.localStorage.removeItem(key);
+            }
+        } catch (e) {
+            /* 隐私模式或配额满：记不住偏好不影响查询 */
+        }
+    }
+};
 

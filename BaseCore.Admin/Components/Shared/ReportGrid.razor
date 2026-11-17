@@ -1,0 +1,838 @@
+@*
+    报表定义网格：租户页 / 平台页共用。
+    行内动作：发布到菜单 / 取消发布 / 打开运行页（按编码）。
+    发布写 SYS_MENU（平台身份写 PLAT_MENU）一行 Type=Tab；运行页统一 /admin/report/view/{Code}。
+*@
+@inject UiApiClient Api
+@inject UiPermissionService Permissions
+@inject UiToastService Toast
+@inject NavigationManager Nav
+@inject IConfiguration Configuration
+@inject IJSRuntime JS
+@inject UiSessionAccessor SessionAccessor
+
+<EntityCrud Title="@Title"
+            Description="@Description"
+            Controller="SysReport"
+            Entity="SysReport"
+            PermissionPrefix="@PermissionPrefix"
+            SearchField="name"
+            SearchPlaceholder="按报表名称或编码模糊查询"
+            Fields="@Columns"
+            FormFields="@EditFields"
+            LabelSpecs="@Labels"
+            AllowCreate="false"
+            AllowEdit="false"
+            AllowActions="@(!QueryOnly)"
+            FixedFilters="@FixedFilters"
+            CellTemplates="@CellTemplates">
+    <Toolbar>
+        @if (_canDesign && !QueryOnly)
+        {
+            <button type="button" class="btn btn-primary btn-sm" data-report-wizard-new @onclick="() => OpenWizardAsync(null)">
+                <i class="fa-solid fa-wand-magic-sparkles"></i> 新建报表
+            </button>
+            <button type="button" class="btn btn-outline-primary btn-sm" data-report-board-new @onclick='() => OpenWizardAsync("board")'>
+                <i class="fa-solid fa-table-columns"></i> 新建看板
+            </button>
+        }
+    </Toolbar>
+    <RowActions Context="row">
+        @if (!QueryOnly)
+        {
+            <button type="button"
+                    class="btn btn-sm @(IsFavorite(row) ? "btn-warning" : "btn-outline-warning")"
+                    data-report-favorite
+                    disabled="@(_favoriteBusyId is not null)"
+                    @onclick="() => ToggleFavoriteAsync(row)">
+                @(IsFavorite(row) ? "★ 已收藏" : "☆ 收藏")
+            </button>
+            @if (_canRun)
+            {
+                <button type="button"
+                        class="btn btn-sm btn-outline-primary"
+                        data-report-open
+                        @onclick="() => OpenAsync(row)">
+                    运行
+                </button>
+            }
+            @if (_canDesign)
+            {
+                <button type="button"
+                        class="btn btn-sm btn-outline-secondary"
+                        data-report-design
+                        @onclick="() => DesignAsync(row)">
+                    设计
+                </button>
+            }
+            @if (_canPublish && !IsPublished(row))
+            {
+                <button type="button"
+                        class="btn btn-sm btn-outline-primary"
+                        data-report-publish
+                        disabled="@(_busyId is not null)"
+                        @onclick="() => PublishAsync(row)">
+                    @(IsBusy(row) ? "发布中…" : "发布到菜单")
+                </button>
+            }
+            @if (_canPublish && IsPublished(row))
+            {
+                <button type="button"
+                        class="btn btn-sm btn-outline-danger"
+                        data-report-unpublish
+                        disabled="@(_busyId is not null)"
+                        @onclick="() => UnpublishAsync(row)">
+                    @(IsBusy(row) ? "处理中…" : "取消发布")
+                </button>
+            }
+            @if (_canDesign)
+            {
+                <button type="button"
+                        class="btn btn-sm btn-outline-primary"
+                        data-report-share
+                        disabled="@(_shareLoadingId is not null)"
+                        @onclick="() => ShareAsync(row)">
+                    @(_shareLoadingId == IdOf(row) ? "生成中…" : "分享")
+                </button>
+            }
+        }
+    </RowActions>
+</EntityCrud>
+
+@* 分享弹窗：一个报表一条固定链接，匿名可看（/s/{token}），可停用 / 重置 *@
+@if (_share is not null)
+{
+    <div class="bc-modal-mask" @onclick="CloseShare">
+        <div class="bc-modal bc-share-modal" @onclick:stopPropagation="true">
+            <div class="bc-modal-head">
+                <div class="bc-modal-title">分享链接 · @_share.ReportName</div>
+                <button type="button" class="bc-modal-x" aria-label="关闭" @onclick="CloseShare">×</button>
+            </div>
+            <div class="bc-modal-body">
+                <p class="bc-share-tip">
+                    固定地址：拿到链接的人直接打开就能看大屏/报表，<b>不需要登录，也不需要授权</b>。
+                    换个地址点「重置」——旧链接立即失效。
+                </p>
+                <div class="bc-share-row">
+                    <input type="text" class="form-control" readonly value="@_share.Url" data-share-url />
+                    <button type="button" class="btn btn-sm btn-outline-primary" @onclick="CopyShareUrlAsync">复制</button>
+                    <a class="btn btn-sm btn-outline-secondary" href="@_share.Url" target="_blank" rel="noopener noreferrer">打开</a>
+                </div>
+                <p class="bc-share-meta">
+                    状态：<b>@(_share.Expired ? "已过期" : _share.Enabled ? "可访问" : "已停用")</b>
+                    <span class="bc-share-dot">·</span>有效期：@ShareExpiryText()
+                    <span class="bc-share-dot">·</span>访问次数：<b>@_share.AccessCount</b>
+                    <span class="bc-share-dot">·</span>最近访问：@(_share.LastAccessTime?.ToString("yyyy-MM-dd HH:mm") ?? "—")
+                </p>
+                <div class="bc-share-row">
+                    <input type="number" class="form-control" min="0" max="3650" step="1"
+                           @bind="_shareExpiresDays" data-share-expires />
+                    <button type="button" class="btn btn-sm btn-outline-primary" disabled="@_shareBusy"
+                            @onclick="ShareSetExpiryAsync">
+                        改有效期（天）
+                    </button>
+                </div>
+                <p class="bc-share-tip bc-share-warn">
+                    匿名访问只放行<b>本报表引用的数据集</b>（主数据集 + 看板组件里绑定的那几个），同租户的其它数据集取不到。
+                    行级权限只套用「常量 / 参数」规则；按<b>登录用户</b>取值（userId / account）的规则判定不出来，
+                    这类报表<b>不会生成分享链接</b>。受权限码约束的列在分享页隐藏。
+                </p>
+            </div>
+            <div class="bc-modal-foot">
+                <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@_shareBusy"
+                        @onclick="() => ShareSetEnabledAsync(!_share.Enabled)">
+                    @(_share.Enabled ? "停用链接" : "启用链接")
+                </button>
+                <button type="button" class="btn btn-sm btn-outline-danger" disabled="@_shareBusy" @onclick="ShareResetAsync">重置地址</button>
+                <button type="button" class="btn btn-sm btn-primary" @onclick="CloseShare">关闭</button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    /// <summary>卡片标题</summary>
+    [Parameter] public string Title { get; set; } = "报表管理";
+
+    /// <summary>卡片说明</summary>
+    [Parameter] public string Description { get; set; } = "设计报表并发布到左侧菜单；点击「运行」按报表编码打开运行页（参数、图表、导出、打印都在运行页）。";
+
+    /// <summary>权限前缀</summary>
+    [Parameter] public string PermissionPrefix { get; set; } = "sys_report";
+
+    /// <summary>是否平台页：决定「运行」打开的地址前缀（平台下的按钮码与租户相同，都是 sys_report:*）</summary>
+    [Parameter] public bool Platform { get; set; }
+
+    /// <summary>
+    /// 查询型网格（「自定义报表」页）：只保留「查询」与「发布到菜单」，
+    /// 隐藏收藏与设计入口，行内主按钮文案从「运行」改成「查询」。
+    /// </summary>
+    [Parameter] public bool QueryOnly { get; set; }
+
+    private bool _canRun;
+    private bool _canPublish;
+    private bool _canDesign;
+    private decimal? _busyId;
+
+    /// <summary>正在创建/拉取分享链接的报表主键（行内按钮忙态）</summary>
+    private decimal? _shareLoadingId;
+
+    /// <summary>当前打开的分享弹窗数据（null = 弹窗关闭）</summary>
+    private SysReportShareOutDto? _share;
+
+    /// <summary>分享弹窗里正在调接口（停用/启用/重置）</summary>
+    private bool _shareBusy;
+
+    /// <summary>分享弹窗里的「有效期」输入（天；0 = 永不过期）</summary>
+    private int _shareExpiresDays = SysReportShareDefaults.ExpiresDays;
+
+    /// <summary>当前用户已收藏的报表主键（初始化时一次拉全，行内按钮据此显示实心/空心星）</summary>
+    private readonly HashSet<decimal> _favoriteIds = [];
+
+    private decimal? _favoriteBusyId;
+
+    private static readonly string[] Columns =
+    {
+        "code|报表编码", "name|名称", "category|类别",
+        "datasetName|数据集", "layoutMode|类型|select|||||dict:REPORT_LAYOUT_MODE",
+        "pageSize|每页行数", "paperSize|纸张", "orientation|方向",
+        "remark|备注", "createdTime|创建时间"
+    };
+
+    private static readonly string[] EditFields =
+    {
+        "code|报表编码|text||required",
+        "name|名称|text||required",
+        "category|类别|text",
+        "datasetId|数据集主键|number||required",
+        "layoutMode|类型|select|||||dict:REPORT_LAYOUT_MODE",
+        "columnDef|列定义 JSON|textarea",
+        "canvasDef|看板画布 JSON|textarea",
+        "paramDef|参数定义 JSON|textarea",
+        "rowScopeDef|行级权限规则 JSON|textarea",
+        "columnScopeDef|列级权限规则 JSON|textarea",
+        "pageSize|每页行数|number",
+        "paperSize|纸张|text",
+        "orientation|方向|select|Portrait=纵向,Landscape=横向",
+        "printTemplateId|打印模板主键|number",
+        "crossTenant|跨租户汇总|bool",
+        "remark|备注|textarea",
+        "isEnabled|是否启用|bool"
+    };
+
+    private static readonly string[] Labels =
+    {
+        "datasetId=取「报表数据集」里已启用的那一条的主键；新建/改列请在报表服务里点「设计向导」完成",
+        "layoutMode=报表：表格（走设计向导，可带参数查询与导出）；看板：自由画布（走画布设计器，拖组件排版）",
+        "columnDef=表格报表的列设置，由「设计向导 → 列设置」自动写入；这里只在需要手工微调时改",
+        "canvasDef=看板画布（组件坐标与属性），由画布设计器自动写入",
+        "paramDef=[{\"name\":\"beginDate\",\"label\":\"开始日期\",\"type\":3,\"endName\":\"endDate\",\"quickRange\":\"last7\"}]（由向导的参数编辑自动写入）",
+        "rowScopeDef=只看自己：[{\"field\":\"ownerId\",\"source\":\"userId\"}]；也可用 op（eq/ne/contains/in/gt/ge/lt/le/empty/notempty）与 source（const/userId/account/tenantId/param:参数名），规则解析不出来时该报表不返回数据（fail-closed）",
+        "columnScopeDef=按权限码隐藏列：[{\"field\":\"amount\",\"permissionCode\":\"sys_report:export\"}]",
+        "crossTenant=只有平台管理员、数据集也开启跨租户时才可开启"
+    };
+
+    protected override async Task OnInitializedAsync()
+    {
+        _canRun = await Permissions.CanAsync(PermissionPrefix, "run");
+        _canPublish = await Permissions.CanAsync(PermissionPrefix, "publish");
+        _canDesign = await Permissions.CanAsync(PermissionPrefix, "upd");
+        if (!QueryOnly)
+        {
+            await LoadFavoritesAsync();
+        }
+    }
+
+    /// <summary>拉一次当前用户的收藏（失败静默：收藏状态不该挡住报表列表）</summary>
+    private async Task LoadFavoritesAsync()
+    {
+        try
+        {
+            var response = await Api.PostAsync<List<SysReportFavoriteOutDto>>("/api/SysReportFavorite/List", new { });
+            _favoriteIds.Clear();
+            foreach (var item in response.Data ?? [])
+            {
+                _favoriteIds.Add(item.ReportId);
+            }
+        }
+        catch (Exception)
+        {
+            // 收藏接口不可用时列表照常可用
+        }
+    }
+
+    private bool IsFavorite(Dictionary<string, System.Text.Json.JsonElement> row)
+        => IdOf(row) is { } id && _favoriteIds.Contains(id);
+
+    private async Task ToggleFavoriteAsync(Dictionary<string, System.Text.Json.JsonElement> row)
+    {
+        var id = IdOf(row);
+        if (id is null || _favoriteBusyId is not null)
+        {
+            return;
+        }
+
+        _favoriteBusyId = id;
+        StateHasChanged();
+        try
+        {
+            var response = await Api.PostAsync<ReportFavoriteResult>(
+                "/api/SysReportFavorite/Toggle",
+                new Dictionary<string, object?> { ["id"] = id.Value });
+            var data = response.Data;
+            if (data is null)
+            {
+                Toast.Danger(response.Message ?? "收藏失败。");
+                return;
+            }
+
+            if (data.Favorited)
+            {
+                _favoriteIds.Add(id.Value);
+            }
+            else
+            {
+                _favoriteIds.Remove(id.Value);
+            }
+
+            Toast.Success(string.IsNullOrWhiteSpace(data.Message) ? (data.Favorited ? "已收藏。" : "已取消收藏。") : data.Message!);
+        }
+        catch (Exception ex)
+        {
+            Toast.Danger($"收藏失败：{ex.Message}");
+        }
+        finally
+        {
+            _favoriteBusyId = null;
+            StateHasChanged();
+        }
+    }
+
+    private bool IsBusy(Dictionary<string, System.Text.Json.JsonElement> row)
+    {
+        var id = IdOf(row);
+        return id is not null && _busyId == id;
+    }
+
+    private static bool IsPublished(Dictionary<string, System.Text.Json.JsonElement> row)
+        => GetDecimal(row, "menuId") is > 0;
+
+    private async Task OpenAsync(Dictionary<string, System.Text.Json.JsonElement> row)
+    {
+        var code = GetString(row, "code");
+        if (string.IsNullOrWhiteSpace(code))
+        {
+            Toast.Show("报表编码为空，无法打开运行页。");
+            return;
+        }
+
+        var prefix = Platform ? "/admin/plat/report/view/" : "/admin/report/view/";
+        Nav.NavigateTo(prefix + Uri.EscapeDataString(code));
+        await Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// 查询型页面（自定义报表）的固定条件：只留「报表」类（表格），看板不进这一页。
+    /// </summary>
+    /// <remarks>
+    /// 用 IN 集合而不是等值：以后若再拆出别的「报表」类布局，这里按枚举自动带上，不用回来改。
+    /// 目前在册的只有 0 表格 / 2 画布看板（「图表(1)」「类 Excel(3)」均已于 2026-11 取消）。
+    /// </remarks>
+    private IReadOnlyDictionary<string, object?>? FixedFilters => QueryOnly
+        ? new Dictionary<string, object?>
+        {
+            ["layoutMode"] = new UiInFilter(Enum
+                .GetValues<BaseCore.DBCore.Model.ReportLayoutModeEnum>()
+                .Where(mode => mode != BaseCore.DBCore.Model.ReportLayoutModeEnum.Canvas)
+                .Select(mode => (object?)(int)mode))
+        }
+        : null;
+
+    /// <summary>
+    /// 查询型页面没有操作列（纯查询），把「名称」列做成链接：点报表名 = 打开运行页（选参数、查询、导出都在那页）。
+    /// </summary>
+    private IReadOnlyDictionary<string, RenderFragment<Dictionary<string, System.Text.Json.JsonElement>>>? CellTemplates
+        => QueryOnly
+            ? new Dictionary<string, RenderFragment<Dictionary<string, System.Text.Json.JsonElement>>>
+            {
+                ["name"] = row => NameLink(row)
+            }
+            : null;
+
+    /// <summary>名称列的链接渲染：整列没有操作入口时，用它承担「查询」的点击。</summary>
+    private RenderFragment NameLink(Dictionary<string, System.Text.Json.JsonElement> row) => builder =>
+    {
+        var name = GetString(row, "name");
+        var code = GetString(row, "code");
+        if (string.IsNullOrWhiteSpace(code))
+        {
+            builder.AddContent(0, name);
+            return;
+        }
+
+        var prefix = Platform ? "/admin/plat/report/view/" : "/admin/report/view/";
+        builder.OpenElement(1, "a");
+        builder.AddAttribute(2, "class", "bc-report-open-link");
+        builder.AddAttribute(3, "href", prefix + Uri.EscapeDataString(code));
+        // 就在当前页签里打开（后台的页签栏会多一个「报表名」），不再新开浏览器标签页
+        builder.AddAttribute(4, "title", "在当前页签打开运行页：选参数、查询并导出");
+        builder.AddContent(5, string.IsNullOrWhiteSpace(name) ? code : name);
+        builder.CloseElement();
+    };
+
+    private async Task DesignAsync(Dictionary<string, System.Text.Json.JsonElement> row)
+    {
+        var code = GetString(row, "code");
+        if (string.IsNullOrWhiteSpace(code))
+        {
+            Toast.Show("报表编码为空，无法打开设计器。");
+            return;
+        }
+
+        var prefix = Platform ? "/admin/plat/report/" : "/admin/report/";
+        var layoutMode = GetDecimal(row, "layoutMode");
+
+        // 表格报表走向导（数据源 → 列设置 → 预览设计 → 发布菜单）：列是 SQL 跑出来的，
+        // 用向导点选即可，不必在大弹窗里手写 JSON；画布/看板才进拖拽设计器。
+        if (layoutMode is 0)
+        {
+            if (await TryOpenReportHostPageAsync("/wizard?code=" + Uri.EscapeDataString(code)))
+            {
+                return;
+            }
+        }
+        else if (layoutMode == (int)BaseCore.DBCore.Model.ReportLayoutModeEnum.Canvas)
+        {
+            // 画布布局交给独立报表服务（ReportHost）的设计器：它是静态工作台 + /api 反代，
+            // 拖拽/缩放不受承载页 iframe 影响；令牌走 fragment，不进服务端日志。
+            if (await TryOpenReportHostPageAsync("/design?code=" + Uri.EscapeDataString(code)))
+            {
+                return;
+            }
+        }
+
+        Nav.NavigateTo(prefix + "design/" + Uri.EscapeDataString(code));
+        await Task.CompletedTask;
+    }
+
+    /// <summary>报表服务地址：后台只按 ReportHost:PublicUrl 打开页签，与它自己的配置节保持一致。</summary>
+    private string ReportHostBase
+    {
+        get
+        {
+            var configured = Configuration["ReportHost:PublicUrl"];
+            return string.IsNullOrWhiteSpace(configured)
+                ? "http://127.0.0.1:5499"
+                : configured.Trim().TrimEnd('/');
+        }
+    }
+
+    /// <summary>新建：报表走向导，看板直接进画布设计器（先建一块空看板再跳）。</summary>
+    private async Task OpenWizardAsync(string? mode)
+    {
+        var path = mode == "board" ? "/?new=board" : "/wizard?new=1";
+        if (await TryOpenReportHostPageAsync(path))
+        {
+            return;
+        }
+
+        Toast.Show("报表服务没有启动，暂时打不开向导：请确认 ReportHost:Launch 为 true 并重启站点。");
+    }
+
+    private async Task<bool> TryOpenReportHostPageAsync(string pathAndQuery)
+    {
+        try
+        {
+            var session = await SessionAccessor.GetAsync();
+            var token = session?.Token;
+            if (string.IsNullOrWhiteSpace(token))
+            {
+                return false;
+            }
+
+            var url = ReportHostBase + pathAndQuery
+                      + (pathAndQuery.Contains('?') ? "&" : "?") + "embed=1#Token=" + Uri.EscapeDataString(token);
+            await JS.InvokeVoidAsync("open", url, "_blank");
+            return true;
+        }
+        catch
+        {
+            // 报表服务没启动/JS 不可用：退回后台自带的设计页，不挡用户做事。
+            return false;
+        }
+    }
+
+    private async Task PublishAsync(Dictionary<string, System.Text.Json.JsonElement> row)
+    {
+        var id = IdOf(row);
+        if (id is null || _busyId is not null)
+        {
+            return;
+        }
+
+        _busyId = id;
+        StateHasChanged();
+        try
+        {
+            var response = await Api.PostAsync<System.Text.Json.JsonElement>(
+                "/api/SysReport/Publish",
+                new Dictionary<string, object?> { ["id"] = id.Value });
+            var result = response.Data;
+            var ok = GetBool(result, "ok");
+            var message = GetString(result, "message");
+            if (ok)
+            {
+                Toast.Success(string.IsNullOrWhiteSpace(message) ? "已发布。" : message!);
+            }
+            else
+            {
+                Toast.Danger(string.IsNullOrWhiteSpace(message) ? "发布失败。" : message!);
+            }
+        }
+        catch (Exception ex)
+        {
+            Toast.Danger($"发布失败：{ex.Message}");
+        }
+        finally
+        {
+            _busyId = null;
+            StateHasChanged();
+        }
+    }
+
+    private async Task UnpublishAsync(Dictionary<string, System.Text.Json.JsonElement> row)
+    {
+        var id = IdOf(row);
+        if (id is null || _busyId is not null)
+        {
+            return;
+        }
+
+        _busyId = id;
+        StateHasChanged();
+        try
+        {
+            var response = await Api.PostAsync<System.Text.Json.JsonElement>(
+                "/api/SysReport/Unpublish",
+                new Dictionary<string, object?> { ["id"] = id.Value });
+            var result = response.Data;
+            var ok = GetBool(result, "ok");
+            var message = GetString(result, "message");
+            if (ok)
+            {
+                Toast.Success(string.IsNullOrWhiteSpace(message) ? "已取消发布。" : message!);
+            }
+            else
+            {
+                Toast.Danger(string.IsNullOrWhiteSpace(message) ? "取消发布失败。" : message!);
+            }
+        }
+        catch (Exception ex)
+        {
+            Toast.Danger($"取消发布失败：{ex.Message}");
+        }
+        finally
+        {
+            _busyId = null;
+            StateHasChanged();
+        }
+    }
+
+    /// <summary>
+    /// 分享：取（没有就建）这个报表的固定匿名链接，弹窗展示。
+    /// </summary>
+    /// <remarks>
+    /// 一个报表一条记录、令牌固定，所以这里既是「新建」也是「查看」；
+    /// 权限沿用「设计」那一边的 <c>upd</c>（分享等于改报表的对外配置，不另造按钮）。
+    /// </remarks>
+    private async Task ShareAsync(Dictionary<string, System.Text.Json.JsonElement> row)
+    {
+        var id = IdOf(row);
+        if (id is null || _shareLoadingId is not null)
+        {
+            return;
+        }
+
+        _shareLoadingId = id;
+        StateHasChanged();
+        try
+        {
+            var response = await Api.PostAsync<SysReportShareOutDto>(
+                "/api/SysReportShare/Ensure",
+                new Dictionary<string, object?> { ["reportId"] = id.Value });
+            if (response.Data is null)
+            {
+                Toast.Danger(string.IsNullOrWhiteSpace(response.Message) ? "生成分享链接失败。" : response.Message);
+                return;
+            }
+
+            _share = response.Data;
+            _shareExpiresDays = response.Data.RemainingDays ?? 0;
+        }
+        catch (Exception ex)
+        {
+            Toast.Danger($"生成分享链接失败：{ex.Message}");
+        }
+        finally
+        {
+            _shareLoadingId = null;
+            StateHasChanged();
+        }
+    }
+
+    private void CloseShare() => _share = null;
+
+    private async Task ShareSetEnabledAsync(bool enabled)
+    {
+        if (_share is null || _shareBusy)
+        {
+            return;
+        }
+
+        _shareBusy = true;
+        StateHasChanged();
+        try
+        {
+            var response = await Api.PostAsync<SysReportShareOutDto>(
+                "/api/SysReportShare/SetEnabled",
+                new Dictionary<string, object?> { ["reportId"] = _share.ReportId, ["enabled"] = enabled });
+            if (response.Data is null)
+            {
+                Toast.Danger(string.IsNullOrWhiteSpace(response.Message) ? "操作失败。" : response.Message);
+                return;
+            }
+
+            _share = response.Data;
+            Toast.Success(enabled ? "分享链接已启用。" : "分享链接已停用，链接现在打不开了。");
+        }
+        catch (Exception ex)
+        {
+            Toast.Danger($"操作失败：{ex.Message}");
+        }
+        finally
+        {
+            _shareBusy = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task ShareResetAsync()
+    {
+        if (_share is null || _shareBusy)
+        {
+            return;
+        }
+
+        _shareBusy = true;
+        StateHasChanged();
+        try
+        {
+            var response = await Api.PostAsync<SysReportShareOutDto>(
+                "/api/SysReportShare/Reset",
+                new Dictionary<string, object?> { ["reportId"] = _share.ReportId });
+            if (response.Data is null)
+            {
+                Toast.Danger(string.IsNullOrWhiteSpace(response.Message) ? "重置失败。" : response.Message);
+                return;
+            }
+
+            _share = response.Data;
+            Toast.Success("已换新地址，旧链接立即失效。");
+        }
+        catch (Exception ex)
+        {
+            Toast.Danger($"重置失败：{ex.Message}");
+        }
+        finally
+        {
+            _shareBusy = false;
+            StateHasChanged();
+        }
+    }
+
+    /// <summary>有效期文案：永不过期 / 还剩 N 天 / 已于某时过期</summary>
+    private string ShareExpiryText()
+    {
+        if (_share is null)
+        {
+            return "—";
+        }
+
+        if (_share.ExpiresTime is not { } expires)
+        {
+            return "永不过期";
+        }
+
+        return _share.Expired
+            ? $"已于 {expires:yyyy-MM-dd HH:mm} 过期"
+            : $"{expires:yyyy-MM-dd HH:mm}（还剩 {_share.RemainingDays ?? 0} 天）";
+    }
+
+    /// <summary>改有效期（令牌不变；0 = 永不过期）</summary>
+    private async Task ShareSetExpiryAsync()
+    {
+        if (_share is null || _shareBusy)
+        {
+            return;
+        }
+
+        _shareBusy = true;
+        StateHasChanged();
+        try
+        {
+            var response = await Api.PostAsync<SysReportShareOutDto>(
+                "/api/SysReportShare/SetExpiry",
+                new Dictionary<string, object?>
+                {
+                    ["reportId"] = _share.ReportId,
+                    ["expiresDays"] = Math.Clamp(_shareExpiresDays, 0, SysReportShareDefaults.MaxExpiresDays)
+                });
+            if (response.Data is null)
+            {
+                Toast.Danger(string.IsNullOrWhiteSpace(response.Message) ? "改有效期失败。" : response.Message);
+                return;
+            }
+
+            _share = response.Data;
+            _shareExpiresDays = response.Data.RemainingDays ?? 0;
+            Toast.Success(response.Data.ExpiresTime is null ? "已设为永不过期。" : "有效期已更新。");
+        }
+        catch (Exception ex)
+        {
+            Toast.Danger($"改有效期失败：{ex.Message}");
+        }
+        finally
+        {
+            _shareBusy = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task CopyShareUrlAsync()
+    {
+        if (_share is null || string.IsNullOrWhiteSpace(_share.Url))
+        {
+            return;
+        }
+
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", _share.Url);
+            Toast.Success("链接已复制。");
+        }
+        catch (Exception ex)
+        {
+            // 浏览器不给剪贴板权限（非 https / 内嵌 iframe）时提示手动复制，不要静默失败
+            Toast.Danger($"复制失败，请手动选中链接复制：{ex.Message}");
+        }
+    }
+
+    private static decimal? IdOf(Dictionary<string, System.Text.Json.JsonElement> row)
+        => GetDecimal(row, "id");
+
+    private static decimal? GetDecimal(Dictionary<string, System.Text.Json.JsonElement> row, string name)
+    {
+        if (!row.TryGetValue(name, out var element))
+        {
+            foreach (var pair in row)
+            {
+                if (string.Equals(pair.Key, name, StringComparison.OrdinalIgnoreCase))
+                {
+                    element = pair.Value;
+                    break;
+                }
+            }
+
+            if (element.ValueKind == System.Text.Json.JsonValueKind.Undefined)
+            {
+                return null;
+            }
+        }
+
+        if (element.ValueKind == System.Text.Json.JsonValueKind.Number && element.TryGetDecimal(out var number))
+        {
+            return number;
+        }
+
+        return element.ValueKind == System.Text.Json.JsonValueKind.String
+               && decimal.TryParse(element.GetString(), out var parsed)
+            ? parsed
+            : null;
+    }
+
+    private static string? GetString(Dictionary<string, System.Text.Json.JsonElement> row, string name)
+    {
+        if (!row.TryGetValue(name, out var element))
+        {
+            foreach (var pair in row)
+            {
+                if (string.Equals(pair.Key, name, StringComparison.OrdinalIgnoreCase))
+                {
+                    element = pair.Value;
+                    break;
+                }
+            }
+        }
+
+        return element.ValueKind switch
+        {
+            System.Text.Json.JsonValueKind.String => element.GetString(),
+            System.Text.Json.JsonValueKind.Null or System.Text.Json.JsonValueKind.Undefined => null,
+            _ => element.ToString()
+        };
+    }
+
+    private static string? GetString(System.Text.Json.JsonElement data, string name)
+    {
+        if (data.ValueKind != System.Text.Json.JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        if (!data.TryGetProperty(name, out var value))
+        {
+            foreach (var property in data.EnumerateObject())
+            {
+                if (string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase))
+                {
+                    value = property.Value;
+                    break;
+                }
+            }
+        }
+
+        return value.ValueKind switch
+        {
+            System.Text.Json.JsonValueKind.String => value.GetString(),
+            System.Text.Json.JsonValueKind.Null or System.Text.Json.JsonValueKind.Undefined => null,
+            _ => value.ToString()
+        };
+    }
+
+    private static bool GetBool(System.Text.Json.JsonElement data, string name)
+    {
+        if (data.ValueKind != System.Text.Json.JsonValueKind.Object)
+        {
+            return false;
+        }
+
+        if (!data.TryGetProperty(name, out var value))
+        {
+            foreach (var property in data.EnumerateObject())
+            {
+                if (string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase))
+                {
+                    value = property.Value;
+                    break;
+                }
+            }
+        }
+
+        return value.ValueKind switch
+        {
+            System.Text.Json.JsonValueKind.True => true,
+            System.Text.Json.JsonValueKind.String => bool.TryParse(value.GetString(), out var parsed) && parsed,
+            _ => false
+        };
+    }
+}

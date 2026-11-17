@@ -1,0 +1,388 @@
+@using BaseCore.DBCore.ViewModel
+@using System.Globalization
+@using System.Text.Json
+@*
+    轻量 SVG 图表：柱状 / 折线 / 饼图。
+    不依赖 BootstrapBlazor.Chart（该包只有预编译组件，参数口径无法核对），图表直接由查询结果渲染，
+    画布设计器与报表运行页共用这一份实现。
+*@
+@if (Points.Count == 0)
+{
+    <div class="bc-report-empty">暂无可用于绘图的数据</div>
+}
+else
+{
+    if (!string.IsNullOrWhiteSpace(Title))
+    {
+        <div class="bc-report-chart-title">@Title</div>
+    }
+
+    <svg class="@(IsPie ? "bc-report-svg bc-report-svg-pie" : "bc-report-svg")"
+         viewBox="0 0 @Width @Height"
+         xmlns="http://www.w3.org/2000/svg"
+         role="img"
+         aria-label="@(Title ?? "报表图表")">
+        @ChartSvg()
+    </svg>
+}
+
+@code {
+    private const int Width = 720;
+    private const int Height = 300;
+
+    [Parameter] public ReportRunResult? Result { get; set; }
+
+    [Parameter] public string? Type { get; set; } = "bar";
+
+    [Parameter] public string? Title { get; set; }
+
+    [Parameter] public string? LabelField { get; set; }
+
+    [Parameter] public string? ValueField { get; set; }
+
+    private List<(string Label, double Value)> Points { get; } = [];
+
+    private bool IsPie => string.Equals(Type, "pie", StringComparison.OrdinalIgnoreCase);
+
+    protected override void OnParametersSet() => BuildPoints();
+
+    private void BuildPoints()
+    {
+        Points.Clear();
+        if (Result is null || !Result.Ok || Result.Columns.Count == 0 || Result.Rows.Count == 0)
+        {
+            return;
+        }
+
+        var labelIndex = IndexOfField(LabelField);
+        if (labelIndex < 0)
+        {
+            labelIndex = 0;
+        }
+
+        var valueIndex = IndexOfField(ValueField);
+        if (valueIndex < 0)
+        {
+            for (var i = 0; i < Result.Columns.Count; i++)
+            {
+                if (Result.Columns[i].IsNumeric && i != labelIndex)
+                {
+                    valueIndex = i;
+                    break;
+                }
+            }
+        }
+
+        if (valueIndex < 0)
+        {
+            return;
+        }
+
+        foreach (var row in Result.Rows)
+        {
+            var label = labelIndex >= 0 && labelIndex < row.Count ? CellText(row[labelIndex]) : string.Empty;
+            var raw = valueIndex < row.Count ? row[valueIndex] : null;
+            if (!TryNumber(raw, out var value))
+            {
+                continue;
+            }
+
+            Points.Add((string.IsNullOrWhiteSpace(label) ? "—" : label, value));
+            if (Points.Count >= 40)
+            {
+                break;
+            }
+        }
+    }
+
+    private int IndexOfField(string? field)
+    {
+        if (Result is null || string.IsNullOrWhiteSpace(field))
+        {
+            return -1;
+        }
+
+        for (var i = 0; i < Result.Columns.Count; i++)
+        {
+            if (string.Equals(Result.Columns[i].Field, field, StringComparison.OrdinalIgnoreCase))
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    private RenderFragment ChartSvg() => builder =>
+    {
+        var type = (Type ?? "bar").Trim().ToLowerInvariant();
+        if (type == "pie")
+        {
+            BuildPie(builder);
+            return;
+        }
+
+        if (type == "line")
+        {
+            BuildLine(builder);
+            return;
+        }
+
+        BuildBar(builder);
+    };
+
+    private void BuildBar(Microsoft.AspNetCore.Components.Rendering.RenderTreeBuilder builder)
+    {
+        const double left = 56;
+        const double bottom = 28;
+        const double top = 16;
+        var width = Width;
+        var height = Height;
+        var plotWidth = width - left - 24;
+        var plotHeight = height - top - bottom;
+        var max = Math.Max(Points.Max(x => Math.Abs(x.Value)), 1);
+        var step = plotWidth / Math.Max(Points.Count, 1);
+        var barWidth = Math.Max(step * 0.62, 2);
+
+        for (var i = 0; i <= 4; i++)
+        {
+            var y = top + plotHeight * i / 4.0;
+            builder.OpenElement(1000 + i * 10, "line");
+            builder.AddAttribute(1001 + i * 10, "x1", left);
+            builder.AddAttribute(1002 + i * 10, "x2", width - 16);
+            builder.AddAttribute(1003 + i * 10, "y1", y);
+            builder.AddAttribute(1004 + i * 10, "y2", y);
+            builder.AddAttribute(1005 + i * 10, "class", "bc-report-grid");
+            builder.CloseElement();
+
+            builder.OpenElement(2000 + i * 10, "text");
+            builder.AddAttribute(2001 + i * 10, "x", left - 8);
+            builder.AddAttribute(2002 + i * 10, "y", y + 4);
+            builder.AddAttribute(2003 + i * 10, "text-anchor", "end");
+            builder.AddAttribute(2004 + i * 10, "class", "bc-report-tick");
+            builder.AddContent(2005 + i * 10, FormatNumber((decimal)(max * (4 - i) / 4.0)));
+            builder.CloseElement();
+        }
+
+        for (var i = 0; i < Points.Count; i++)
+        {
+            var point = Points[i];
+            var barHeight = plotHeight * Math.Abs(point.Value) / max;
+            var x = left + step * i + (step - barWidth) / 2;
+            var y = top + plotHeight - barHeight;
+
+            builder.OpenElement(3000 + i * 10, "rect");
+            builder.AddAttribute(3001 + i * 10, "x", x);
+            builder.AddAttribute(3002 + i * 10, "y", y);
+            builder.AddAttribute(3003 + i * 10, "width", barWidth);
+            builder.AddAttribute(3004 + i * 10, "height", Math.Max(barHeight, 1));
+            builder.AddAttribute(3005 + i * 10, "rx", 3);
+            builder.AddAttribute(3006 + i * 10, "class", "bc-report-bar");
+            builder.OpenElement(3007 + i * 10, "title");
+            builder.AddContent(3008 + i * 10, $"{point.Label}：{FormatNumber((decimal)point.Value)}");
+            builder.CloseElement();
+            builder.CloseElement();
+
+            builder.OpenElement(4000 + i * 10, "text");
+            builder.AddAttribute(4001 + i * 10, "x", x + barWidth / 2);
+            builder.AddAttribute(4002 + i * 10, "y", height - bottom + 16);
+            builder.AddAttribute(4003 + i * 10, "text-anchor", "middle");
+            builder.AddAttribute(4004 + i * 10, "class", "bc-report-xlabel");
+            builder.AddContent(4005 + i * 10, Trim(point.Label, 8));
+            builder.CloseElement();
+        }
+    }
+
+    private void BuildLine(Microsoft.AspNetCore.Components.Rendering.RenderTreeBuilder builder)
+    {
+        const double left = 56;
+        const double bottom = 28;
+        const double top = 16;
+        var width = Width;
+        var height = Height;
+        var plotWidth = width - left - 24;
+        var plotHeight = height - top - bottom;
+        var max = Math.Max(Points.Max(x => Math.Abs(x.Value)), 1);
+        var step = plotWidth / Math.Max(Points.Count - 1, 1);
+        var points = string.Join(' ', Points.Select((x, i) =>
+            $"{left + step * i:0.##},{top + plotHeight - plotHeight * Math.Abs(x.Value) / max:0.##}"));
+
+        for (var i = 0; i <= 4; i++)
+        {
+            var y = top + plotHeight * i / 4.0;
+            builder.OpenElement(1000 + i * 10, "line");
+            builder.AddAttribute(1001 + i * 10, "x1", left);
+            builder.AddAttribute(1002 + i * 10, "x2", width - 16);
+            builder.AddAttribute(1003 + i * 10, "y1", y);
+            builder.AddAttribute(1004 + i * 10, "y2", y);
+            builder.AddAttribute(1005 + i * 10, "class", "bc-report-grid");
+            builder.CloseElement();
+
+            builder.OpenElement(2000 + i * 10, "text");
+            builder.AddAttribute(2001 + i * 10, "x", left - 8);
+            builder.AddAttribute(2002 + i * 10, "y", y + 4);
+            builder.AddAttribute(2003 + i * 10, "text-anchor", "end");
+            builder.AddAttribute(2004 + i * 10, "class", "bc-report-tick");
+            builder.AddContent(2005 + i * 10, FormatNumber((decimal)(max * (4 - i) / 4.0)));
+            builder.CloseElement();
+        }
+
+        builder.OpenElement(80, "polyline");
+        builder.AddAttribute(81, "points", points);
+        builder.AddAttribute(82, "fill", "none");
+        builder.AddAttribute(83, "class", "bc-report-line");
+        builder.CloseElement();
+
+        for (var i = 0; i < Points.Count; i++)
+        {
+            var value = Points[i].Value;
+            var cx = left + step * i;
+            var cy = top + plotHeight - plotHeight * Math.Abs(value) / max;
+            builder.OpenElement(3000 + i * 10, "circle");
+            builder.AddAttribute(3001 + i * 10, "cx", cx);
+            builder.AddAttribute(3002 + i * 10, "cy", cy);
+            builder.AddAttribute(3003 + i * 10, "r", 3.5);
+            builder.AddAttribute(3004 + i * 10, "class", "bc-report-dot");
+            builder.OpenElement(3005 + i * 10, "title");
+            builder.AddContent(3006 + i * 10, $"{Points[i].Label}：{FormatNumber((decimal)value)}");
+            builder.CloseElement();
+            builder.CloseElement();
+
+            builder.OpenElement(4000 + i * 10, "text");
+            builder.AddAttribute(4001 + i * 10, "x", cx);
+            builder.AddAttribute(4002 + i * 10, "y", height - bottom + 16);
+            builder.AddAttribute(4003 + i * 10, "text-anchor", "middle");
+            builder.AddAttribute(4004 + i * 10, "class", "bc-report-xlabel");
+            builder.AddContent(4005 + i * 10, Trim(Points[i].Label, 8));
+            builder.CloseElement();
+        }
+    }
+
+    private void BuildPie(Microsoft.AspNetCore.Components.Rendering.RenderTreeBuilder builder)
+    {
+        const double cx = Height / 2.0;
+        const double cy = Height / 2.0;
+        const double radius = Height / 2.0 - 14;
+        var total = Points.Sum(x => Math.Abs(x.Value));
+        if (total <= 0)
+        {
+            return;
+        }
+
+        var colors = new[] { "#2563eb", "#0ea5e9", "#10b981", "#f59e0b", "#ef4444", "#8b5cf6", "#14b8a6", "#f97316" };
+        var start = -Math.PI / 2;
+        for (var i = 0; i < Points.Count; i++)
+        {
+            var value = Math.Abs(Points[i].Value);
+            var angle = value / total * Math.PI * 2;
+            var end = start + angle;
+            var x1 = cx + radius * Math.Cos(start);
+            var y1 = cy + radius * Math.Sin(start);
+            var x2 = cx + radius * Math.Cos(end);
+            var y2 = cy + radius * Math.Sin(end);
+            var large = angle > Math.PI ? 1 : 0;
+            var path = $"M {cx:0.##} {cy:0.##} L {x1:0.##} {y1:0.##} A {radius:0.##} {radius:0.##} 0 {large} 1 {x2:0.##} {y2:0.##} Z";
+            start = end;
+
+            builder.OpenElement(1000 + i * 10, "path");
+            builder.AddAttribute(1001 + i * 10, "d", path);
+            builder.AddAttribute(1002 + i * 10, "fill", colors[i % colors.Length]);
+            builder.AddAttribute(1003 + i * 10, "class", "bc-report-slice");
+            builder.OpenElement(1004 + i * 10, "title");
+            builder.AddContent(1005 + i * 10, $"{Points[i].Label}：{FormatNumber((decimal)Points[i].Value)}");
+            builder.CloseElement();
+            builder.CloseElement();
+        }
+    }
+
+    private static string CellText(object? value) => value switch
+    {
+        null => string.Empty,
+        System.Text.Json.JsonElement element => JsonText(element),
+        DateTime date => date.ToString("yyyy-MM-dd"),
+        decimal number => FormatNumber(number),
+        double number => FormatNumber((decimal)number),
+        float number => FormatNumber((decimal)number),
+        _ => value.ToString() ?? string.Empty
+    };
+
+    /// <summary>
+    /// 运行结果的行是 List&lt;List&lt;object?&gt;&gt;，经 System.Text.Json 反序列化后每个单元格是 JsonElement，
+    /// 不是 decimal/double —— 不在这里拆包，柱状图会一根都画不出来（「暂无可用于绘图的数据」）。
+    /// </summary>
+    private static string JsonText(JsonElement element)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Null or JsonValueKind.Undefined:
+                return string.Empty;
+            case JsonValueKind.True:
+                return "是";
+            case JsonValueKind.False:
+                return "否";
+            case JsonValueKind.Number:
+                return element.TryGetDecimal(out var number) ? FormatNumber(number) : element.ToString();
+            case JsonValueKind.String:
+                var text = element.GetString() ?? string.Empty;
+                // 时间去成 yyyy-MM-dd：ISO 原文（2026-11-14T17:02:33.237385）在图表标签上又长又难读
+                return text.Length > 10
+                       && text[4] == '-'
+                       && DateTime.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.None, out var time)
+                    ? time.ToString("yyyy-MM-dd")
+                    : text;
+            default:
+                return element.ToString();
+        }
+    }
+
+    private static bool TryNumber(object? value, out double number)
+    {
+        switch (value)
+        {
+            case null:
+                number = 0;
+                return false;
+            case decimal d:
+                number = (double)d;
+                return true;
+            case double d:
+                number = d;
+                return true;
+            case float f:
+                number = f;
+                return true;
+            case int i:
+                number = i;
+                return true;
+            case long l:
+                number = l;
+                return true;
+            case short s:
+                number = s;
+                return true;
+            case string text:
+                return double.TryParse(text, out number);
+            case System.Text.Json.JsonElement element:
+                switch (element.ValueKind)
+                {
+                    case JsonValueKind.Number:
+                        return element.TryGetDouble(out number);
+                    case JsonValueKind.String:
+                        return double.TryParse(element.GetString(), NumberStyles.Any, CultureInfo.InvariantCulture, out number);
+                    default:
+                        number = 0;
+                        return false;
+                }
+
+            default:
+                number = 0;
+                return false;
+        }
+    }
+
+    private static string FormatNumber(decimal value)
+        => Math.Abs(value % 1) < 0.0001m ? value.ToString("0") : value.ToString("0.##");
+
+    private static string Trim(string value, int max)
+        => string.IsNullOrEmpty(value) || value.Length <= max ? value : value[..max] + "…";
+}

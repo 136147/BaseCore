@@ -1,0 +1,231 @@
+@*
+    报表数据集网格：租户页 / 平台页共用一份字段与列定义。
+    数据集三种来源：0 本地库 SQL / 1 外部库 SQL（挂数据库连接）/ 2 HTTP 接口。
+    按钮显隐按 sys_report_dataset:* 判定（平台页的承载按钮是同一批码，挂在 plat_report_dataset 下）。
+*@
+@inject UiApiClient Api
+@inject UiPermissionService Permissions
+@inject UiToastService Toast
+
+<EntityCrud Title="@Title"
+            Description="@Description"
+            Controller="SysReportDataset"
+            Entity="SysReportDataset"
+            PermissionPrefix="@PermissionPrefix"
+            SearchField="name"
+            SearchPlaceholder="按数据集名称或编码模糊查询"
+            Fields="@Columns"
+            FormFields="@EditFields"
+            LabelSpecs="@Labels">
+    <RowActions Context="row">
+        @if (_canTest)
+        {
+            <button type="button"
+                    class="btn btn-sm btn-outline-secondary"
+                    data-report-dataset-test
+                    disabled="@(_testingId is not null)"
+                    @onclick="() => TestAsync(row)">
+                @(IsTesting(row) ? "试运行中…" : "试运行")
+            </button>
+        }
+    </RowActions>
+</EntityCrud>
+
+@code {
+    /// <summary>卡片标题</summary>
+    [Parameter] public string Title { get; set; } = "报表数据集";
+
+    /// <summary>卡片说明</summary>
+    [Parameter] public string Description { get; set; } = "定义报表取数来源：本地库 SQL、外部库 SQL 或 HTTP 接口。SQL 只允许单条查询语句，参数用 @name 绑定。";
+
+    /// <summary>权限前缀</summary>
+    [Parameter] public string PermissionPrefix { get; set; } = "sys_report_dataset";
+
+    private bool _canTest;
+
+    private decimal? _testingId;
+
+    private static readonly string[] Columns =
+    {
+        "code|数据集编码", "name|名称", "datasetType|类型|select|||||dict:REPORT_DATASET_TYPE",
+        "rowLimit|行数上限", "timeoutSeconds|超时(秒)", "crossTenant|跨租户汇总|bool",
+        "isEnabled|是否启用|bool", "remark|备注", "createdTime|创建时间"
+    };
+
+    private static readonly string[] EditFields =
+    {
+        "code|数据集编码|text||required",
+        "name|名称|text||required",
+        "datasetType|类型|select|||||dict:REPORT_DATASET_TYPE",
+        // 数据库连接直接选「数据库连接」里已经配好的那一行，不用再手填主键：
+        // select + 第 6 段来源 = /api/SysDbConnection/List（取值 id、显示 name）
+        "dataSourceId|数据库连接|select|||SysDbConnection:id:name|||show:datasetType=1",
+        "sqlText|SQL 查询|textarea||||||show:datasetType=0,1",
+        "apiConfig|接口配置 JSON|textarea||||||show:datasetType=2",
+        "apiSecretInput|接口凭据|password||||||show:datasetType=2",
+        "paramDef|参数定义 JSON|textarea",
+        "fieldDef|字段定义 JSON|textarea",
+        "rowLimit|行数上限|number",
+        "timeoutSeconds|超时(秒)|number",
+        "crossTenant|跨租户汇总|bool",
+        "cacheSeconds|缓存秒数|number",
+        "isEnabled|是否启用|bool",
+        "remark|备注|textarea"
+    };
+
+    private static readonly string[] Labels =
+    {
+        "datasetType=0 本地库 SQL；1 外部库 SQL；2 HTTP 接口",
+        "dataSourceId=外部库 SQL 必选：下拉里是「数据库连接」已配置好的连接（没有就先到「数据库连接」新增）",
+        "sqlText=外面不要再包一层；只允许单条 SELECT / WITH，参数写 @参数名",
+        "apiConfig={\"url\":\"https://...\",\"method\":\"GET\"}；凭据只写在这里的 authType，密钥填下面一栏",
+        "apiSecretInput=保存时加密；编辑时留空表示不修改",
+        "paramDef=[{\"name\":\"beginDate\",\"label\":\"开始日期\",\"type\":\"date\",\"required\":true}]",
+        "rowLimit=单次最多返回的行数（1-50000）",
+        "crossTenant=只有平台管理员、且数据集明确允许时才可开启"
+    };
+
+    /// <summary>读取「试运行」按钮权限（超管直通）</summary>
+    protected override async Task OnInitializedAsync()
+    {
+        _canTest = await Permissions.CanAsync(PermissionPrefix, "test");
+    }
+
+    private bool IsTesting(Dictionary<string, System.Text.Json.JsonElement> row)
+    {
+        var id = IdOf(row);
+        return id is not null && _testingId == id;
+    }
+
+    private async Task TestAsync(Dictionary<string, System.Text.Json.JsonElement> row)
+    {
+        var id = IdOf(row);
+        if (id is null || _testingId is not null)
+        {
+            return;
+        }
+
+        _testingId = id;
+        StateHasChanged();
+        try
+        {
+            var response = await Api.PostAsync<System.Text.Json.JsonElement>(
+                "/api/SysReportDataset/Test",
+                new Dictionary<string, object?> { ["datasetId"] = id.Value, ["all"] = false, ["pageIndex"] = 1, ["pageSize"] = 20 });
+            var result = response.Data;
+
+            var ok = GetBool(result, "ok");
+            var message = GetString(result, "message");
+            var total = GetInt(result, "total") ?? 0;
+            var elapsed = GetInt(result, "elapsedMs") ?? 0;
+            if (ok)
+            {
+                Toast.Success($"试运行成功：{total} 行（{elapsed} ms）{(string.IsNullOrWhiteSpace(message) ? string.Empty : " · " + message)}");
+            }
+            else
+            {
+                Toast.Danger(string.IsNullOrWhiteSpace(message) ? "试运行失败。" : message!);
+            }
+        }
+        catch (Exception ex)
+        {
+            Toast.Danger($"试运行失败：{ex.Message}");
+        }
+        finally
+        {
+            _testingId = null;
+            StateHasChanged();
+        }
+    }
+
+    private static decimal? IdOf(Dictionary<string, System.Text.Json.JsonElement> row)
+    {
+        if (!row.TryGetValue("id", out var element))
+        {
+            return null;
+        }
+
+        if (element.ValueKind == System.Text.Json.JsonValueKind.Number && element.TryGetDecimal(out var number))
+        {
+            return number;
+        }
+
+        return element.ValueKind == System.Text.Json.JsonValueKind.String
+               && decimal.TryParse(element.GetString(), out var parsed)
+            ? parsed
+            : null;
+    }
+
+    private static bool TryGetProperty(System.Text.Json.JsonElement data, string name, out System.Text.Json.JsonElement value)
+    {
+        value = default;
+        if (data.ValueKind != System.Text.Json.JsonValueKind.Object)
+        {
+            return false;
+        }
+
+        if (data.TryGetProperty(name, out value))
+        {
+            return true;
+        }
+
+        foreach (var property in data.EnumerateObject())
+        {
+            if (string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase))
+            {
+                value = property.Value;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static string? GetString(System.Text.Json.JsonElement data, string name)
+    {
+        if (!TryGetProperty(data, name, out var value))
+        {
+            return null;
+        }
+
+        return value.ValueKind switch
+        {
+            System.Text.Json.JsonValueKind.String => value.GetString(),
+            System.Text.Json.JsonValueKind.Null or System.Text.Json.JsonValueKind.Undefined => null,
+            _ => value.ToString()
+        };
+    }
+
+    private static bool GetBool(System.Text.Json.JsonElement data, string name)
+    {
+        if (!TryGetProperty(data, name, out var value))
+        {
+            return false;
+        }
+
+        return value.ValueKind switch
+        {
+            System.Text.Json.JsonValueKind.True => true,
+            System.Text.Json.JsonValueKind.String => bool.TryParse(value.GetString(), out var parsed) && parsed,
+            _ => false
+        };
+    }
+
+    private static int? GetInt(System.Text.Json.JsonElement data, string name)
+    {
+        if (!TryGetProperty(data, name, out var value))
+        {
+            return null;
+        }
+
+        if (value.ValueKind == System.Text.Json.JsonValueKind.Number && value.TryGetInt32(out var number))
+        {
+            return number;
+        }
+
+        return value.ValueKind == System.Text.Json.JsonValueKind.String
+               && int.TryParse(value.GetString(), out var parsed)
+            ? parsed
+            : null;
+    }
+}

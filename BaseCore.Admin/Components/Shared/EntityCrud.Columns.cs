@@ -386,6 +386,9 @@ public partial class EntityCrud
         {
             _columnFilterTo.Remove(key);
         }
+
+        // 时间列在列设置里选了「快捷范围」的（默认「无」），打开页面就按这个范围预置查询条件
+        ApplyDefaultQuickRanges();
     }
 
     /// <summary>保存列偏好与默认排序（失败只提示，不影响当前操作）</summary>
@@ -623,7 +626,7 @@ public partial class EntityCrud
     /// <c>visibility</c> 设成 hidden：表头「操作」和查询行那一格照常显示，按钮看不见也点不到，
     /// 列宽保留。见 app.css「查询期间只隐藏数据行的操作按钮」。
     /// </summary>
-    private bool ShowActionsColumn => _firstQueryDone;
+    private bool ShowActionsColumn => AllowActions && _firstQueryDone;
 
     /// <summary>
     /// 收等待层：接口已经返回、数据也渲染好了，这里再停留 <see cref="BusyOverlayHoldMs"/> 毫秒才撤，

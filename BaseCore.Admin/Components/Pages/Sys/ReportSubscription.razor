@@ -1,0 +1,7 @@
+@page "/admin/sys/report-subscription"
+@inject UiApiClient Api
+
+<PageTitle>报表订阅</PageTitle>
+
+<ReportSubscriptionGrid Title="报表订阅"
+                        Description="按 Cron 定时生成报表快照（CSV）并存到文件服务；「立即运行」用于验证配置，失败原因见「上次说明」。" />

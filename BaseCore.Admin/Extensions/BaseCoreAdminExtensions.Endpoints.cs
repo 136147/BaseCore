@@ -120,31 +120,43 @@ namespace BaseCore.Admin.Extensions
         }
 
         /// <summary>
-        /// 外部应用的默认主页路径（与这两个应用在 <c>SYS_APP.HOMEPATH</c> 里的种子值一致）。
+        /// 外部应用的默认主页路径（与这几个应用在 <c>SYS_APP.HOMEPATH</c> 里的种子值一致）。
         /// </summary>
         /// <remarks>
-        /// 免登录桥只服务自带的两个页面：打印服务 <c>/print</c>（模板列表）、任务调度 <c>/jobs</c>。
-        /// 要落别的深链，调用方用 <c>path=</c> 显式指定（<see cref="NormalizeSsoTargetPath"/> 会收紧）。
+        /// 免登录桥只服务自带的三个页面：打印服务 <c>/print</c>（模板列表）、任务调度 <c>/jobs</c>、
+        /// 报表工作台 <c>/</c>（报表与看板列表）。要落别的深链，调用方用 <c>path=</c> 显式指定
+        /// （<see cref="NormalizeSsoTargetPath"/> 会收紧）。
         /// </remarks>
         private static string ResolveSsoHomePath(string? appCode)
         {
-            return string.Equals(appCode, "jobhost", StringComparison.OrdinalIgnoreCase) ? "/jobs" : "/print";
+            if (string.Equals(appCode, "jobhost", StringComparison.OrdinalIgnoreCase))
+            {
+                return "/jobs";
+            }
+
+            return string.Equals(appCode, "reporthost", StringComparison.OrdinalIgnoreCase) ? "/" : "/print";
         }
 
         /// <summary>
         /// 外部应用的站点地址：按应用编码取它自己的 PublicUrl（<c>PrintHost:PublicUrl</c> /
-        /// <c>JobHost:PublicUrl</c>），没配就用本机默认端口。
+        /// <c>JobHost:PublicUrl</c> / <c>ReportHost:PublicUrl</c>），没配就用本机默认端口。
         /// </summary>
         /// <remarks>
         /// 免登录桥（<c>/admin/sso/extapp/auto</c>）用它拼目标地址；会话令牌拿不到时也用它退回该应用的登录页。
         /// 早先这里只读 <c>PrintHost:PublicUrl</c>：任务调度（jobhost）会被送去打印服务的登录页，
         /// 打印服务反过来又把人送回这座桥，看起来就是「点定时任务却打开打印服务」。
+        /// 报表工作台（reporthost）同样必须有自己的分支：它没有登录页，退回时只能回后台登录页。
         /// </remarks>
         private static string ResolveSsoFallbackBase(IConfiguration configuration, string? appCode)
         {
-            var isJobHost = string.Equals(appCode, "jobhost", StringComparison.OrdinalIgnoreCase);
-            var key = isJobHost ? "JobHost:PublicUrl" : "PrintHost:PublicUrl";
-            var fallback = isJobHost ? "http://127.0.0.1:5299" : "http://127.0.0.1:5399";
+            var (key, fallback) = appCode switch
+            {
+                var code when string.Equals(code, "jobhost", StringComparison.OrdinalIgnoreCase)
+                    => ("JobHost:PublicUrl", "http://127.0.0.1:5299"),
+                var code when string.Equals(code, "reporthost", StringComparison.OrdinalIgnoreCase)
+                    => ("ReportHost:PublicUrl", "http://127.0.0.1:5499"),
+                _ => ("PrintHost:PublicUrl", "http://127.0.0.1:5399")
+            };
             var configured = configuration[key];
             var value = string.IsNullOrWhiteSpace(configured) ? fallback : configured.Trim();
             return value.TrimEnd('/');

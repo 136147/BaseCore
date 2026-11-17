@@ -1149,6 +1149,25 @@ html[data-bc-sidebar="collapsed"] .bc-toggle-icon-collapsed {
     flex: 0 0 auto;
 }
 
+/* 时间列在快捷查询条上的「范围类型」下拉（无/查询当天/近 7 天/某月…）：
+   固定窄宽，别把后面的起止日期框挤成换行 */
+.bc-quick-range {
+    flex: 0 0 auto;
+    width: 7.4rem;
+    min-width: 7.4rem;
+    padding: .15rem .3rem;
+    font-size: .8rem;
+}
+
+/* 选到「某月」时多出来的月份选择框 */
+.bc-quick-month {
+    flex: 0 0 auto;
+    width: 8.6rem;
+    min-width: 8.6rem;
+    padding: .15rem .3rem;
+    font-size: .8rem;
+}
+
 /* 表头查询行里的日期范围：一格放两个日期框 + 「~」，宽度不够时等比压缩而不是换行 */
 .bc-filter-range {
     display: inline-flex;
@@ -3167,13 +3186,22 @@ body.bc-col-resizing {
     min-width: 0;
 }
 
-/* 「快捷查询」一格：一颗复选框 + 「快捷」小字，或不可配时的「—」 */
+/* 列设置里「快捷查询」一格：一颗复选框 + 「快捷」小字（时间列勾上后再多一个默认范围下拉） */
 .bc-column-quick {
     display: inline-flex;
     align-items: center;
     gap: .2rem;
     min-width: 0;
     white-space: nowrap;
+}
+
+/* 时间列勾了「快捷」后的默认范围下拉：故意做窄，列设置整行还有宽度/顺序两格要放 */
+.bc-column-quick-range {
+    flex: 0 1 auto;
+    width: 6.2rem;
+    min-width: 0;
+    padding: .15rem .25rem;
+    font-size: .8rem;
 }
 
 .bc-column-quick .bc-checkbox {
@@ -5334,4 +5362,1488 @@ body.bc-col-resizing {
     padding: .35rem .45rem;
     color: #94a3b8;
     font-size: .82rem;
+}
+
+/* ===== 首页菜单搜索（HomeMenuSearch.razor） =====
+   两个首页（/admin/home、/admin/plat/home）共用：大号搜索框 + 下拉候选 + 搜索历史。
+   候选面板是普通浮层（绝对定位于输入框下方），不要给它的祖先加 overflow:hidden，否则会被裁掉。 */
+.bc-home-page {
+    position: relative;
+    width: 100%;
+    max-width: 880px;
+    margin: 0 auto;
+    padding-top: clamp(.5rem, 4vh, 2.6rem);
+    gap: 1.35rem;
+    animation: bc-home-rise .38s ease-out both;
+}
+
+@keyframes bc-home-rise {
+    from {
+        opacity: 0;
+        transform: translateY(8px);
+    }
+}
+
+.bc-home-hero {
+    position: relative;
+    text-align: center;
+    padding: .9rem 0 .2rem;
+}
+
+/* 顶部一团很淡的主题色光晕，避免落地页是一块纯灰 */
+.bc-home-hero::before {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: -3.2rem;
+    width: min(34rem, 96%);
+    height: 15rem;
+    transform: translateX(-50%);
+    background: radial-gradient(closest-side, rgba(37, 99, 235, .13), rgba(37, 99, 235, 0) 72%);
+    pointer-events: none;
+    z-index: 0;
+}
+
+.bc-home-hero > * {
+    position: relative;
+    z-index: 1;
+}
+
+.bc-home-eyebrow {
+    display: inline-flex;
+    align-items: center;
+    gap: .35rem;
+    padding: .2rem .65rem;
+    border: 1px solid #dbeafe;
+    border-radius: 999px;
+    background: #eff6ff;
+    color: #2563eb;
+    font-size: .72rem;
+    letter-spacing: .08em;
+}
+
+.bc-home-hero h1 {
+    margin: .8rem 0 0;
+    color: #0f172a;
+    font-size: 2rem;
+    font-weight: 700;
+    letter-spacing: .16em;
+    text-indent: .16em;
+}
+
+.bc-home-hero p {
+    margin: .55rem 0 0;
+    color: #64748b;
+    font-size: .92rem;
+}
+
+.bc-home-search {
+    position: relative;
+    padding: 1.15rem 1.25rem 1.05rem;
+    border: 1px solid #e2e8f0;
+    border-radius: 1.1rem;
+    background: linear-gradient(180deg, #fff, #fbfdff);
+    box-shadow: 0 1px 2px rgba(15, 23, 42, .04), 0 22px 44px -30px rgba(15, 23, 42, .4);
+}
+
+/* 卡片顶部一条极细的主题色描边 */
+.bc-home-search::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto;
+    height: 2px;
+    border-radius: 1.1rem 1.1rem 0 0;
+    background: linear-gradient(90deg, rgba(37, 99, 235, .85), rgba(96, 165, 250, .45), rgba(37, 99, 235, .85));
+    opacity: .75;
+}
+
+.bc-home-search-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: .75rem;
+    margin-bottom: .65rem;
+}
+
+.bc-home-search-title {
+    color: #0f172a;
+    font-size: .95rem;
+    font-weight: 600;
+}
+
+.bc-home-search-title i {
+    margin-right: .25rem;
+    color: #2563eb;
+}
+
+.bc-home-search-hint {
+    color: #94a3b8;
+    font-size: .76rem;
+}
+
+.bc-home-search-field {
+    position: relative;
+}
+
+.bc-home-search-box {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: .55rem;
+    padding: 0 .5rem 0 .85rem;
+    border: 1px solid #e2e8f0;
+    border-radius: .8rem;
+    background: #f8fafc;
+    transition: border-color .16s, box-shadow .16s, background .16s;
+}
+
+.bc-home-search-box:focus-within {
+    border-color: #2563eb;
+    background: #fff;
+    box-shadow: 0 0 0 .25rem rgba(37, 99, 235, .12);
+}
+
+.bc-home-search-icon {
+    flex: 0 0 auto;
+    color: #94a3b8;
+    font-size: .95rem;
+    transition: color .16s;
+}
+
+.bc-home-search-box:focus-within .bc-home-search-icon {
+    color: #2563eb;
+}
+
+.bc-home-search-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 3.05rem;
+    border: 0;
+    outline: 0;
+    background: transparent;
+    caret-color: #2563eb;
+    color: #0f172a;
+    font-size: 1.02rem;
+}
+
+.bc-home-search-input::placeholder {
+    color: #94a3b8;
+}
+
+.bc-home-search-clear {
+    flex: 0 0 auto;
+    width: 1.35rem;
+    height: 1.35rem;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: #e5e7eb;
+    color: #6b7280;
+    font-size: 1rem;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.bc-home-search-clear:hover {
+    background: #d1d5db;
+    color: #111827;
+}
+
+.bc-home-search-kbd {
+    flex: 0 0 auto;
+    padding: .12rem .4rem;
+    border: 1px solid #e5e7eb;
+    border-bottom-width: 2px;
+    border-radius: .3rem;
+    background: #fff;
+    color: #9ca3af;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: .68rem;
+}
+
+.bc-home-search-panel {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: calc(100% + .4rem);
+    z-index: 60;
+    padding: .35rem;
+    border: 1px solid #dbe3ef;
+    border-radius: .85rem;
+    background: #fff;
+    box-shadow: 0 26px 54px -20px rgba(15, 23, 42, .3);
+    animation: bc-home-panel .16s ease-out both;
+}
+
+@keyframes bc-home-panel {
+    from {
+        opacity: 0;
+        transform: translateY(-4px);
+    }
+}
+
+.bc-home-search-panel-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .5rem;
+    padding: .35rem .5rem .4rem;
+    border-bottom: 1px solid #eef2f7;
+    color: #94a3b8;
+    font-size: .74rem;
+}
+
+.bc-home-search-results {
+    max-height: 19rem;
+    overflow-y: auto;
+    padding: .25rem 0;
+}
+
+.bc-home-search-result {
+    display: flex;
+    align-items: center;
+    gap: .65rem;
+    width: 100%;
+    padding: .55rem .6rem;
+    border: 0;
+    border-radius: .55rem;
+    background: transparent;
+    text-align: left;
+    cursor: pointer;
+    transition: background .12s, box-shadow .12s;
+}
+
+.bc-home-search-result:hover {
+    background: #f6faff;
+}
+
+.bc-home-search-result.is-active {
+    background: #eef6ff;
+    box-shadow: inset 2px 0 0 #2563eb;
+}
+
+.bc-home-search-result-icon {
+    flex: 0 0 1.1rem;
+    width: 1.1rem;
+    color: #6b7280;
+    text-align: center;
+}
+
+.bc-home-search-result:hover .bc-home-search-result-icon,
+.bc-home-search-result.is-active .bc-home-search-result-icon {
+    color: #2563eb;
+}
+
+.bc-home-search-result-main {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: .05rem;
+    min-width: 0;
+}
+
+.bc-home-search-result-name {
+    overflow: hidden;
+    color: #111827;
+    font-size: .9rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bc-home-search-result.is-active .bc-home-search-result-name {
+    color: #1d4ed8;
+}
+
+.bc-home-search-result-group {
+    overflow: hidden;
+    color: #9ca3af;
+    font-size: .75rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bc-home-search-result-path {
+    flex: 0 0 auto;
+    max-width: 35%;
+    overflow: hidden;
+    color: #9ca3af;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: .74rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bc-home-search-result-flag {
+    flex: 0 0 auto;
+    padding: .02rem .35rem;
+    border: 1px solid #bfdbfe;
+    border-radius: 999px;
+    background: #eff6ff;
+    color: #1d4ed8;
+    font-size: .68rem;
+}
+
+.bc-home-search-empty {
+    padding: 1.1rem .6rem;
+    color: #9ca3af;
+    font-size: .85rem;
+    text-align: center;
+}
+
+.bc-home-search-history {
+    margin-top: 1.1rem;
+    padding-top: .95rem;
+    border-top: 1px solid #eef2f7;
+}
+
+.bc-home-search-history-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .5rem;
+    color: #64748b;
+    font-size: .78rem;
+}
+
+.bc-home-search-history-head i {
+    margin-right: .2rem;
+    color: #94a3b8;
+}
+
+.bc-home-search-history-clear {
+    padding: .1rem .3rem;
+    border: 0;
+    border-radius: .3rem;
+    background: transparent;
+    color: #94a3b8;
+    font-size: .76rem;
+    cursor: pointer;
+    transition: color .14s, background .14s;
+}
+
+.bc-home-search-history-clear:hover {
+    background: #fef2f2;
+    color: #dc2626;
+}
+
+.bc-home-search-history-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .45rem;
+    margin-top: .6rem;
+}
+
+.bc-home-search-history-item {
+    display: inline-flex;
+    align-items: center;
+    gap: .32rem;
+    max-width: 100%;
+    padding: .3rem .7rem;
+    border: 1px solid #e2e8f0;
+    border-radius: .6rem;
+    background: #fff;
+    color: #334155;
+    font-size: .8rem;
+    cursor: pointer;
+    transition: border-color .14s, background .14s, color .14s, box-shadow .14s;
+}
+
+.bc-home-search-history-item i {
+    color: #94a3b8;
+}
+
+.bc-home-search-history-item span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bc-home-search-history-item:hover {
+    border-color: #bfdbfe;
+    background: #f5faff;
+    color: #1d4ed8;
+    box-shadow: 0 2px 8px -3px rgba(37, 99, 235, .35);
+}
+
+.bc-home-search-history-item:hover i {
+    color: #2563eb;
+}
+
+.bc-home-search-history-empty {
+    margin: .55rem 0 0;
+    color: #94a3b8;
+    font-size: .78rem;
+}
+
+@media (max-width: 720px) {
+    .bc-home-hero h1 {
+        font-size: 1.65rem;
+    }
+
+    .bc-home-search {
+        padding: .95rem .95rem .85rem;
+    }
+
+    .bc-home-search-hint,
+    .bc-home-search-result-path,
+    .bc-home-search-kbd {
+        display: none;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .bc-home-page,
+    .bc-home-search-panel {
+        animation: none;
+    }
+}
+
+/* ===== 报表运行页（/admin/report/view/{code}、/admin/plat/report/view/{code}） ===== */
+.bc-report-page {
+    gap: .85rem;
+}
+
+.bc-report-title {
+    font-size: 1.15rem;
+    font-weight: 600;
+    margin: 0;
+}
+
+/* 参数区是网格上方的一条工具条（.bc-toolbar）：标签 + 控件成对横排，与基础网格的快捷查询条一致 */
+.bc-report-params {
+    gap: .35rem 1rem;
+    align-items: center;
+}
+
+.bc-report-param {
+    display: inline-flex;
+    align-items: center;
+    gap: .3rem;
+    flex: 0 0 auto;
+    white-space: nowrap;
+}
+
+.bc-report-param-label {
+    font-size: .78rem;
+    color: #475569;
+}
+
+/* 报表查询控件（列查询行 + 上方快捷查询条共用）：输入 / 数字区间 / 下拉 / 日期区间 + 框内 × */
+.bc-report-filter {
+    display: inline-flex;
+    align-items: center;
+    gap: .3rem;
+    flex-wrap: nowrap;
+    min-width: 0;
+}
+
+.bc-report-filter .bc-filter-cell,
+.bc-report-filter .bc-filter-select {
+    width: 8.6rem;
+    min-width: 0;
+}
+
+.bc-report-filter .bc-filter-num {
+    width: 5.4rem;
+}
+
+.bc-report-filter .bc-filter-clear {
+    padding: 0 .2rem;
+    line-height: 1;
+    text-decoration: none;
+    color: #64748b;
+}
+
+.bc-report-filter .bc-filter-clear:hover {
+    color: #dc2626;
+}
+
+/* 快捷查询条已并入参数区那条工具条（.bc-report-params），这里只管底部分页条的排布：
+   左边行数/耗时/租户范围，右边翻页按钮，窄屏换行 */
+.bc-report-pager {
+    justify-content: space-between;
+    width: 100%;
+}
+
+.bc-report-pager-btns {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: .6rem;
+}
+
+.bc-report-required {
+    color: #dc2626;
+    font-style: normal;
+    margin-left: .1rem;
+}
+
+/* 日期区间参数：范围预设 + 「开始 ~ 结束」日期，同一行排开 */
+.bc-report-range {
+    display: flex;
+    align-items: center;
+    gap: .35rem;
+}
+
+.bc-report-range select {
+    width: 8.2rem;
+    flex: none;
+}
+
+.bc-report-range input[type='date'],
+.bc-report-range input[type='month'] {
+    width: 9.4rem;
+    flex: none;
+}
+
+@media (max-width: 720px) {
+    .bc-report-range {
+        flex-wrap: wrap;
+    }
+}
+
+.bc-report-cross-box {
+    display: flex;
+    align-items: center;
+    gap: .4rem;
+}
+
+.bc-report-cross-box input[type='text'] {
+    min-width: 16rem;
+}
+
+.bc-report-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .35rem 1rem;
+    align-items: center;
+    font-size: .82rem;
+    color: #475569;
+}
+
+/* 排序/筛选提示的固定位置：始终占一行，出现与否都不改变 meta 高度，
+   下面的网格是 flex:1 撑高的，meta 涨一行它就会矮一行（点排序时看着像网格高度在跳） */
+.bc-report-meta-state {
+    display: inline-flex;
+    align-items: center;
+    gap: .35rem;
+    height: 1.5rem;
+    overflow: hidden;
+    white-space: nowrap;
+}
+
+.bc-report-warn {
+    color: #b45309;
+}
+
+.bc-report-pager {
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: .4rem;
+}
+
+.bc-report-table-wrap {
+    overflow: auto;
+    border: 1px solid #e5e7eb;
+    border-radius: .5rem;
+    max-height: 60vh;
+}
+
+.bc-report-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: .82rem;
+}
+
+.bc-report-table th,
+.bc-report-table td {
+    padding: .42rem .6rem;
+    border-bottom: 1px solid #eef0f3;
+    white-space: nowrap;
+    text-align: left;
+}
+
+.bc-report-table thead th {
+    position: sticky;
+    top: 0;
+    background: #f8fafc;
+    font-weight: 600;
+    color: #334155;
+    z-index: 1;
+}
+
+.bc-report-table tbody tr:hover {
+    background: #f8fbff;
+}
+
+.bc-report-table .bc-num {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+/* 自定义报表页没有操作列：报表名称本身就是进入运行页（查询）的链接 */
+.bc-report-open-link {
+    color: #1d4ed8;
+    font-weight: 600;
+    text-decoration: none;
+}
+
+.bc-report-open-link:hover,
+.bc-report-open-link:focus {
+    text-decoration: underline;
+}
+
+.bc-report-empty {
+    padding: 1.6rem;
+    text-align: center;
+    color: #6b7280;
+}
+
+/* 结果表格走基础网格的 .bc-table（表头吸顶、斑马纹、悬停、查询行都沿用它的规则），
+   这里只补数值列右对齐——结果列是运行时才有的，页面里写不出列宽类。 */
+.bc-report-page .bc-table .bc-num {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+.bc-report-filter-hint {
+    display: inline-flex;
+    align-items: center;
+    gap: .35rem;
+    color: #0f766e;
+}
+
+.bc-report-filter-hint .btn-link {
+    padding: 0 .15rem;
+    font-size: .8rem;
+}
+
+/* ---------- 列设置（运行页，弹窗里那排复选，与基础网格的列设置同一观感） ---------- */
+.bc-column-tip {
+    margin: 0 0 .5rem;
+    font-size: .8rem;
+    line-height: 1.5;
+}
+
+.bc-report-columns-list {
+    display: flex;
+    flex-direction: column;
+    gap: .15rem;
+    padding: .1rem 0;
+    max-height: 20rem;
+    overflow: auto;
+}
+
+/* 每列一行：显示勾选 + 「快捷查询」勾选 + ↑↓ 调顺序（右对齐），与基础网格列设置面板的行结构对齐 */
+.bc-report-column-row {
+    display: flex;
+    align-items: center;
+    gap: .6rem;
+    padding: .18rem .35rem;
+    border-radius: 4px;
+    font-size: .82rem;
+}
+
+.bc-report-column-row:hover {
+    background: #f1f5f9;
+}
+
+.bc-report-column-row .bc-checkbox {
+    display: inline-flex;
+    align-items: center;
+    gap: .3rem;
+    margin: 0;
+}
+
+.bc-report-column-row .bc-checkbox:first-child {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.bc-report-column-row .bc-checkbox span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bc-report-column-row .bc-checkbox-quick {
+    flex: 0 0 auto;
+    color: #64748b;
+}
+
+.bc-report-column-move {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    gap: .1rem;
+}
+
+.bc-report-column-move .btn-link {
+    padding: 0 .2rem;
+    font-size: .85rem;
+    line-height: 1;
+    text-decoration: none;
+}
+
+.bc-report-column-move .btn-link:disabled {
+    color: #cbd5e1;
+}
+
+/* 列设置里的「类型 / 格式」下拉：跟列名同一行，窄一点，别把行撑开 */
+.bc-report-column-row .bc-report-column-select {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    gap: .25rem;
+    margin: 0;
+    color: #64748b;
+}
+
+.bc-report-column-row .bc-report-column-select select {
+    width: auto;
+    min-width: 5.6rem;
+    height: 1.6rem;
+    padding: 0 .3rem;
+    font-size: .78rem;
+}
+
+/* 运行页网格：列与列之间有竖线（最后一列不留），用户反馈「列没有边框」 */
+.bc-report-page .bc-table th,
+.bc-report-page .bc-table td {
+    border-right: 1px solid #eef0f3;
+}
+
+.bc-report-page .bc-table th:last-child,
+.bc-report-page .bc-table td:last-child {
+    border-right: 0;
+}
+
+/* 表头查询行里的控件要铺满单元格宽度（上方快捷查询条仍用固定 8.6rem，两边语义不同） */
+.bc-report-page .bc-table thead tr.bc-filter-row .bc-report-filter {
+    display: flex;
+    width: 100%;
+    min-width: 0;
+}
+
+.bc-report-page .bc-table thead tr.bc-filter-row .bc-report-filter .bc-filter-cell,
+.bc-report-page .bc-table thead tr.bc-filter-row .bc-report-filter .bc-filter-select {
+    width: 100%;
+    min-width: 0;
+}
+
+.bc-report-page .bc-table thead tr.bc-filter-row .bc-report-filter .bc-filter-num {
+    width: calc(50% - .2rem);
+    min-width: 0;
+}
+
+/* 表头排序：可点的表头 + 当前排序列的箭头（与基础网格的表头排序同一观感） */
+.bc-report-page .bc-table thead th {
+    cursor: pointer;
+    user-select: none;
+    /* 表头不换行：排序箭头出现/消失都不该改变行高，否则点一下排序网格高度就跳 */
+    white-space: nowrap;
+}
+
+.bc-report-page .bc-table thead th.bc-sorted {
+    color: #1d4ed8;
+}
+
+.bc-sort-arrow {
+    display: inline-block;
+    min-width: .85em;
+    margin-left: .2rem;
+    font-size: .75rem;
+    line-height: 1;
+    text-align: center;
+}
+
+/* 未排序时箭头只占位不显示：始终留出同样的宽度，表头宽度、行高都不跳 */
+.bc-sort-arrow-idle {
+    visibility: hidden;
+}
+
+.bc-report-chart {
+    padding: .5rem 0 0;
+}
+
+.bc-report-chart-title {
+    font-size: .85rem;
+    font-weight: 600;
+    color: #334155;
+    margin-bottom: .25rem;
+}
+
+.bc-report-svg {
+    width: 100%;
+    max-width: 720px;
+    height: auto;
+    display: block;
+}
+
+.bc-report-svg-pie {
+    max-width: 320px;
+}
+
+.bc-report-grid {
+    stroke: #eef1f5;
+    stroke-width: 1;
+}
+
+.bc-report-tick,
+.bc-report-xlabel {
+    font-size: 9px;
+    fill: #94a3b8;
+}
+
+.bc-report-bar {
+    fill: #2563eb;
+    opacity: .85;
+}
+
+.bc-report-bar:hover {
+    opacity: 1;
+}
+
+.bc-report-line {
+    stroke: #2563eb;
+    stroke-width: 2;
+}
+
+.bc-report-dot {
+    fill: #fff;
+    stroke: #2563eb;
+    stroke-width: 2;
+}
+
+.bc-report-slice {
+    stroke: #fff;
+    stroke-width: 1.5;
+}
+
+@media (max-width: 720px) {
+    .bc-report-param {
+        min-width: 100%;
+    }
+
+    .bc-report-pager {
+        margin-left: 0;
+    }
+}
+
+@media print {
+    .bc-sidebar,
+    .bc-topbar,
+    .bc-report-page .bc-page-head .bc-toolbar,
+    .bc-report-params,
+    .bc-report-pager {
+        display: none !important;
+    }
+
+    .bc-report-table-wrap {
+        max-height: none;
+        overflow: visible;
+        border: none;
+    }
+
+    .bc-report-table {
+        font-size: 11px;
+    }
+
+    .bc-report-page {
+        padding: 0 !important;
+    }
+}
+
+/* ===== 报表画布渲染（运行页 / 设计器共用） ===== */
+.bc-report-canvas-card {
+    padding: .5rem 0;
+}
+
+.bc-canvas-viewport {
+    overflow: auto;
+    padding: .5rem;
+    background: #eef1f6;
+    border-radius: .5rem;
+}
+
+.bc-canvas {
+    position: relative;
+    background-color: #fff;
+    border: 1px solid #e2e8f0;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, .08);
+    background-image:
+        linear-gradient(to right, rgba(148, 163, 184, .18) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(148, 163, 184, .18) 1px, transparent 1px);
+    background-size: var(--bc-canvas-grid, 8px) var(--bc-canvas-grid, 8px);
+    touch-action: none;
+}
+
+.bc-canvas-viewport.is-design .bc-canvas {
+    box-shadow: 0 4px 18px rgba(15, 23, 42, .12);
+}
+
+.bc-canvas-item {
+    position: absolute;
+    box-sizing: border-box;
+    overflow: hidden;
+    border: 1px dashed transparent;
+}
+
+.is-design .bc-canvas-item {
+    cursor: move;
+}
+
+.is-design .bc-canvas-item:hover {
+    border-color: rgba(37, 99, 235, .45);
+}
+
+.bc-canvas-item.is-selected {
+    border: 1px solid #2563eb;
+    box-shadow: 0 0 0 2px rgba(37, 99, 235, .18);
+}
+
+.bc-canvas-handle {
+    position: absolute;
+    right: -5px;
+    bottom: -5px;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: #2563eb;
+    border: 1px solid #fff;
+    cursor: nwse-resize;
+    z-index: 2;
+}
+
+.bc-canvas-text {
+    width: 100%;
+    height: 100%;
+    padding: .3rem .45rem;
+    white-space: pre-wrap;
+    overflow: hidden;
+    line-height: 1.45;
+}
+
+.bc-canvas-param {
+    display: flex;
+    align-items: baseline;
+    gap: .35rem;
+    padding: .35rem .45rem;
+    height: 100%;
+    overflow: hidden;
+}
+
+.bc-canvas-param-label {
+    color: #64748b;
+    font-size: .82em;
+}
+
+.bc-canvas-param-value {
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bc-canvas-image {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #f8fafc;
+}
+
+.bc-canvas-image img {
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+}
+
+.bc-canvas-image-empty {
+    color: #94a3b8;
+    font-size: .82rem;
+}
+
+.bc-canvas-line {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+}
+
+.bc-canvas-line::before {
+    content: '';
+    flex: 1;
+    border-top: 1px solid #cbd5e1;
+}
+
+.bc-canvas-pagebreak {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px dashed #f59e0b;
+    border-radius: .25rem;
+    background: #fffbeb;
+    color: #b45309;
+    font-size: 12px;
+}
+
+.bc-canvas-table-wrap {
+    width: 100%;
+    height: 100%;
+    overflow: auto;
+}
+
+.bc-canvas-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+}
+
+.bc-canvas-table th,
+.bc-canvas-table td {
+    padding: .28rem .45rem;
+    border-bottom: 1px solid #eef0f3;
+    text-align: left;
+    white-space: nowrap;
+}
+
+.bc-canvas-table thead th {
+    position: sticky;
+    top: 0;
+    background: #f8fafc;
+    color: #334155;
+    font-weight: 600;
+}
+
+.bc-canvas-table .bc-num {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+/* ===== 报表画布设计器 ===== */
+/* 注意：本节类名（page/body/palette/props/stage）与打印模板设计器 BaseCore.PrintHost 重名，
+   而 PrintHost 也会跨站加载本文件。这里一律挂到页面根 `.bc-page.bc-design-page` 之下，
+   避免泄漏过去改掉它的网格布局（曾导致打印设计器画布没有滚动条、缩略图消失）。 */
+.bc-page.bc-design-page {
+    gap: .75rem;
+}
+
+.bc-design-code {
+    margin-left: .45rem;
+    color: #94a3b8;
+    font-size: .8rem;
+    font-weight: 400;
+}
+
+.bc-page.bc-design-page .bc-design-body {
+    display: grid;
+    grid-template-columns: 210px minmax(0, 1fr) 300px;
+    gap: 1rem;
+    align-items: start;
+}
+
+.bc-page.bc-design-page .bc-design-palette,
+.bc-page.bc-design-page .bc-design-props {
+    display: flex;
+    flex-direction: column;
+    gap: .45rem;
+    padding: .8rem;
+    background: #fff;
+    border: 1px solid #e5e7eb;
+    border-radius: .6rem;
+}
+
+.bc-page.bc-design-page .bc-design-stage {
+    min-width: 0;
+}
+
+.bc-design-section {
+    margin-top: .35rem;
+    color: #475569;
+    font-size: .8rem;
+    font-weight: 600;
+}
+
+.bc-design-add {
+    padding: .38rem .55rem;
+    border: 1px solid #e2e8f0;
+    border-radius: .45rem;
+    background: #f8fafc;
+    color: #334155;
+    font-size: .82rem;
+    text-align: left;
+}
+
+.bc-design-add:hover:not(:disabled) {
+    border-color: #bfdbfe;
+    background: #eff6ff;
+    color: #1d4ed8;
+}
+
+.bc-design-add:disabled {
+    opacity: .55;
+}
+
+.bc-design-layers {
+    display: flex;
+    flex-direction: column;
+    gap: .25rem;
+    max-height: 220px;
+    overflow: auto;
+}
+
+.bc-design-layer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .35rem;
+    padding: .3rem .45rem;
+    border: 1px solid transparent;
+    border-radius: .35rem;
+    background: transparent;
+    color: #334155;
+    font-size: .8rem;
+    text-align: left;
+}
+
+.bc-design-layer:hover {
+    background: #f1f5f9;
+}
+
+.bc-design-layer.is-active {
+    border-color: #bfdbfe;
+    background: #eff6ff;
+    color: #1d4ed8;
+}
+
+.bc-design-layer-id {
+    color: #94a3b8;
+    font-size: .68rem;
+}
+
+.bc-design-field {
+    display: flex;
+    align-items: center;
+    gap: .4rem;
+    color: #475569;
+    font-size: .8rem;
+}
+
+.bc-design-field > span {
+    flex: 0 0 auto;
+}
+
+.bc-design-field input,
+.bc-design-field select,
+.bc-design-field textarea {
+    flex: 1;
+    min-width: 0;
+    height: 1.9rem;
+    padding: 0 .45rem;
+    border: 1px solid #d1d5db;
+    border-radius: .35rem;
+    font-size: .82rem;
+    background: #fff;
+}
+
+.bc-design-field textarea {
+    height: auto;
+    padding: .35rem .45rem;
+    resize: vertical;
+}
+
+.bc-design-field-col {
+    flex-direction: column;
+    align-items: stretch;
+}
+
+.bc-design-grid2 {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: .45rem .6rem;
+}
+
+.bc-design-check {
+    display: flex;
+    align-items: center;
+    gap: .35rem;
+    color: #475569;
+    font-size: .82rem;
+}
+
+.bc-design-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .35rem;
+    margin-top: .4rem;
+}
+
+@media (max-width: 1100px) {
+    .bc-page.bc-design-page .bc-design-body {
+        grid-template-columns: 1fr;
+    }
+
+    .bc-page.bc-design-page .bc-design-palette {
+        flex-direction: row;
+        flex-wrap: wrap;
+        align-items: center;
+    }
+}
+
+/* ============================================================
+   报表大屏（ScreenLayout 下的独立页面：无侧边栏/顶栏）
+   ============================================================ */
+.bc-screen {
+    position: fixed;
+    inset: 0;
+    display: grid;
+    grid-template-rows: auto 1fr auto;
+    gap: .75rem;
+    padding: 1rem 1.25rem;
+    background:
+        radial-gradient(circle at 18% 0%, #17345c 0%, transparent 55%),
+        radial-gradient(circle at 85% 100%, #0d2a4a 0%, transparent 50%),
+        #0b1220;
+    color: #e5edf7;
+    overflow: hidden;
+    z-index: 50;
+}
+
+.bc-screen-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: .6rem 1rem;
+    border: 1px solid rgba(148, 163, 184, .25);
+    border-radius: .9rem;
+    background: rgba(15, 23, 42, .72);
+}
+
+.bc-screen-brand {
+    display: flex;
+    flex-direction: column;
+    gap: .15rem;
+    min-width: 0;
+}
+
+.bc-screen-title {
+    font-size: 1.5rem;
+    font-weight: 700;
+    letter-spacing: .04em;
+    color: #f8fafc;
+}
+
+.bc-screen-sub {
+    font-size: .8rem;
+    color: #94a3b8;
+}
+
+.bc-screen-clock {
+    font-size: 1.35rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: .05em;
+    color: #7dd3fc;
+}
+
+.bc-screen-tools {
+    display: flex;
+    align-items: center;
+    gap: .45rem;
+}
+
+.bc-screen-status {
+    font-size: .8rem;
+    color: #fca5a5;
+}
+
+.bc-screen .btn-outline-light {
+    --bs-btn-color: #cbd5e1;
+    --bs-btn-border-color: rgba(148, 163, 184, .5);
+}
+
+.bc-screen-body {
+    position: relative;
+    overflow: auto;
+    border-radius: 1rem;
+    border: 1px solid rgba(148, 163, 184, .22);
+    background: rgba(15, 23, 42, .55);
+    padding: .9rem;
+}
+
+.bc-screen-card {
+    background: #0f172a;
+    border: 1px solid rgba(148, 163, 184, .2);
+    border-radius: .85rem;
+    padding: 1rem;
+}
+
+/* 画布模型本身是浅色语义（打印机与后台预览共用），大屏里保持白底更清晰 */
+.bc-screen-card .bc-canvas {
+    background: #fff;
+    color: #111827;
+}
+
+.bc-screen-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 1.05rem;
+    color: #e5edf7;
+}
+
+.bc-screen-table th,
+.bc-screen-table td {
+    border-bottom: 1px solid rgba(148, 163, 184, .18);
+    padding: .5rem .7rem;
+    text-align: left;
+    white-space: nowrap;
+}
+
+.bc-screen-table thead th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: #13243c;
+    color: #cbd5e1;
+    font-weight: 600;
+}
+
+.bc-screen-table tbody tr:nth-child(even) {
+    background: rgba(148, 163, 184, .06);
+}
+
+.bc-screen-table .bc-num {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+.bc-screen-more {
+    padding: .6rem .2rem 0;
+    font-size: .82rem;
+    color: #94a3b8;
+}
+
+.bc-screen-loading,
+.bc-screen-error {
+    padding: 1rem 1.2rem;
+    font-size: 1rem;
+}
+
+.bc-screen-loading {
+    color: #93c5fd;
+}
+
+.bc-screen-error {
+    color: #fca5a5;
+}
+
+/* 看板大屏：主数据集失败时画布照常渲染，失败原因只是顶部一条横幅，不该占掉整个屏幕 */
+.bc-screen-error.bc-screen-warn {
+    padding: .55rem .9rem;
+    margin-bottom: .6rem;
+    font-size: .9rem;
+    border: 1px solid rgba(248, 113, 113, .35);
+    border-radius: .6rem;
+    background: rgba(127, 29, 29, .28);
+}
+
+.bc-screen-foot {
+    display: flex;
+    justify-content: space-between;
+    font-size: .8rem;
+    color: #94a3b8;
+    padding: 0 .3rem;
+}
+
+@media (max-width: 720px) {
+    .bc-screen-head {
+        flex-wrap: wrap;
+    }
+
+    .bc-screen-clock {
+        font-size: 1.1rem;
+    }
+
+    .bc-screen-title {
+        font-size: 1.2rem;
+    }
+}
+
+/* ============================================================
+   报表收藏列表（租户 / 平台共用）
+   ============================================================ */
+.bc-page-title {
+    margin: 0;
+    color: #1f2937;
+    font-size: 1.15rem;
+    font-weight: 600;
+}
+
+.bc-report-favorite .bc-report-table td.bc-table-actions,
+.bc-report-table td.bc-table-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .3rem;
+}
+
+
+/* 报表/看板分享弹窗（ReportGrid 行内「分享」）：固定匿名链接、可停用 / 重置。
+   只补这一块版式，遮罩与面板沿用全站 .bc-modal-mask / .bc-modal。 */
+.bc-modal.bc-share-modal {
+    max-width: 680px;
+}
+
+.bc-share-tip {
+    margin: 0 0 .5rem;
+    color: #4b5563;
+    font-size: .88rem;
+    line-height: 1.6;
+}
+
+.bc-share-tip.bc-share-warn {
+    margin: .6rem 0 0;
+    padding: .5rem .75rem;
+    border: 1px solid #fde68a;
+    border-radius: .5rem;
+    background: #fffbeb;
+    color: #92400e;
+}
+
+.bc-share-row {
+    display: flex;
+    align-items: center;
+    gap: .4rem;
+    flex-wrap: wrap;
+}
+
+/* 链接很长：让输入框吃掉剩余宽度并按优先级收缩，否则「复制 / 打开」会被挤到下一行 */
+.bc-share-row .form-control {
+    flex: 1 1 18rem;
+    min-width: 0;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: .85rem;
+}
+
+.bc-share-meta {
+    margin: .6rem 0 0;
+    color: #6b7280;
+    font-size: .85rem;
+}
+
+.bc-share-meta b {
+    color: #111827;
+}
+
+.bc-share-dot {
+    margin: 0 .4rem;
+    color: #d1d5db;
 }

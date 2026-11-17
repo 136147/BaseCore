@@ -114,9 +114,29 @@
                     else if (mode == "date")
                     {
                         <span class="bc-date-range">
+                            @* 时间范围类型：选「近 7 天」「某月」这类预设后，下面两个日期框自动填好，
+                               想精确到某一天还可以手工改；默认「无」= 预置条件为空（老行为）。 *@
+                            <select class="form-control bc-quick-range"
+                                    data-quick-range="@name"
+                                    title="时间范围"
+                                    value="@QuickRangeValueOf(name)"
+                                    @onchange="e => OnQuickRangeChangedAsync(name, e.Value?.ToString())">
+                                @foreach (var option in UiDateRange.Options)
+                                {
+                                    <option value="@option.Key">@option.Value</option>
+                                }
+                            </select>
+                            @if (QuickRangeValueOf(name) == UiDateRange.Month)
+                            {
+                                <input type="month" class="form-control bc-quick-month"
+                                       data-quick-month="@name"
+                                       title="选择月份"
+                                       value="@QuickMonthOf(name)"
+                                       @onchange="e => OnQuickMonthChangedAsync(name, e.Value?.ToString())" />
+                            }
                             <ClearableField HasValue="@(!string.IsNullOrWhiteSpace(ColumnFilterOf(name)))"
                                             Title="清空开始日期"
-                                            OnClear="() => SetColumnFilterAsync(name, null)">
+                                            OnClear="() => ClearColumnFilterAsync(name)">
                                 <input type="date" class="form-control" data-quick-date="@name"
                                        value="@ColumnFilterOf(name)"
                                        @onchange="e => SetColumnFilterAsync(name, e.Value?.ToString())" />
@@ -315,6 +335,20 @@
                                                    @onchange="e => SetQuickFieldAsync(name, e.Value is bool on && on)" />
                                             <span class="bc-muted">快捷</span>
                                         </label>
+                                        @* 时间/日期列勾了快捷查询后，再给一个默认时间范围：选了「近 7 天」这类，
+                                           快捷查询条一进来就按这个范围预置条件；默认「无」= 不预置。 *@
+                                        @if (IsDateColumn(column) && _quickFields.Contains(name))
+                                        {
+                                            <select class="form-control bc-column-quick-range" data-column-quick-range="@name"
+                                                    title="快捷查询的默认时间范围：选好后快捷查询条会按这个范围预填起止日期"
+                                                    value="@QuickRangeOf(name)"
+                                                    @onchange="e => SetColumnQuickRangeAsync(name, e.Value?.ToString())">
+                                                @foreach (var option in UiDateRange.Options)
+                                                {
+                                                    <option value="@option.Key">@option.Value</option>
+                                                }
+                                            </select>
+                                        }
                                     }
                                     else
                                     {

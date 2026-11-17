@@ -1,0 +1,136 @@
+@namespace BaseCore.Admin.Components.Shared
+
+@*
+    首页菜单搜索（租户首页 / 平台首页共用）。
+
+    交互口径与侧栏菜单保持一致：
+    - 候选 = 当前账号 MyMenus 里「没有子节点且 Path 非空」的页签（带子节点的是折叠目录，点了不导航）；
+    - 地址 = /admin + Path；所属应用不是内置 /admin 的走 /admin/extapp/{code} 承载页；
+    - 菜单配成「新窗口打开」的，选中后开新窗口，不占后台页签栏。
+
+    搜索历史存在浏览器 localStorage（键由作用域 + 租户 + 账号拼成，换账号不会串），
+    按打开过的页签去重、最新的在前，最多保留 10 条。
+*@
+<div class="bc-home-search" @ref="_root">
+    <div class="bc-home-search-head">
+        <span class="bc-home-search-title"><i class="fa-solid fa-bolt" aria-hidden="true"></i> 快速打开</span>
+        <span class="bc-home-search-hint">输入名称或路径筛选 · ↑↓ 选择 · Enter 打开</span>
+    </div>
+
+    <div class="bc-home-search-field">
+        <div class="bc-home-search-box">
+            <i class="fa-solid fa-magnifying-glass bc-home-search-icon" aria-hidden="true"></i>
+            <input @ref="_input"
+                   class="bc-home-search-input"
+                   type="text"
+                   placeholder="@Placeholder"
+                   autocomplete="off"
+                   spellcheck="false"
+                   role="combobox"
+                   aria-autocomplete="list"
+                   aria-expanded="@(_open ? "true" : "false")"
+                   aria-label="搜索菜单页签"
+                   @bind="_query"
+                   @bind:event="oninput"
+                   @bind:after="OnQueryChanged"
+                   @onfocus="OpenPanel"
+                   @onkeydown="OnKeyDown" />
+            @if (!string.IsNullOrEmpty(_query))
+            {
+                <button type="button" class="bc-home-search-clear" title="清空搜索" aria-label="清空搜索"
+                        @onmousedown:preventDefault @onclick="ClearQuery">×</button>
+            }
+            <kbd class="bc-home-search-kbd">Enter</kbd>
+        </div>
+
+        @if (_open)
+        {
+            <div class="bc-home-search-panel" role="listbox" aria-label="菜单页签候选">
+                @if (_visible.Count == 0)
+                {
+                    <div class="bc-home-search-empty">
+                        @(string.IsNullOrWhiteSpace(_query)
+                            ? "当前账号没有可打开的菜单页签"
+                            : $"没有找到与“{_query.Trim()}”匹配的菜单页签")
+                    </div>
+                }
+                else
+                {
+                    <div class="bc-home-search-panel-head">
+                        <span>@(string.IsNullOrWhiteSpace(_query) ? "全部页签" : "匹配结果")</span>
+                        <span>@_visible.Count 项</span>
+                    </div>
+                    <div class="bc-home-search-results">
+                        @for (var i = 0; i < _visible.Count; i++)
+                        {
+                            var index = i;
+                            var item = _visible[i];
+                            <button type="button"
+                                    class="bc-home-search-result @(index == _active ? "is-active" : null)"
+                                    role="option"
+                                    aria-selected="@(index == _active ? "true" : "false")"
+                                    title="@item.FullTitle"
+                                    @onmousedown:preventDefault
+                                    @onclick="() => PickAsync(item)">
+                                @if (!string.IsNullOrWhiteSpace(item.Icon))
+                                {
+                                    <i class="@item.Icon bc-home-search-result-icon" aria-hidden="true"></i>
+                                }
+                                else
+                                {
+                                    <i class="fa-solid fa-file-lines bc-home-search-result-icon" aria-hidden="true"></i>
+                                }
+                                <span class="bc-home-search-result-main">
+                                    <span class="bc-home-search-result-name">@item.Name</span>
+                                    @if (!string.IsNullOrWhiteSpace(item.Group))
+                                    {
+                                        <span class="bc-home-search-result-group">@item.Group</span>
+                                    }
+                                </span>
+                                @if (item.NewWindow)
+                                {
+                                    <span class="bc-home-search-result-flag">新窗口</span>
+                                }
+                                <span class="bc-home-search-result-path">@item.Path</span>
+                            </button>
+                        }
+                    </div>
+                }
+            </div>
+        }
+    </div>
+
+    @{
+        var history = HistoryItems;
+    }
+    <div class="bc-home-search-history">
+        <div class="bc-home-search-history-head">
+            <span><i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i> 搜索历史</span>
+            @if (history.Count > 0)
+            {
+                <button type="button" class="bc-home-search-history-clear"
+                        @onmousedown:preventDefault @onclick="ClearHistoryAsync">清空</button>
+            }
+        </div>
+        @if (history.Count == 0)
+        {
+            <p class="bc-home-search-history-empty">还没有搜索历史，打开一个菜单页签后会记在这里（最多保留 10 条）。</p>
+        }
+        else
+        {
+            <div class="bc-home-search-history-list">
+                @foreach (var item in history)
+                {
+                    <button type="button" class="bc-home-search-history-item" title="@item.FullTitle"
+                            @onmousedown:preventDefault @onclick="() => PickAsync(item)">
+                        @if (!string.IsNullOrWhiteSpace(item.Icon))
+                        {
+                            <i class="@item.Icon" aria-hidden="true"></i>
+                        }
+                        <span>@item.Name</span>
+                    </button>
+                }
+            </div>
+        }
+    </div>
+</div>

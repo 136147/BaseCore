@@ -192,6 +192,12 @@ public partial class EntityCrud
     /// <summary>时间列按「日期范围」查询时的结束日期（字段名 → yyyy-MM-dd）</summary>
     private readonly Dictionary<string, string> _columnFilterTo = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>时间列快捷查询当前选中的范围类型（字段名 → 编码，见 UiDateRange）；没选过时取列偏好里的默认值</summary>
+    private readonly Dictionary<string, string> _quickRanges = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>「某月」范围选中的月份（字段名 → yyyy-MM），为空表示当月</summary>
+    private readonly Dictionary<string, string> _quickMonths = new(StringComparer.OrdinalIgnoreCase);
+
     /// <summary>整行查询行是否显示（列设置里有开关，按用户持久化）</summary>
     private bool _filterRowVisible = true;
 
@@ -399,6 +405,16 @@ public partial class EntityCrud
 
     /// <summary>行内自定义操作按钮</summary>
     [Parameter] public RenderFragment<Dictionary<string, JsonElement>>? RowActions { get; set; }
+
+    /// <summary>
+    /// 是否显示最右边的「操作」列（含行内自定义按钮、详情、删除）。默认显示。
+    /// </summary>
+    /// <remarks>
+    /// 纯查询页（自定义报表）要「操作列去掉」：查询入口放在列内容里（报表名称做成链接），
+    /// 不给操作列——留一条空白操作列只会让人以为按钮没加载出来。
+    /// 置 false 后整列（表头、colgroup、行内单元格）都不渲染。
+    /// </remarks>
+    [Parameter] public bool AllowActions { get; set; } = true;
 
     /// <summary>
     /// 单元格文本接管：页面按「行 + 列」返回自定义文本，返回 <c>null</c> 表示这一列仍走默认格式化。

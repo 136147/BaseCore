@@ -1,0 +1,167 @@
+@*
+    我的报表收藏列表：租户页 /admin/sys/report-favorite 与平台页 /admin/plat/report-favorite 共用。
+    收藏数据按「租户 + 用户」隔离，打开直接跳运行页；取消收藏只影响当前用户。
+*@
+@inject UiApiClient Api
+@inject UiToastService Toast
+@inject NavigationManager Nav
+
+<div class="bc-page">
+    <div class="bc-page-head">
+        <div>
+            <h1 class="bc-page-title">报表收藏</h1>
+            <p class="bc-muted">收藏的报表点「打开」直接进运行页；取消收藏只影响你自己。</p>
+        </div>
+        <div class="bc-toolbar">
+            <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="ReloadAsync">刷新</button>
+        </div>
+    </div>
+
+    @if (_error is not null)
+    {
+        <div class="alert alert-danger" role="alert">@_error</div>
+    }
+
+    @if (_loading)
+    {
+        <div class="bc-card"><p class="bc-muted">加载中…</p></div>
+    }
+    else if (_items.Count == 0)
+    {
+        <div class="bc-card">
+            <p class="bc-muted">还没有收藏：到「报表管理」列表点行首的「☆ 收藏」即可出现在这里。</p>
+        </div>
+    }
+    else
+    {
+        <div class="bc-report-table-wrap">
+            <table class="bc-report-table">
+                <thead>
+                    <tr>
+                        <th>报表编码</th>
+                        <th>名称</th>
+                        <th>类别</th>
+                        <th>布局</th>
+                        <th>收藏时间</th>
+                        <th></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var item in _items)
+                    {
+                        <tr @key="item.Id">
+                            <td>@item.ReportCode</td>
+                            <td>@item.ReportName</td>
+                            <td>@(string.IsNullOrWhiteSpace(item.Category) ? "-" : item.Category)</td>
+                            <td>@LayoutName(item.LayoutMode)</td>
+                            <td>@(item.CreatedTime?.ToString("yyyy-MM-dd HH:mm") ?? "-")</td>
+                            <td class="bc-table-actions">
+                                <button type="button" class="btn btn-sm btn-outline-secondary"
+                                        data-favorite-open
+                                        @onclick="() => OpenAsync(item)">
+                                    打开
+                                </button>
+                                <button type="button" class="btn btn-sm btn-outline-warning"
+                                        data-favorite-remove
+                                        disabled="@(_busyId is not null)"
+                                        @onclick="() => UnfavoriteAsync(item)">
+                                    @(_busyId == item.Id ? "处理中…" : "取消收藏")
+                                </button>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+</div>
+
+@code {
+    /// <summary>是否平台页：只决定打开运行页的地址前缀</summary>
+    [Parameter] public bool Platform { get; set; }
+
+    private readonly List<SysReportFavoriteOutDto> _items = [];
+    private bool _loading = true;
+    private string? _error;
+    private decimal? _busyId;
+
+    protected override Task OnInitializedAsync() => ReloadAsync();
+
+    private async Task ReloadAsync()
+    {
+        _loading = true;
+        _error = null;
+        StateHasChanged();
+        try
+        {
+            var response = await Api.PostAsync<List<SysReportFavoriteOutDto>>("/api/SysReportFavorite/List", new { });
+            _items.Clear();
+            if (response.Data is { Count: > 0 } data)
+            {
+                _items.AddRange(data);
+            }
+        }
+        catch (Exception ex)
+        {
+            _error = $"加载收藏失败：{ex.Message}";
+        }
+        finally
+        {
+            _loading = false;
+            StateHasChanged();
+        }
+    }
+
+    private void OpenAsync(SysReportFavoriteOutDto item)
+    {
+        if (string.IsNullOrWhiteSpace(item.ReportCode))
+        {
+            Toast.Danger("该报表没有编码，无法打开运行页。");
+            return;
+        }
+
+        var prefix = Platform ? "/admin/plat/report/view/" : "/admin/report/view/";
+        Nav.NavigateTo(prefix + Uri.EscapeDataString(item.ReportCode));
+    }
+
+    private async Task UnfavoriteAsync(SysReportFavoriteOutDto item)
+    {
+        if (_busyId is not null)
+        {
+            return;
+        }
+
+        _busyId = item.Id;
+        StateHasChanged();
+        try
+        {
+            var response = await Api.PostAsync<ReportFavoriteResult>(
+                "/api/SysReportFavorite/Toggle",
+                new Dictionary<string, object?> { ["id"] = item.ReportId });
+            var data = response.Data;
+            if (data is null)
+            {
+                Toast.Danger(response.Message ?? "取消收藏失败。");
+                return;
+            }
+
+            Toast.Success(string.IsNullOrWhiteSpace(data.Message) ? "已取消收藏。" : data.Message!);
+            await ReloadAsync();
+        }
+        catch (Exception ex)
+        {
+            Toast.Danger($"取消收藏失败：{ex.Message}");
+        }
+        finally
+        {
+            _busyId = null;
+            StateHasChanged();
+        }
+    }
+
+    private static string LayoutName(int layoutMode) => layoutMode switch
+    {
+        (int)BaseCore.DBCore.Model.ReportLayoutModeEnum.Canvas => "自由画布",
+        _ => "表格"
+    };
+}

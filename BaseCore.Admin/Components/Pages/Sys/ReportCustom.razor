@@ -1,0 +1,14 @@
+@page "/admin/sys/report-custom"
+@page "/admin/report/custom"
+@*
+    租户 → 报表 → 自定义报表：纯查询页（对齐「用户管理」的基础网格）。
+    只列报表类（表格 / 图表 / 类 Excel），看板不进这一页；没有操作列，点报表名称进运行页
+    （/admin/report/view/{Code}）选参数查询、导出 Excel / PDF；列设置、表头查询行、快捷查询照常可用。
+*@
+<PageTitle>自定义报表</PageTitle>
+
+<ReportGrid Title="自定义报表"
+            Description="可以带参数查询的报表清单（不含看板）：点报表名称打开运行页，选好时间范围等参数后查询、导出 Excel/PDF。"
+            PermissionPrefix="sys_report"
+            Platform="false"
+            QueryOnly="true" />

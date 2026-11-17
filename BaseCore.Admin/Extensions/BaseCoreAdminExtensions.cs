@@ -598,6 +598,14 @@ namespace BaseCore.Admin.Extensions
                 var session = await SessionAccessor.GetAsync();
                 if (session is null || string.IsNullOrWhiteSpace(session.Token))
                 {
+                    // 报表工作台（reporthost）自己没有登录页，不能退回 /login?sso=none：
+                    // 直接回本后台的登录页，并把应用编码带上 —— 登录成功后 entryPath 会再回到这座桥，
+                    // 由它把新会话的令牌拼到工作台地址上（这就是「和打印服务一样」的那一跳）。
+                    if (string.Equals(appCode, "reporthost", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return Results.Redirect(prefix + "/login?app=" + Uri.EscapeDataString(appCode));
+                    }
+
                     // 拿不到会话令牌：退回该应用自己的登录页，并且别再自动跳回来。
                     return Results.Redirect(origin + "/login?sso=none");
                 }

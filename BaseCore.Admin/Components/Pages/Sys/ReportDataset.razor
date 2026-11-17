@@ -1,0 +1,9 @@
+@page "/admin/sys/report-dataset"
+@*
+    租户 → 系统 → 报表数据集：取数来源（本地 SQL / 外部库 SQL / HTTP 接口）。
+    只有平台管理员能开「跨租户汇总」，租户页保存时服务端强制关闭。
+*@
+<PageTitle>报表数据集</PageTitle>
+
+<ReportDatasetGrid Title="报表数据集"
+                   Description="定义报表的取数来源。SQL 只允许单条 SELECT/WITH（参数按名称绑定，自动带租户条件）；HTTP 数据集按 JSON 配置取数。" />

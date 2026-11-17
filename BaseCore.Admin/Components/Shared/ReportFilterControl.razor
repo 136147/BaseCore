@@ -1,0 +1,116 @@
+@* 报表查询控件：按报表列定义里的「列查询控件」渲染（表头查询行与上方快捷查询条共用一份）。
+   text=输入框 / number=两个数字框（区间）/ select=下拉（字典或手填候选）/ date、dateRange=两个日期框。 *@
+<span class="bc-report-filter">
+    @if (Mode == "select")
+    {
+        <select class="form-control form-control-sm bc-filter-select"
+                data-report-filter-input="@Field"
+                title="@Title"
+                value="@Value"
+                @onchange="e => ValueChanged.InvokeAsync(e.Value?.ToString())">
+            <option value="">全部</option>
+            @foreach (var option in Options ?? [])
+            {
+                <option value="@option.Key">@option.Value</option>
+            }
+        </select>
+    }
+    else if (Mode == "number")
+    {
+        <input type="number"
+               class="form-control form-control-sm bc-filter-cell bc-filter-num"
+               data-report-filter-input="@Field"
+               title="@(Title + " 从…")"
+               placeholder="从"
+               value="@Value"
+               @oninput="e => ValueChanged.InvokeAsync(e.Value?.ToString())"
+               @onkeydown="KeyDown" />
+        <span class="bc-muted">~</span>
+        <input type="number"
+               class="form-control form-control-sm bc-filter-cell bc-filter-num"
+               data-report-filter-input-to="@Field"
+               title="@(Title + " 到…")"
+               placeholder="到"
+               value="@Value2"
+               @oninput="e => Value2Changed.InvokeAsync(e.Value?.ToString())"
+               @onkeydown="KeyDown" />
+    }
+    else if (Mode == "date" || Mode == "dateRange")
+    {
+        <input type="date"
+               class="form-control form-control-sm bc-filter-cell"
+               data-report-filter-input="@Field"
+               title="@(Title + " 开始日期")"
+               value="@Value"
+               @onchange="e => ValueChanged.InvokeAsync(e.Value?.ToString())" />
+        <span class="bc-muted">~</span>
+        <input type="date"
+               class="form-control form-control-sm bc-filter-cell"
+               data-report-filter-input-to="@Field"
+               title="@(Title + " 结束日期")"
+               value="@Value2"
+               @onchange="e => Value2Changed.InvokeAsync(e.Value?.ToString())" />
+    }
+    else
+    {
+        <input type="text"
+               class="form-control form-control-sm bc-filter-cell"
+               data-report-filter-input="@Field"
+               placeholder="筛选…"
+               title="@Title"
+               value="@Value"
+               @oninput="e => ValueChanged.InvokeAsync(e.Value?.ToString())"
+               @onkeydown="KeyDown" />
+    }
+
+    @* 框内 ×：只清这一列的条件（区间两侧一起清），清完父组件立刻重查 *@
+    @if (HasValue)
+    {
+        <button type="button"
+                class="btn btn-sm btn-link bc-filter-clear"
+                data-report-filter-clear="@Field"
+                title="清除这一列的查询条件"
+                @onclick="Clear">×</button>
+    }
+</span>
+
+@code {
+    /// <summary>列字段名（也是发服务端的筛选字段）</summary>
+    [Parameter, EditorRequired]
+    public string Field { get; set; } = string.Empty;
+
+    /// <summary>控件类型：text / number / select / date / dateRange（空按 text）</summary>
+    [Parameter]
+    public string? Mode { get; set; }
+
+    /// <summary>列标题（做 title 提示）</summary>
+    [Parameter]
+    public string? Label { get; set; }
+
+    /// <summary>下拉候选（值 = 显示名），select 用</summary>
+    [Parameter]
+    public IReadOnlyList<KeyValuePair<string, string>>? Options { get; set; }
+
+    [Parameter]
+    public string? Value { get; set; }
+
+    [Parameter]
+    public string? Value2 { get; set; }
+
+    [Parameter]
+    public EventCallback<string?> ValueChanged { get; set; }
+
+    [Parameter]
+    public EventCallback<string?> Value2Changed { get; set; }
+
+    [Parameter]
+    public EventCallback Clear { get; set; }
+
+    /// <summary>回车立即查库（文本框/数字框用）</summary>
+    [Parameter]
+    public EventCallback<KeyboardEventArgs> KeyDown { get; set; }
+
+    private string Title => (string.IsNullOrWhiteSpace(Label) ? Field : Label) + (Mode == "select" ? "（选择一项）" : "（包含…，回车立即查库）");
+
+    private bool HasValue => !string.IsNullOrWhiteSpace(Value) || !string.IsNullOrWhiteSpace(Value2);
+}

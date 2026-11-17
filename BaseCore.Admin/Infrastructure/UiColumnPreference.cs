@@ -38,6 +38,13 @@ namespace BaseCore.Admin.Infrastructure
         public string? DateMode { get; set; }
 
         /// <summary>
+        /// 时间列勾了「快捷查询」后默认预置的时间范围类型（编码见 <see cref="UiDateRange"/>：
+        /// <c>today</c>/<c>last7</c>/<c>halfmonth</c>/<c>lastmonth</c>/<c>halfyear</c>/<c>year</c>/<c>month</c>/<c>thisyear</c>/<c>lastyear</c>/<c>firsthalf</c>/<c>secondhalf</c>）。
+        /// 为空或 <c>none</c> 表示默认「无」，维持原来不预置条件的行为。
+        /// </summary>
+        public string? QuickRange { get; set; }
+
+        /// <summary>
         /// 日期/日期时间列的显示格式（.NET 自定义格式串，如 <c>yyyy/MM/dd HH:mm</c>）。
         /// 为空表示用系统默认：<c>kind=date</c> 用 <c>yyyy-MM-dd</c>，<c>kind=datetime</c> 用 <c>yyyy-MM-dd HH:mm:ss</c>。
         /// </summary>

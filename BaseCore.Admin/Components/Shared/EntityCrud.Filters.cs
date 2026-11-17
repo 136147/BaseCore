@@ -642,6 +642,135 @@ public partial class EntityCrud
         StateHasChanged();
     }
 
+    /// <summary>
+    /// 时间列在列设置里配的「快捷范围」默认值（编码见 <see cref="UiDateRange"/>，空/未知 = 无）。
+    /// </summary>
+    private string QuickRangeOf(string name)
+    {
+        var pref = _columnPrefs.FirstOrDefault(p => string.Equals(p.Field, name, StringComparison.OrdinalIgnoreCase));
+        return UiDateRange.Normalize(pref?.QuickRange);
+    }
+
+    /// <summary>当前生效的范围类型：快捷查询条上选过的优先，否则取列设置里的默认值</summary>
+    private string QuickRangeValueOf(string name)
+        => _quickRanges.TryGetValue(name, out var value) ? UiDateRange.Normalize(value) : QuickRangeOf(name);
+
+    /// <summary>「某月」当前选中的月份（yyyy-MM），没选过就是当月</summary>
+    private string QuickMonthOf(string name)
+        => _quickMonths.TryGetValue(name, out var value) && !string.IsNullOrWhiteSpace(value)
+            ? value
+            : DateTime.Today.ToString("yyyy-MM");
+
+    /// <summary>
+    /// 把「快捷范围」写进列偏好并立刻按它填一次条件（多天范围会自动把该列切成范围查询）。
+    /// 列设置与快捷查询条这两个入口都走这里，避免两处各算一套。
+    /// </summary>
+    private async Task SetColumnQuickRangeAsync(string name, string? code)
+    {
+        var normalized = UiDateRange.Normalize(code);
+        SyncColumnPrefs();
+        var pref = _columnPrefs.FirstOrDefault(p => string.Equals(p.Field, name, StringComparison.OrdinalIgnoreCase));
+        if (pref is not null)
+        {
+            pref.QuickRange = normalized == UiDateRange.None ? null : normalized;
+            if (normalized != UiDateRange.None && normalized != UiDateRange.Today)
+            {
+                // 近 7 天这类是多天区间，单日期模式只查一天，必须切成范围查询
+                pref.DateMode = "range";
+            }
+        }
+
+        _quickRanges[name] = normalized;
+        ApplyQuickRange(name, normalized);
+
+        SyncColumnPrefs();
+        ApplyColumnPrefs();
+        await SavePrefsAsync();
+        _pageIndex = 1;
+        await LoadAsync();
+        StateHasChanged();
+    }
+
+    /// <summary>快捷查询条上换范围类型：只是本次查询的取数口径，一样记进列偏好，下次打开页面默认还是它</summary>
+    private Task OnQuickRangeChangedAsync(string name, string? code) => SetColumnQuickRangeAsync(name, code);
+
+    /// <summary>「某月」换月份：按新月份重算起止日期</summary>
+    private async Task OnQuickMonthChangedAsync(string name, string? month)
+    {
+        _quickMonths[name] = month ?? string.Empty;
+        _quickRanges[name] = UiDateRange.Month;
+        ApplyQuickRange(name, UiDateRange.Month);
+        _pageIndex = 1;
+        await LoadAsync();
+        StateHasChanged();
+    }
+
+    /// <summary>
+    /// 按范围类型把起止日期写进查询行的两个框（「无」= 清空这一列的条件）。
+    /// 结束日期照旧由 <c>AppendQueryRowFilters</c> 按「含当天」加成半开区间。
+    /// </summary>
+    private void ApplyQuickRange(string name, string? code)
+    {
+        var normalized = UiDateRange.Normalize(code);
+        if (normalized == UiDateRange.None)
+        {
+            _columnFilters.Remove(name);
+            _columnFilterTo.Remove(name);
+            PersistTabConditions();
+            return;
+        }
+
+        var (from, to) = UiDateRange.Resolve(normalized, DateTime.Today, QuickMonthOf(name));
+        if (string.IsNullOrWhiteSpace(from))
+        {
+            _columnFilters.Remove(name);
+            _columnFilterTo.Remove(name);
+        }
+        else
+        {
+            _columnFilters[name] = from;
+            if (UiDateRange.IsMultiDay(normalized) || normalized == UiDateRange.Today)
+            {
+                _columnFilterTo[name] = to;
+            }
+            else
+            {
+                _columnFilterTo.Remove(name);
+            }
+        }
+
+        PersistTabConditions();
+    }
+
+    /// <summary>
+    /// 打开页面时套用列设置里的默认快捷范围（只补没条件的列，用户已经填过/清过的列不动）。
+    /// 没配过的列（绝大多数）这里是空操作，等于维持原来的「无」。
+    /// </summary>
+    private void ApplyDefaultQuickRanges()
+    {
+        foreach (var pref in _columnPrefs)
+        {
+            var range = UiDateRange.Normalize(pref.QuickRange);
+            if (range == UiDateRange.None)
+            {
+                continue;
+            }
+
+            if (!string.IsNullOrWhiteSpace(ColumnFilterOf(pref.Field)) || !string.IsNullOrWhiteSpace(ColumnFilterToOf(pref.Field)))
+            {
+                continue;
+            }
+
+            if (UiDateRange.IsMultiDay(range))
+            {
+                pref.DateMode = "range";
+            }
+
+            _quickRanges[pref.Field] = range;
+            ApplyQuickRange(pref.Field, range);
+        }
+    }
+
     /// <summary>查询行里某一列当前填的值</summary>
     private string ColumnFilterOf(string name) => _columnFilters.TryGetValue(name, out var value) ? value : string.Empty;
 
