@@ -62,7 +62,7 @@ namespace BaseCore.DBCore.Method
             // 已有库升级上来时不会自动建出“后加的实体表”，也不会补齐“后加的列”，所以这里单独补一次。
             // CodeFirst.InitTables 对已存在的表会走 ExistLogic 补列（ADD COLUMN），不会删列/改已有列。
             // 每个实体单独 try：一个实体失败不影响其它实体的补建（以前只包一个 try，失败就整段跳过）。
-            foreach (var incrementalEntity in new[] { typeof(SysUserGridPref), typeof(SysGridDefault), typeof(SysUserQueryPref), typeof(ApiAccessLog), typeof(SysOperationLog), typeof(SysBranding), typeof(SysImportConfig), typeof(SysImportConfigField), typeof(SysTenant), typeof(SysMenu), typeof(PlatMenu), typeof(SysApp), typeof(SysApiToken), typeof(SysOnline), typeof(SysDbConnection), typeof(SysOutbox), typeof(SysMqInbox), typeof(SysJob), typeof(SysJobLog), typeof(SysPrintTemplate), typeof(SysPrintTask), typeof(SysPrintLog), typeof(SysMessageTemplate), typeof(SysMessageTemplateAction), typeof(SysMessageSubscription), typeof(SysMessageSubscriptionTarget), typeof(SysMessage), typeof(SysMessageLog), typeof(SysMessageChannel) })
+            foreach (var incrementalEntity in new[] { typeof(SysUserGridPref), typeof(SysGridDefault), typeof(SysUserQueryPref), typeof(ApiAccessLog), typeof(SysOperationLog), typeof(SysBranding), typeof(SysImportConfig), typeof(SysImportConfigField), typeof(SysTenant), typeof(SysMenu), typeof(PlatMenu), typeof(SysApp), typeof(SysApiToken), typeof(SysOnline), typeof(SysDbConnection), typeof(SysReportDataset), typeof(SysReport), typeof(SysReportSubscription), typeof(SysReportSubscriptionLog), typeof(SysReportFavorite), typeof(SysReportComponent), typeof(SysReportShare), typeof(SysOutbox), typeof(SysMqInbox), typeof(SysJob), typeof(SysJobLog), typeof(SysPrintTemplate), typeof(SysPrintTask), typeof(SysPrintLog), typeof(SysMessageTemplate), typeof(SysMessageTemplateAction), typeof(SysMessageSubscription), typeof(SysMessageSubscriptionTarget), typeof(SysMessage), typeof(SysMessageLog), typeof(SysMessageChannel) })
             {
                 try
                 {
@@ -85,6 +85,86 @@ namespace BaseCore.DBCore.Method
             catch (Exception ex)
             {
                 LogSaveHelper.LogSaveError(ex, "[降级] 迁移消息中心主子表失败");
+            }
+
+            // 报表布局编号收敛 + 旧布局清理（2026-11，只跑一次）：
+            //   旧口径 0 表格 / 1 图表 / 2 画布 / 3 类 Excel  →  新口径 0 表格 / 1 画布（以后再加类型往 2 排）。
+            // 「图表」从来没有可用的设计入口（ChartDef 没有任何界面能写）；「类 Excel」那套单元格模板问题太多，
+            // 设计器（SheetDesign.razor）、渲染组件（ReportSheet.razor）与模板模型已整体删除。
+            // 这两类报表既没有渲染器也没有设计入口，改回「表格」只会留下一条打不开的空报表，所以连带子表清掉。
+            // **必须用 SYS_CONFIG 标记只跑一次**：收敛之后「布局 1」就是画布，再按旧口径删一遍会把用户的看板全删了。
+            try
+            {
+                using var layoutDb = ConnInit.GetDbNew();
+                const string layoutMarkerCode = "sys.reportLayout";
+                var migrated = layoutDb.Ado.GetInt(
+                    $"SELECT COUNT(*) FROM sys_config WHERE code = '{layoutMarkerCode}' AND isdeleted = false");
+
+                if (migrated == 0)
+                {
+                    var doomed = "SELECT id FROM sys_report WHERE layoutmode IN (1, 3)";
+                    var dropped = layoutDb.Ado.GetInt($"SELECT COUNT(*) FROM ({doomed}) AS t");
+
+                    // 破坏性迁移的留痕（P1-6）：删之前把**整行**（含画布/列定义 JSON）导一份 JSON 落到
+                    // Data/report-archive/，出问题时能按 id 手工插回去。删完之后库里就没有这些内容了，
+                    // 事后补备份没有意义——所以归档必须在任何一条 DELETE 之前完成。
+                    var archivePath = ArchiveDoomedReports(layoutDb);
+
+                    // 每张子表删了多少行都记下来：只报「总共删了 N 个报表」看不出级联影响面
+                    var removedCounts = new List<string>();
+                    foreach (var sql in new[]
+                             {
+                                 $"DELETE FROM sys_report_share WHERE reportid IN ({doomed})",
+                                 $"DELETE FROM sys_report_favorite WHERE reportid IN ({doomed})",
+                                 $"DELETE FROM sys_report_subscription WHERE reportid IN ({doomed})",
+                                 $"DELETE FROM sys_report_subscription_log WHERE reportid IN ({doomed})",
+                                 $"DELETE FROM sys_report WHERE layoutmode IN (1, 3)"
+                             })
+                    {
+                        try
+                        {
+                            var affected = layoutDb.Ado.ExecuteCommand(sql);
+                            var table = sql.Split(' ', StringSplitOptions.RemoveEmptyEntries).ElementAtOrDefault(2) ?? "?";
+                            removedCounts.Add($"{table}={affected}");
+                        }
+                        catch (Exception ex)
+                        {
+                            removedCounts.Add($"{sql.Split(' ', StringSplitOptions.RemoveEmptyEntries).ElementAtOrDefault(2) ?? "?"}=失败");
+                            LogSaveHelper.LogSaveError(ex, "[降级] 清理已取消布局的报表子表失败：" + sql);
+                        }
+                    }
+
+                    // 画布从 2 收敛到 1：2 在新口径里已经不是合法布局，这条 UPDATE 天然幂等。
+                    var renamed = layoutDb.Ado.ExecuteCommand("UPDATE sys_report SET layoutmode = 1 WHERE layoutmode = 2");
+
+                    // 字典项不会因为枚举成员被删而自动消失（种子只做 upsert/改名，不清存量）：
+                    // 按 **code** 判重而不是 value —— 种子可能已经把 Canvas 的 value 改成 1，
+                    // 那时再按 value IN ('1','3') 删就会把「画布」这一项一起删掉。
+                    layoutDb.Ado.ExecuteCommand(
+                        "DELETE FROM sys_param WHERE code NOT IN ('Table', 'Canvas') AND mstid IN (SELECT id FROM sys_param_type WHERE UPPER(code) = 'REPORT_LAYOUT_MODE')");
+                    var dictRenamed = layoutDb.Ado.ExecuteCommand(
+                        "UPDATE sys_param SET value = '1' WHERE code = 'Canvas' AND value <> '1' AND mstid IN (SELECT id FROM sys_param_type WHERE UPPER(code) = 'REPORT_LAYOUT_MODE')");
+
+                    layoutDb.Insertable(new SysConfig
+                    {
+                        Id = YitIdHelper.NextId(),
+                        TenantId = RuntimeSettingHelper.PlatformScope,
+                        Code = layoutMarkerCode,
+                        Name = "报表布局编号收敛",
+                        Value = "1",
+                        IsDeleted = false,
+                        CreatedTime = DateTime.Now
+                    }).ExecuteCommand();
+
+                    LogSaveHelper.LogSysData("报表布局收敛为 0 表格 / 1 画布",
+                        $"已清掉 {dropped} 个旧布局（图表 / 类 Excel）报表（{string.Join("，", removedCounts)}），"
+                        + $"{renamed} 个看板由 layoutMode=2 改为 1，{dictRenamed} 条字典项 value 改为「1」，"
+                        + $"删除前的整行归档：{archivePath ?? "写归档失败或无数据（详见上面的错误日志）"}。");
+                }
+            }
+            catch (Exception ex)
+            {
+                LogSaveHelper.LogSaveError(ex, "[降级] 收敛报表布局编号「0 表格 / 1 画布」失败");
             }
 
             // 在线用户表的「连接ID」列已经废弃：SignalR / WebSocket 的连接 id 只活在内存注册表
@@ -284,6 +364,18 @@ namespace BaseCore.DBCore.Method
                 LogSaveHelper.LogSaveError(ex, "[降级] 补齐消息中心「按钮动作」列失败");
             }
 
+            // 报表分享的「过期时间」列（可空）：分享链接默认 30 天到期（见 SysReportShareDefaults）。
+            // InitDB=false 的部署不会走 CodeFirst 补列，不显式补的话分享查询与匿名打开都会报 42703。
+            try
+            {
+                using var reportShareDb = ConnInit.GetDbNew();
+                EnsureNullableDateTimeColumns(reportShareDb, "sys_report_share", ["expirestime"]);
+            }
+            catch (Exception ex)
+            {
+                LogSaveHelper.LogSaveError(ex, "[降级] 补齐报表分享「过期时间」列失败");
+            }
+
             // 导入配置明细的「是否导出数据」列：敏感列（初始密码等）导出时值留空。            // CodeFirst 补布尔列时可能以 false 落地（不认 SugarColumn 的 DefaultValue），所以这里分两步：
             //   1) 幂等补列（默认 true，照常导出）；
             //   2) 只在「迁移标记还不存在」时做一次性回填——非敏感列打开、密码/盐值关掉。
@@ -419,10 +511,18 @@ namespace BaseCore.DBCore.Method
                     DBSeedService.EnsureBaseDataMenus(menuDb);
                 }
 
+                // 报表管理页签：租户侧挂「系统管理」、平台侧挂「平台管理」。
+                // 必须早于下面的 EnsurePermissionMenus —— 两套按钮种子按父页签 Code 挂，父行不存在就整条跳过。
+                DBSeedService.EnsureReportMenus(menuDb);
+
                 if (menuDb.DbMaintenance.IsAnyTable("SYS_MENU", false))
                 {
                     EnsurePermissionMenus(menuDb);
                 }
+
+                // 报表样例数据：装好就能在「报表管理」里点开看效果（幂等，按编码+租户判重）。
+                // 租户侧给每个有报表页签的租户 2 数据集 + 3 报表；平台侧 2 数据集（跨租户用户统计）+ 2 报表。
+                DBSeedService.EnsureReportSamples(menuDb);
             }
             catch (Exception ex)
             {
@@ -680,6 +780,45 @@ namespace BaseCore.DBCore.Method
             // 平台角色-用户关联
             await db.Insertable(InitPlatRoleUser()).ExecuteCommandAsync();
 
+        }
+
+        /// <summary>
+        /// 报表布局收敛前，把即将删除的报表（<c>layoutmode IN (1,3)</c>）整行导成 JSON 文件留档。
+        /// 返回文件路径；没有数据或写不成功返回 <c>null</c>。
+        /// </summary>
+        /// <remarks>
+        /// <para>为什么必须有：这是本仓第一次「破坏性迁移」（硬删报表并级联删分享/收藏/订阅），
+        /// 只靠 <c>SYS_CONFIG</c> 标记保证只跑一次，删完库里就没有原始内容了。</para>
+        /// <para>只在 PostgreSQL 上做——用 <c>json_agg</c> 让库直接把整行拼成 JSON，避免再手写一套行映射；
+        /// 其它方言跳过归档（删除计数照常记日志）。归档目录：<c>程序目录/Data/report-archive/</c>。</para>
+        /// </remarks>
+        private static string? ArchiveDoomedReports(ISqlSugarClient db)
+        {
+            try
+            {
+                if (db.CurrentConnectionConfig.DbType != DbType.PostgreSQL)
+                {
+                    return null;
+                }
+
+                var json = db.Ado.GetString(
+                    "SELECT json_agg(t)::text FROM (SELECT * FROM sys_report WHERE layoutmode IN (1, 3)) AS t");
+                if (string.IsNullOrWhiteSpace(json))
+                {
+                    return null;
+                }
+
+                var folder = Path.Combine(AppContext.BaseDirectory, "Data", "report-archive");
+                Directory.CreateDirectory(folder);
+                var file = Path.Combine(folder, $"report-layout-{DateTime.Now:yyyyMMddHHmmss}.json");
+                File.WriteAllText(file, json);
+                return file;
+            }
+            catch (Exception ex)
+            {
+                LogSaveHelper.LogSaveError(ex, "[降级] 归档旧布局报表失败（继续执行删除）");
+                return null;
+            }
         }
 
         #region 初始化数据-避免使用脚本，切换数据库就GG
@@ -1689,10 +1828,14 @@ namespace BaseCore.DBCore.Method
             // 打印服务（BaseCore.PrintHost）：模板管理 / 网页设计器 / 预览打印，同样独立部署、由菜单嵌进来。
             seeded += SeedPrintHostApp(db, tenantCodes);
 
+            // 报表工作台（BaseCore.ReportHost）：报表/看板列表、设计向导、画布设计，独立部署、由菜单嵌进来。
+            seeded += SeedReportHostApp(db, tenantCodes);
+
             // 存量行补「主页路径」：种子只补「缺的应用」，而老库里 jobhost / printhost 两行早就存在。
             // 登录页带应用编码直进要靠它当落点，空着就只能停在站点根（/ 是登录页，看起来像没进去）。
             BackfillAppHomePath(db, DBSeedService.JobHostAppCode, JobHostHomePath);
             BackfillAppHomePath(db, DBSeedService.PrintHostAppCode, PrintHostHomePath);
+            BackfillAppHomePath(db, DBSeedService.ReportHostAppCode, ReportHostHomePath);
 
             return seeded;
         }
@@ -1706,6 +1849,11 @@ namespace BaseCore.DBCore.Method
         /// 打印服务的主页路径（写进 <c>SYS_APP.HOMEPATH</c>）：PrintHost 的 /print 打印模板页。
         /// </summary>
         private const string PrintHostHomePath = "/print";
+
+        /// <summary>
+        /// 报表工作台的主页路径（写进 <c>SYS_APP.HOMEPATH</c>）：ReportHost 的站点根就是「报表与看板」列表。
+        /// </summary>
+        private const string ReportHostHomePath = "/";
 
         /// <summary>
         /// 幂等补应用的「主页路径」：只给空着的行写入，用户自己改过的值不覆盖。
@@ -1844,6 +1992,65 @@ namespace BaseCore.DBCore.Method
 
         /// <summary>内置内部前端应用的编码</summary>
         private const string SysAppLocalCode = "local";
+
+        /// <summary>
+        /// 幂等补「报表工作台」应用（每个租户一行 + PLATFORM 一行）。
+        /// </summary>
+        /// <remarks>
+        /// 地址取 <c>ReportHost:PublicUrl</c>（默认 <c>http://127.0.0.1:5499</c>）。
+        /// 后台报表页用这个地址打开「设计 / 新建 / 运行」，登录页带 <c>?app=reporthost</c>
+        /// 走免登录桥也是按它拼目标地址，换端口时配置与这里的值要一起改。
+        /// </remarks>
+        private static int SeedReportHostApp(ISqlSugarClient db, List<string> tenantCodes)
+        {
+            var url = (App.Configuration["ReportHost:PublicUrl"] ?? string.Empty).Trim();
+            if (url.Length == 0)
+            {
+                url = "http://127.0.0.1:5499";
+            }
+
+            url = url.TrimEnd('/');
+
+            var existing = db.Queryable<SysApp>()
+                .IgnoreAllFilters()
+                .Where(x => !x.IsDeleted && x.Code == DBSeedService.ReportHostAppCode)
+                .Select(x => x.TenantId)
+                .ToList()
+                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .Select(x => x!)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            var seeded = 0;
+            foreach (var tenantCode in tenantCodes)
+            {
+                if (existing.Contains(tenantCode))
+                {
+                    continue;
+                }
+
+                db.Insertable(new SysApp
+                {
+                    Id = YitIdHelper.NextId(),
+                    Code = DBSeedService.ReportHostAppCode,
+                    Name = "报表工作台",
+                    AppType = SysAppTypeEnum.External,
+                    Url = url,
+                    HomePath = ReportHostHomePath,
+                    IsDefault = false,
+                    Description = "独立报表服务（BaseCore.ReportHost）：报表/看板列表、设计向导、画布设计与运行预览",
+                    IsDeleted = false,
+                    IsEnabled = true,
+                    TenantId = tenantCode,
+                    OrgId = 0,
+                    CreatedId = 1,
+                    CreatedTime = DateTime.Now
+                }).ExecuteCommand();
+
+                seeded++;
+            }
+
+            return seeded;
+        }
 
         /// <summary>
         /// 建一个页签下的操作按钮。

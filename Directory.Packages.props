@@ -34,6 +34,8 @@
     <PackageVersion Include="Microsoft.Extensions.Http.Resilience" Version="10.1.0" />
     <PackageVersion Include="Microsoft.Extensions.ServiceDiscovery" Version="10.1.0" />
     <PackageVersion Include="MiniExcel" Version="1.46.0" />
+    <!-- 报表导出 PDF（纯托管；中文靠系统 TTF 字体，路径可用 Report:PdfFontPath 覆盖） -->
+    <PackageVersion Include="PdfSharp" Version="6.1.1" />
     <PackageVersion Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="1.14.0" />
     <PackageVersion Include="OpenTelemetry.Extensions.Hosting" Version="1.14.0" />
     <PackageVersion Include="OpenTelemetry.Instrumentation.AspNetCore" Version="1.14.0" />

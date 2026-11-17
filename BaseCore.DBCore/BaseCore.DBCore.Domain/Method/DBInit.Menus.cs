@@ -155,6 +155,33 @@ namespace BaseCore.DBCore.Method
             new("sys_import_config", "sys_import_config_field", "add", "导入字段新增"),
             new("sys_import_config", "sys_import_config_field", "upd", "导入字段修改"),
             new("sys_import_config", "sys_import_config_field", "del", "导入字段删除"),
+            // 报表管理（页签由 DBSeedService.EnsureReportMenus 建，本段只登记按钮）。
+            // run / publish / unpublish / export 都是自定义接口动作名，必须单独授权。
+            new("sys_report", "sys_report", "list", "查询"),
+            new("sys_report", "sys_report", "add", "新增"),
+            new("sys_report", "sys_report", "upd", "修改"),
+            new("sys_report", "sys_report", "del", "删除"),
+            new("sys_report", "sys_report", "run", "运行"),
+            new("sys_report", "sys_report", "publish", "发布到菜单"),
+            new("sys_report", "sys_report", "unpublish", "取消发布"),
+            new("sys_report", "sys_report", "export", "导出"),
+            // 报表组件库：看板设计器「我的组件」的增删改查（组件管理做在报表工作台里，不单独建页签）。
+            new("sys_report", "sys_report_component", "list", "组件查询"),
+            new("sys_report", "sys_report_component", "add", "组件新增"),
+            new("sys_report", "sys_report_component", "upd", "组件修改"),
+            new("sys_report", "sys_report_component", "del", "组件删除"),
+            // 报表数据集：本地库 SQL / 外部库 SQL / HTTP 接口三种来源，试跑是独立动作。
+            new("sys_report_dataset", "sys_report_dataset", "list", "查询"),
+            new("sys_report_dataset", "sys_report_dataset", "add", "新增"),
+            new("sys_report_dataset", "sys_report_dataset", "upd", "修改"),
+            new("sys_report_dataset", "sys_report_dataset", "del", "删除"),
+            new("sys_report_dataset", "sys_report_dataset", "test", "试运行"),
+            // 报表订阅：按 Cron 生成快照；Run / Logs / Download 都是自定义动作名。
+            new("sys_report_subscription", "sys_report_subscription", "list", "查询"),
+            new("sys_report_subscription", "sys_report_subscription", "add", "新增"),
+            new("sys_report_subscription", "sys_report_subscription", "upd", "修改"),
+            new("sys_report_subscription", "sys_report_subscription", "del", "删除"),
+            new("sys_report_subscription", "sys_report_subscription", "run", "立即运行"),
         };
 
         /// <summary>平台侧（PLAT_MENU）需要补齐的按钮权限。</summary>
@@ -293,6 +320,32 @@ namespace BaseCore.DBCore.Method
             new("plat_basedata_import", "sys_import_config_field", "add", "导入字段新增"),
             new("plat_basedata_import", "sys_import_config_field", "upd", "导入字段修改"),
             new("plat_basedata_import", "sys_import_config_field", "del", "导入字段删除"),
+            // 平台「报表管理 / 报表数据集」：与租户侧同一批控制器、同一批权限码（sys_report*:*），
+            // 平台角色按 PLAT_MENU 上的承载行授权；跨租户汇总是平台独有的独立动作码。
+            new("plat_report", "sys_report", "list", "查询"),
+            new("plat_report", "sys_report", "add", "新增"),
+            new("plat_report", "sys_report", "upd", "修改"),
+            new("plat_report", "sys_report", "del", "删除"),
+            new("plat_report", "sys_report", "run", "运行"),
+            new("plat_report", "sys_report", "publish", "发布到菜单"),
+            new("plat_report", "sys_report", "unpublish", "取消发布"),
+            new("plat_report", "sys_report", "export", "导出"),
+            new("plat_report", "plat_report", "cross_tenant", "跨租户汇总"),
+            // 平台侧「报表组件库」按钮（组件管理在报表工作台里，权限码与租户侧同一个）。
+            new("plat_report", "sys_report_component", "list", "组件查询"),
+            new("plat_report", "sys_report_component", "add", "组件新增"),
+            new("plat_report", "sys_report_component", "upd", "组件修改"),
+            new("plat_report", "sys_report_component", "del", "组件删除"),
+            new("plat_report_dataset", "sys_report_dataset", "list", "查询"),
+            new("plat_report_dataset", "sys_report_dataset", "add", "新增"),
+            new("plat_report_dataset", "sys_report_dataset", "upd", "修改"),
+            new("plat_report_dataset", "sys_report_dataset", "del", "删除"),
+            new("plat_report_dataset", "sys_report_dataset", "test", "试运行"),
+            new("plat_report_subscription", "sys_report_subscription", "list", "查询"),
+            new("plat_report_subscription", "sys_report_subscription", "add", "新增"),
+            new("plat_report_subscription", "sys_report_subscription", "upd", "修改"),
+            new("plat_report_subscription", "sys_report_subscription", "del", "删除"),
+            new("plat_report_subscription", "sys_report_subscription", "run", "立即运行"),
         };
 
         /// <summary>

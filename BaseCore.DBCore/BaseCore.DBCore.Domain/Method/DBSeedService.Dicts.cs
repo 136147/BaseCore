@@ -40,7 +40,12 @@ namespace BaseCore.DBCore.Domain
             // 页面列规格写 dict: 之后，列表单元格与查询行下拉都按这几份字典走，不再显示裸数字。
             ("MSG", "消息模块", typeof(MessageChannelType), "MESSAGE_CHANNEL", "消息渠道"),
             ("MSG", "消息模块", typeof(MessageSubscriberType), "MSG_SUBSCRIBER_TYPE", "订阅主体类型"),
-            ("MSG", "消息模块", typeof(MessageLogStatus), "MESSAGE_LOG_STATUS", "发送状态")
+            ("MSG", "消息模块", typeof(MessageLogStatus), "MESSAGE_LOG_STATUS", "发送状态"),
+            // 报表模块：数据集类型 / 布局方式 / 接口认证方式三列在库里都是数字枚举，
+            // 页面列规格写 dict: 之后列表单元格与筛选下拉都按字典走（值必须是库里原始数字）。
+            ("REPORT", "报表模块", typeof(ReportDatasetTypeEnum), "REPORT_DATASET_TYPE", "数据集类型"),
+            ("REPORT", "报表模块", typeof(ReportLayoutModeEnum), "REPORT_LAYOUT_MODE", "报表布局"),
+            ("REPORT", "报表模块", typeof(ReportApiAuthTypeEnum), "REPORT_API_AUTH_TYPE", "接口认证方式")
         };
 
         /// <summary>没有 Description 特性的枚举，用这里的兜底文案</summary>

@@ -22,6 +22,8 @@
   <!-- UiDataTransfer*（2026-11 从 BaseCore.Base 迁入）：xlsx 模板生成/导出/回导都靠 MiniExcel -->
   <ItemGroup>
     <PackageReference Include="MiniExcel" />
+    <!-- 报表 PDF 导出：纯托管生成，不依赖 Chromium / wkhtmltopdf -->
+    <PackageReference Include="PdfSharp" />
   </ItemGroup>
 
 </Project>

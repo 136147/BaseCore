@@ -27,6 +27,13 @@ namespace BaseCore.DBCore.Domain
         /// <remarks>SYS_APP 里这一行由 <c>DBInit.EnsureSysAppSeed</c> 幂等补齐，地址取 <c>PrintHost:PublicUrl</c>。</remarks>
         public const string PrintHostAppCode = "printhost";
 
+        /// <summary>报表工作台（BaseCore.ReportHost）应用的编码：后台报表页的设计/新建/运行都跳到它下面。</summary>
+        /// <remarks>
+        /// SYS_APP 里这一行由 <c>DBInit.EnsureSysAppSeed</c> 幂等补齐，地址取 <c>ReportHost:PublicUrl</c>；
+        /// 登录页带 <c>?app=reporthost</c> 走免登录桥时也按这个编码找地址。
+        /// </remarks>
+        public const string ReportHostAppCode = "reporthost";
+
         /// <summary>平台内置角色默认菜单（按角色编码）</summary>
         /// <remarks>
         /// <para>
@@ -136,7 +143,7 @@ namespace BaseCore.DBCore.Domain
                     "plat_config:list", "plat_config:upd", "plat_config:brand",
                     "ui_recycle:status", "ui_recycle:list", "ui_recycle:restore",
                     "ui_recycle:purge", "ui_recycle:setenabled", "ui_recycle:export",
-                    // 平台应用配置（local / jobhost / printhost 清单）与联表演示
+                    // 平台应用配置（local / jobhost / printhost / reporthost 清单）与联表演示
                     "sys_app:list", "sys_app:add", "sys_app:upd", "sys_app:del",
                     "ui_join_demo:list",
                     // 运维：任务与在线用户（可以踢人）、文件、日志只读
