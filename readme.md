@@ -64,11 +64,11 @@ dotnet run --project BaseCore/BaseCore.csproj     # https://localhost:30361 / ht
 
 | 身份 | 入口 | 账号 | 密码 |
 | --- | --- | --- | --- |
-| 平台管理员 | `/admin/plat-login` | `platadmin` | `Plat@2026` |
-| 租户管理员 | `/admin/login` | `tenantadmin`（或 `DEFAULTAdmin`），租户 `DEFAULT` | `Tenant@2026` |
+| 平台管理员 | `/admin/plat-login` | `platadmin` | `123456` |
+| 租户管理员 | `/admin/login` | `tenantadmin`（或 `DEFAULTAdmin`），租户 `DEFAULT` | `123456` |
 
 对应的接口登录是 `POST /api/PlatAuth/Login` 与 `POST /api/Auth/Login`（后者要传 `TenantId`）。
-口令只在测试阶段使用：正式部署请把 `InitDemoAccounts` 置 `false` 并轮换所有演示口令。
+初始密码统一为 `123456`，口令只在测试阶段使用：正式部署请把 `InitDemoAccounts` 置 `false` 并轮换所有演示口令。
 
 ## 文档
 
