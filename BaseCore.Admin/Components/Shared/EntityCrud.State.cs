@@ -45,9 +45,14 @@ public partial class EntityCrud
     private bool _firstQueryDone;
 
     /// <summary>
-    /// 等待层是否还盖着：接口返回、数据也渲染好了，这一层再停留 <see cref="BusyOverlayHoldMs"/> 毫秒才撤。
-    /// 和 <see cref="_loading"/> 分开，是因为「数据已就位」和「等待动画收起」不是同一时刻。
+    /// 等待层是否还盖着。和 <see cref="_loading"/> 分开，是因为从别的途径还原数据（页签现场 / 行缓存 /
+    /// 恢复失败）时只收 <see cref="_loading"/> 不会经过 <c>LoadAsync</c> 尾部；但接口返回时两者
+    /// **在同一个渲染批次里一起落地**（数据行与等待层同帧替换）。
     /// </summary>
+    /// <remarks>
+    /// 2026-12-17 去掉了「数据落地后再停留 200ms 才收等待层」：那一帧表格已按新数据撑出横/纵滚动条、
+    /// 数据却被等待层盖着，用户看到的就是「先冒出滚动条，过一会儿数据才出现」。等待层只在接口在途期间留着。
+    /// </remarks>
     private bool _busyOverlay = true;
     /// <summary>当前这批行是不是从会话缓存直接渲染回来的（命中时本次没请求列表接口）</summary>
     private bool _rowsFromCache;
@@ -69,12 +74,6 @@ public partial class EntityCrud
     /// </remarks>
     private bool _initialLoadDone;
 
-    /// <summary>等待层收尾序号：停留期间又发起新查询（连点查询/翻页）时，旧的那次不许把新的等待层撤掉。</summary>
-    private int _overlaySeq;
-
-    /// <summary>接口返回后等待层再停留多久（毫秒）：慢接口看得清「正在查询」，快接口也不会一闪而过。</summary>
-    private const int BusyOverlayHoldMs = 500;
-
     /// <summary>
     /// 写操作成功后，等这么久再刷新列表。
     /// 新增/编辑/删除/导入/上传这类操作刚返回时，服务端的读接口可能还看不到刚提交的数据
@@ -90,6 +89,16 @@ public partial class EntityCrud
     /// 第二次要么报「记录不存在」、要么把别的行删掉。这里用标志把并发的第二次点击挡在确认框之前。
     /// </summary>
     private bool _deleting;
+
+    /// <summary>「设置」下拉是否展开（列设置 / 批量删除开关 / 模板 / 导出 / 导入）</summary>
+    private bool _settingsOpen;
+
+    /// <summary>批量删除模式是否开启：从「设置」里开启后才显示批量删除按钮与首列勾选框，关闭时清空已勾选</summary>
+    private bool _batchMode;
+
+    /// <summary>批量删除已勾选的行主键（每次列表重载按当前页行裁剪，不会误删看不见的历史勾选）</summary>
+    private readonly HashSet<string> _batchSelection = new(StringComparer.OrdinalIgnoreCase);
+
     private string? _error;
     private int _pageIndex = 1;
     private int _totalPages;
@@ -349,6 +358,27 @@ public partial class EntityCrud
     /// </summary>
     [Parameter] public string[] DetailHidden { get; set; } = Array.Empty<string>();
 
+    /// <summary>
+    /// 只在「详情」弹窗里显示的字段：规格 <c>name|标题</c>，不占列表列。
+    /// </summary>
+    /// <remarks>
+    /// 接口多返回、页面不想在表格里铺开、但详情里需要用中文名看到的字段用它
+    ///（处方详情的医生、科室、用法…）。声明过的字段按这里给的标题渲染，不再走英文原名。
+    /// 和 <see cref="DetailShowUndeclared"/> 搭配：把后者关掉，详情就只剩页面认识的字段。
+    /// </remarks>
+    [Parameter] public string[] DetailFields { get; set; } = Array.Empty<string>();
+
+    /// <summary>
+    /// 详情里是否显示「接口多返回、页面没声明」的字段（默认显示）。
+    /// </summary>
+    /// <remarks>
+    /// 日志、打印记录这类页面需要看到报文/参数，所以默认摊开全部；
+    /// 业务页如果接口返回一堆内部字段、详情里显示成英文 camelCase 没意义，
+    /// 把这里设为 <c>false</c>，详情就只显示页面声明的列（<see cref="Fields"/>）与 <see cref="DetailFields"/>。
+    /// 审计四行（创建人/时间、修改人/时间）不受影响。
+    /// </remarks>
+    [Parameter] public bool DetailShowUndeclared { get; set; } = true;
+
     /// <summary>每页条数</summary>
     [Parameter] public int PageSize { get; set; } = 15;
 
@@ -402,6 +432,18 @@ public partial class EntityCrud
 
     /// <summary>行不可删除时，删除按钮上的悬停说明（配合 <see cref="RowDeletable"/>）</summary>
     [Parameter] public string? RowDeleteDisabledHint { get; set; }
+
+    /// <summary>
+    /// 按行控制「编辑」按钮是否可用：返回 <c>false</c> 的行按钮置灰、不响应点击。
+    /// </summary>
+    /// <remarks>
+    /// 用于“某种状态不允许修改”的业务约束（随访计划：已完成的不能再编辑）。
+    /// 和 <see cref="RowDeletable"/> 一样只是界面第一道门，服务层仍要再校验。
+    /// </remarks>
+    [Parameter] public Func<Dictionary<string, JsonElement>, bool>? RowEditable { get; set; }
+
+    /// <summary>行不可编辑时，编辑按钮上的悬停说明（配合 <see cref="RowEditable"/>）</summary>
+    [Parameter] public string? RowEditDisabledHint { get; set; }
 
     /// <summary>行内自定义操作按钮</summary>
     [Parameter] public RenderFragment<Dictionary<string, JsonElement>>? RowActions { get; set; }

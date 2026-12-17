@@ -259,27 +259,26 @@ public static partial class DBSeedService
         var nextId = GetNextMenuId(db, "PLAT_MENU");
         var added = 0;
 
-        // 消息中心挂在「平台管理」下（挂在顶层时侧边栏排在最后，平台管理员经常找不到）；
-        // 发送日志与租户侧一致，挂到「日志管理」下。
-        var sysGroup = menus.FirstOrDefault(x => x.TenantId == MessagePlatformTenant
-            && string.Equals(x.Code, "plat_sys", StringComparison.OrdinalIgnoreCase) && !x.IsDeleted);
+        // 消息中心放在顶层、与「平台管理」同级并紧跟其后（OrderNo 3）：模板/渠道/订阅是平台日常入口，
+        // 埋在「平台管理」二级菜单里平台管理员经常找不到；发送日志与租户侧一致，仍挂到「日志管理」下。
         var logGroup = menus.FirstOrDefault(x => x.TenantId == MessagePlatformTenant
             && string.Equals(x.Code, "plat_log", StringComparison.OrdinalIgnoreCase) && !x.IsDeleted);
-        var sysGroupId = sysGroup?.Id ?? 0;
         var logGroupId = logGroup?.Id ?? 0;
 
-        var group = EnsurePlatMenuRow(db, menus, ref nextId, sysGroupId, "plat_msg", "消息中心", null,
-            "fa-solid fa-comments", SysMenuEnum.Menu, 8, null, "平台消息模板与订阅", ref added);
-        if (group.MstId != sysGroupId)
+        var group = EnsurePlatMenuRow(db, menus, ref nextId, 0, "plat_msg", "消息中心", null,
+            "fa-solid fa-comments", SysMenuEnum.Menu, 3, null, "平台消息模板与订阅", ref added);
+        // 老库里它曾挂在「平台管理」下（MstId = plat_sys 的 Id）：每次启动把父级挪回顶层，
+        // 单靠 EnsurePlatMenuRow 不会改已存在行的 MstId。
+        if (group.MstId != 0)
         {
-            db.Updateable<PlatMenu>().SetColumns(x => x.MstId == sysGroupId).Where(x => x.Id == group.Id).ExecuteCommand();
-            group.MstId = sysGroupId;
+            db.Updateable<PlatMenu>().SetColumns(x => x.MstId == 0).Where(x => x.Id == group.Id).ExecuteCommand();
+            group.MstId = 0;
         }
-        // 「平台管理」下的页签顺序：老库里首次种在顶层时 OrderNo=90，改挂后也要挪到配置/应用配置之间。
-        if (group.OrderNo != 5)
+        // 顶层顺序也在每次启动校正：老库里首次种在「平台管理」下 OrderNo=5/8，挪上顶层后要落在平台管理之后。
+        if (group.OrderNo != 3)
         {
-            db.Updateable<PlatMenu>().SetColumns(x => x.OrderNo == 5).Where(x => x.Id == group.Id).ExecuteCommand();
-            group.OrderNo = 5;
+            db.Updateable<PlatMenu>().SetColumns(x => x.OrderNo == 3).Where(x => x.Id == group.Id).ExecuteCommand();
+            group.OrderNo = 3;
         }
 
         var templateTab = EnsurePlatMenuRow(db, menus, ref nextId, group.Id, "plat_msg_template", "消息模板",

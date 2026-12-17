@@ -19,6 +19,14 @@
 
 后台界面是**独立的可选包 BaseCore.Admin**（Razor 类库），未引用它时框架行为完全不变。
 
+三个可独立部署的服务随本包一起分发（content\Job、content\Print、content\Report；
+引用包后由 build\BaseCore.targets 自动复制到输出目录的 Job\ / Print\ / Report\）：
+  BaseCore.JobHost：定时任务调度（Quartz 直连同一数据库，独立界面默认 http://127.0.0.1:5299）；
+  BaseCore.PrintHost：打印服务（设计器 / 打印页 / 蓝牙打印，默认 http://127.0.0.1:5399）；
+  BaseCore.ReportHost：报表服务（静态工作台 + /api 反向代理回宿主，默认 http://127.0.0.1:5499）。
+下游只要在 appsettings 里打开 JobHost:Launch / PrintHost:Launch / ReportHost:Launch，
+宿主启动即拉起三个子进程、停止时一并结束（JobHost 还支持 AutoStart=true 进程内跑调度、不监听端口）。
+
 Furion 与 SqlSugar 以独立 NuGet 包形式依赖（见 dependencies），版本固定 10.1.1.1；
 其源码已迁出到独立仓库 F:\136147\Furion.SqlSugar（GitHub 136147/Furion.SqlSugar），本仓库不再包含这两个源码目录。
 
@@ -42,11 +50,22 @@ SysTenant.DbConnectionString 仅是预留字段，不参与连接切换。</desc
         -->
         <dependency id="AspNetCoreRateLimit" version="5.0.0" />
         <dependency id="AspNetCoreRateLimit.Redis" version="2.0.0" />
+        <!-- BaseCore.Core 的日志管道：缺了会在 AddBaseCoreLogging 抛
+             FileNotFoundException: Could not load file or assembly 'Serilog'（下游一启动就崩） -->
+        <dependency id="Serilog.AspNetCore" version="8.0.3" />
+        <!-- BaseCore.Biz.Application：导入导出走 MiniExcel，报表 PDF 走 PdfSharp -->
+        <dependency id="MiniExcel" version="1.46.0" />
+        <dependency id="PdfSharp" version="6.1.1" />
+        <!-- BaseCore.Biz.Domain：定时任务模型用 Quartz 的 CronExpression，打印二维码/条码用 ZXing.Net -->
+        <dependency id="Quartz" version="3.14.0" />
+        <dependency id="ZXing.Net" version="0.16.11" />
         <dependency id="Microsoft.Extensions.Caching.StackExchangeRedis" version="10.0.5" />
         <dependency id="StackExchange.Redis" version="2.12.14" />
         <dependency id="Minio" version="6.0.5" />
         <dependency id="Maomi.MQ.RabbitMQ" version="2.3.0" />
         <dependency id="Yitter.IdGenerator" version="1.0.14" />
+        <!-- BaseCore.Biz.Domain：App 更新包的版本比较用 NuGetVersion.Parse（字符串比较会把 1.2.10 判成小于 1.2.9） -->
+        <dependency id="NuGet.Versioning" version="6.14.3" />
         <dependency id="Microsoft.Extensions.Http.Resilience" version="10.1.0" />
         <dependency id="Microsoft.Extensions.ServiceDiscovery" version="10.1.0" />
         <dependency id="OpenTelemetry.Exporter.OpenTelemetryProtocol" version="1.14.0" />
@@ -79,6 +98,37 @@ SysTenant.DbConnectionString 仅是预留字段，不参与连接切换。</desc
     <file src="bin\$configuration$\net10.0\BaseCore.File*.dll" target="lib/net10.0" />
     <file src="bin\$configuration$\net10.0\BaseCore.Messaging*.dll" target="lib/net10.0" />
     <file src="bin\$configuration$\net10.0\BaseCore.Redis*.dll" target="lib/net10.0" />
+
+    <!--
+      独立服务「调度服务 BaseCore.JobHost」的启动器与进程内调度扩展都在这个程序集里
+      （AddBaseCoreJobHost / AddBaseCoreJobHostLauncher），下游要用 JobHost:AutoStart 或 JobHost:Launch
+      就必须能在编译期看到它，所以这个宿主程序集进 lib（它不是聚合包对应的宿主 BaseCore.dll，
+      没有 Program 入口点参与下游启动，也不带 appsettings.json）。
+      BaseCore.PrintHost / BaseCore.ReportHost 只有进程外形态（各自 wwwroot 与静态资源清单不能合并进宿主），
+      它们的程序本体走下面的 content，不进 lib。
+    -->
+    <file src="bin\$configuration$\net10.0\BaseCore.JobHost.dll" target="lib/net10.0" />
+
+    <!--
+      三个独立服务的可运行产物（2026-11-18 起随包分发）：
+        下游引用本包后，build\BaseCore.targets 会把它们复制到输出目录的 Job\ / Print\ / Report\，
+        与 BaseCore 自己 dotnet publish 出来的目录形态一致，三个启动器按相对路径直接找 exe。
+      content\ 不会被 NuGet 自动引用，必须靠 targets 复制（PackageReference 时代 content 不再自动落地）。
+    -->
+    <file src="obj\sidehosts\Job\**\*" target="content\Job" />
+    <file src="obj\sidehosts\Print\**\*" target="content\Print" />
+    <file src="obj\sidehosts\Report\**\*" target="content\Report" />
+
+    <!--
+      MinIO 服务端随包分发（2026-11-20）：content\MinIO\ 下放 minio.exe 与默认 minio.json，
+      targets 会把 exe 复制到 输出\MinIO\、把 minio.json 复制到输出根目录（仅当宿主没有时）。
+      这样引用本包的站点不需要自己装 MinIO，把 FileStorage:Provider 设成 Minio 就能用。
+    -->
+    <file src="..\Soft\minio.exe" target="content\MinIO" />
+    <file src="minio.default.json" target="content\MinIO\minio.json" />
+
+    <!-- 随包提供的 MSBuild 钩子：把上面这些目录复制到 $(OutDir) / $(PublishDir) -->
+    <file src="build\BaseCore.targets" target="build" />
 
     <!-- 包自述文件（Directory.Packages.props 里 PackageReadmeFile=readme.md，必须落在包根） -->
     <file src="..\readme.md" target="" />

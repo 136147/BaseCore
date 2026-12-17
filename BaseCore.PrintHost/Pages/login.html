@@ -131,7 +131,7 @@
         show('正在登录…', false);
 
         try {
-          var response = await fetch('/api/login', {
+          var response = await fetch('api/login', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(body)
@@ -145,7 +145,7 @@
           }
 
           show('登录成功，正在进入打印模板…', false);
-          window.location.href = data.redirect || '/print';
+          window.location.href = data.redirect || 'list';
         } catch (error) {
           show('登录请求失败：' + error.message, true);
           button.disabled = false;

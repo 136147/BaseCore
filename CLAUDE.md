@@ -56,6 +56,24 @@ dotnet add <项目名>.csproj package <包名>
   不要为了“自证”去造测试数据，也不要在没有要求时做多轮回归。
 - 只有需求里明确要求测试/回归时，才按「后台界面回归验收」等章节的约定执行，并在结束时清理本轮造出来的测试数据。
 - 发布到 `Test/demo` 时**不要整份覆盖 `appsettings.json`**（演示目录有自己的配置），只覆盖程序与 `wwwroot` / `*.staticwebassets.endpoints.json`。
+- **发布到 `Test/demo` 的固定顺序：先停宿主 → 再复制 → 最后启动（2026-11-20 起，别调换）**。
+  宿主还在跑时 `BaseCore.exe` / `BaseCore.Admin.dll` 等文件被占用，而 `robocopy` 默认是 `_R:1000000 _W:30`
+  （每个占用文件无限重试、每次等 30 秒），发布就会「卡住」——实测一次卡满 10 分钟工具超时都没退出，
+  中间还白复制了 800 多个文件。三步走（仓库根目录）：
+
+  ```powershell
+  dotnet publish BaseCore/BaseCore.csproj -c Release -o Test\publish-tmp
+  Get-Process -Name BaseCore -ErrorAction SilentlyContinue | Stop-Process -Force   # ① 先停
+  robocopy Test\publish-tmp Test\demo /E /R:2 /W:2 `
+      /XF appsettings.json appsettings.Development.json appsettings.json.bak jwt.json minio.json web.config `
+          host.out.log host.err.log host.out.log.1 host.err.log.1 host.pid /XD Data                 # ② 再复制（务必带 /R:2 /W:2）
+  .\Test\start-demo.ps1 -Restart                                                                   # ③ 最后起
+  ```
+
+  `robocopy` 退出码 0~7 都算成功（1=复制了文件、3=复制+补目录），`>7` 才是失败。复制前若仍报文件被占用，
+  说明还有 `BaseCore*` 进程没退干净（`Get-Process -Name BaseCore`），等一两秒再复制。
+  `start-demo.ps1` 偶尔会报「日志滚动失败」，那是上一次进程的 stdout 句柄还没释放，**不影响启动**：
+  脚本会退到 `host.out.<时间戳>.log` / `host.err.<时间戳>.log`，按它输出里的路径看日志。
 - **改了静态资源（手册 html、css、js、图片）必须重新 `dotnet publish` 再重启，只覆盖 `wwwroot` 里的原文件不生效**：
   .NET 10 的静态资源走 `MapStaticAssets`，`*.staticwebassets.endpoints.json` 在 **publish 时**就把每个资源钉成了
   「预压缩 `.br`/`.gz` 文件 + `Content-Length` + `ETag` + `Last-Modified`」，浏览器带 `Accept-Encoding: br/gzip`
@@ -66,6 +84,123 @@ dotnet add <项目名>.csproj package <包名>
   做启动与日志重定向，再用 WMI `Win32_Process.Create` + `ShowWindow=0` 创建进程）。不要再用裸 `Start-Process`/`cmd /c` 起宿主：
   一来会弹出可见窗口，二来子进程挂在工具会话下，会话超时被杀时演示服务会被连带杀掉。
   监听地址固定 `http://127.0.0.1:5199;http://localhost:30352`，日志仍落 `demo/host.out.log` / `host.err.log`。
+- **IIS 发布（站点 `BaseCore`，http://127.0.0.1:8888，物理路径 `F:\Out\BaseCore`，2026-11-21 起）**：
+  主站挂站点根，JobHost / PrintHost / ReportHost 不再是独立端口，而是同一站点下的三个子应用
+  `/job` → `F:\Out\BaseCore\Job`、`/print` → `...\Print`、`/report` → `...\Report`（各自独立、均 No Managed Code 的应用池
+  `BaseCoreJob` / `BaseCorePrint` / `BaseCoreReport`；主应用池 `BaseCore` 也必须是 No Managed Code）。
+  顺序同样是「先停 → 再复制 → 后启动」，但 IIS 的「停」是**停站点 + 停应用池**——只停站点时宿主仍活在 `w3wp` 里，
+  dll 还是被占用，`robocopy` 会刷一屏 `ERROR 32 ... being used by another process`：
+
+  ```powershell
+  dotnet publish BaseCore/BaseCore.csproj -c Release -o Test\iis-publish-tmp   # 连带 Job/Print/Report 三个子目录
+  & $env:windir\system32\inetsrv\appcmd.exe stop site "BaseCore"
+  foreach ($p in 'BaseCore','BaseCoreJob','BaseCorePrint','BaseCoreReport') { & $env:windir\system32\inetsrv\appcmd.exe stop apppool $p }
+  robocopy Test\iis-publish-tmp F:\Out\BaseCore /E /R:2 /W:2 `
+      /XF appsettings.json appsettings.Development.json minio.json web.config `
+          jobhost.appsettings.json printhost.appsettings.json reporthost.appsettings.json AInitDB.txt `
+      /XD Data logs secrets
+  foreach ($p in 'BaseCore','BaseCoreJob','BaseCorePrint','BaseCoreReport') { & $env:windir\system32\inetsrv\appcmd.exe start apppool $p }
+  & $env:windir\system32\inetsrv\appcmd.exe start site "BaseCore"   # 起来后 GET /health 唤醒（约 30s）
+  ```
+
+  `/XF` 那一串是**部署侧专属配置**，仓库/暂存里的默认值必须排除：库名是 `BaseCoreShow`、
+  `JobHost/PrintHost/ReportHost.PublicUrl` 指公网地址 `http://ywz136147.top/job|print|report`（2026-11-28 由 https 改成 http：
+  该站点只在 8888 上提供 http，没有证书；此前 2026-11-23 域名由
+  `1ab9ol176729.vicp.fun` 改过来；再此前 2026-11-21 由
+  `http://127.0.0.1:8888/...` 改过来：后台菜单、`SYS_APP` 入口都用它拼地址，写 127.0.0.1 时公网用户点进去打不开）且 `Launch=false`、
+  Redis 各库号 +10 与 5199 演示实例隔离、`WorkerId=2`、`Messaging.Enabled=false`（不抢演示实例的队列）、
+  `FileStorage.Provider=Local`（应用池身份拉不起 MinIO：`systemprofile\.minio` 目录无权限）、`InitDB=true`（空库首启才需要）。
+  三个子宿主的 `*host.appsettings.json` 里各有 `"PathBase": "/job"|"/print"|"/report"`，但 **IIS 的 in-process 宿主自己就会把子应用路径写进
+  `PathBase`**（请求 `/print/design` 进来时 `PathBase=/print`、`Path=/design`）。所以宿主里只在「宿主没给 PathBase」时才按配置补一次
+  （`!context.Request.PathBase.HasValue && context.Request.Path.StartsWithSegments(pathBase, out matched, out remaining)`），
+  配置项保留给「反向代理只转发、不设 PathBase」的部署形态。**别写无条件 `app.UsePathBase(...)`**：`/print/print` 这种
+  「路径正好等于前缀」的地址会被去掉第二层，`PathBase` 变成 `/print/print`，页面的 `<base href="/print/print/">` 让
+  `print.css`/`print-shell.js` 全落到 `/print/print/...`（2026-11-21 就是这么把打印页弄坏的）。
+- **反向代理下 `<base href>` 只写路径，不写 scheme/host（2026-11-21 修「设计器一开就弹退出登录」）**：隧道（frp 之类）终止 TLS 后回源是 http，
+  而应用没配 `ForwardedHeaders`（`KnownProxies`/`KnownNetworks` 为空 = 不信任代理），于是 `NavigationManager.BaseUri` 的 scheme 是 `http`。
+  把 `@Nav.BaseUri` 写进 `<base>` 后，https 页面上所有相对地址（`print.css`、`designer.js`、`ticket.js`、`_framework/blazor.web.js`）
+  都被解析成 `http://` → 浏览器按**混合内容**直接拦掉（连请求都不发，IIS 日志里一条记录都没有）→ `print.css` 永不生效 →
+  `app.css` 里 `.bc-modal-mask{display:flex}` 是「渲染即显示」，8 个遮罩摊成一屏近黑浮层，最上面那张「退出登录」确认框看着像逻辑 bug。
+  正确写法（`BaseCore.PrintHost\Components\App.razor`）：`var pathBaseValue = HttpContextAccessor.HttpContext?.Request.PathBase.Value;`
+  `var basePath = string.IsNullOrEmpty(pathBaseValue) ? "/" : pathBaseValue.TrimEnd('/') + "/";` → `<base href="@basePath" />`；
+  再在页内内联 `.bc-modal-mask{display:none}` / `.bc-modal-mask.show{display:flex}` 兜底，遮罩默认隐藏不再依赖外部样式表。
+  诊断口径：IIS 日志里相对资源**一条请求都没有**（不是 404）就是被混合内容拦了；`/_content/**` 反而正常——它写的是
+  `http://127.0.0.1:8888`，localhost 属可信源，是混合内容的例外。
+- **子应用地址必须带尾斜杠（2026-11-21 修「`/report` 界面没样式」）**：不带斜杠访问 `https://<域名>/report` 时 IIS 不补斜杠，
+  `ReportHost` 的 `MapFallbackToFile("index.html")` 照发；而 `index.html` 里是相对引用（`reporthost.css`、`app.js`…），
+  浏览器按「文档地址的上一级」解析成站点根的 `/reporthost.css` → 404，表现就是**整页没有样式、脚本也不执行**。
+  三个宿主（`BaseCore.ReportHost`/`PrintHost`/`JobHost` 的 `Program.cs`，紧跟 PathBase 补丁之后）都加了一段中间件：
+  `PathBase` 有值且 `Request.Path` 为空时 302 到 `PathBase + "/"`（相对 Location，天然是 https）。
+  所以裸地址 302 是预期行为，验证子应用请用带斜杠的地址。
+- **配置里的地址分两类，别一刀切成公网**：`JobHost:ApiBaseUrl`、`PrintHost:BaseCoreBaseUrl`、`ReportHost:BaseCoreBaseUrl`
+  只服务**进程内** HTTP 调用（打印代理、报表反代、会话校验、任务触发），保持 `http://127.0.0.1:8888` 最快；
+  `*Host:PublicUrl` 才是给 `SYS_APP` 拼菜单入口的对外地址（见下一条）。
+- **发给浏览器的 BaseCore 地址一律现算，不许把配置原值丢给前端（2026-11-28 修「退出登录变成 127.0.0.1」）**：
+  `*Host:BaseCoreBaseUrl` 写的是回环地址，原样塞进页面/接口 JSON，用户从域名或局域网地址进来时，
+  点「退出登录」就会被送到 `http://127.0.0.1:8888`（他本来在 `https://<域名>/print`）。
+  现在统一走 `shared/SideHostPaths.cs` 的
+  `BrowserBase(string? configuredBaseUrl, string defaultOrigin, string? requestScheme, string? requestHost, string? requestPathBase)`：
+  配置为空 → 默认 origin；配置是相对路径（`/`、`/admin`）→ 原样；配置 origin 与**当前请求 origin 相同** → 站内根路径（`""`）；
+  配置是回环而请求不是且 `PathBase` 有值 → 站内根路径；其余（配置真指向另一个域名）→ 配置值。
+  「站内根路径」= `PathBase` 去掉最后一段固定段（`/print` → `""`、`/app/print` → `"/app"`），拼出来就是相对地址，
+  从哪个途径（域名 / 局域网 IP / 隧道 / 本机）进来就回哪个途径。
+  调用点：`BaseCore.PrintHost/Web/PrintHostEndpoints.cs` 与 `BaseCore.JobHost/Web/JobHostEndpoints.cs` 的
+  `LoadPage`（页面里的 `{{BASECORE_BASE_URL}}`）与 `Logout`（返回给前端 JS 的 `redirect`）；
+  `BaseCore.ReportHost/Program.cs` 的 `/api/host-info`（`app.js` 用它拼登录/返回后台/退出）。
+  **进程内调用仍用配置的绝对地址**（`ResolveBaseCoreUrl`、`ReportHostApiProxy`），两者不要混。已知边界：
+  子服务没挂 `PathBase`（自己一个端口、也没有反代前缀）且配置写的是回环地址时无从推断站点根，只能退回配置值。
+- **拆独立端口/独立域名对外时用 `*Host:BrowserBaseUrl` 兜底（2026-11-28 起）**：上面那条「已知边界」就是它要解决的场景——
+  以后把 PrintHost / JobHost / ReportHost 拆出去单独对外（自己的端口、没有反代前缀）时，请求里读不出主应用站点，
+  就在那个子宿主自己的配置里把浏览器要用的地址写死：`PrintHost/JobHost/ReportHost:BrowserBaseUrl`（留空 = 仍按请求现算）。
+  实现是 `SideHostPaths.BrowserBase(...)` 的第 6 个可选参数 `explicitBrowserBaseUrl`，**非空直接原样返回**（不参与任何推断）；
+  三个宿主各自从自己的配置读它（`PrintHostEndpoints`/`JobHostEndpoints` 的 `BrowserBaseCoreUrl`、`ReportHost/Program.cs` 的 `/api/host-info`），
+  主宿主拉起子宿主时会从主配置的 `PrintHost:BrowserBaseUrl` / `ReportHost:BrowserBaseUrl` 透传命令行参数
+  （`PrintHostLauncher.BuildArguments` / `ReportHostLauncher.BuildArguments`），所以两种部署都只改一处配置。
+  **它只管「发给浏览器的地址」，不要拿它替 `BaseCoreBaseUrl`**（后者是进程内调用，写回环最快）。
+  `BaseCore.PrintHost/Components/App.razor` 的 `contentBase`（跨站取 `_content/**` 样式）也认这个键：
+  子应用下仍用站内根路径，独立端口时优先 `BrowserBaseUrl`、没配才退回 `BaseCoreBaseUrl`
+- **平台「运维管理」的打印模板页复用租户侧的 `SysPrintTemplate` 控制器（2026-11-28 起，别新开 `PlatPrintTemplate`）**：
+  `/admin/plat/ops/print`（`BaseCore.Admin/Components/Pages/Plat/Ops/Print.razor`）只在租户页 `Sys/Print.razor` 上加「归属」列与
+  「按租户新增」下拉，数据面全部走同一个 `SysPrintTemplate` 接口——和 `Plat/File.razor` 复用 `File` 同一个理由：两套代码必然漂移。
+  - 跨租户靠服务里已有的 `HttpContextHelper.PrintTenantId`（平台身份下为空 → 不加租户过滤）；「归属」列的值来自
+    `SysPrintTemplateOutDto.TenantName`，由 `GetPageListAsync` 末尾的 `TenantScopeLabels.FillAsync(...)` 回填（不落库）。
+  - 新增模板必须先选租户，所以控制器多一个 `Tenants()` 动作（`[HttpPost]` → `TenantScopeLabels.OptionsAsync(Db)`）；
+    权限码在 `BaseCore.Biz.Domain/DomainStartup.cs` 登记成 `sys_print_template:list`，**不新增按钮**。
+  - 菜单两处都要改：`DBSeedService.Menus.cs` 的 `EnsurePlatformPrintTemplateMenu`（页签 `plat_ops_print`、OrderNo 6、挂 `sys_print_template:*` 四个按钮，
+    老库靠它补齐）与 `DBInit.InitPlatMenu()` 的 1036 种子（`CreatePlatButtons(1036, "sys_print_template", new[]{"查询","新增","修改","删除"})`）；
+    内置角色：AUDITOR 只给 `:list`，OPERATOR 给四条。加页签后同步改 `SeedContractTests` 的平台节点数与 `SelfTest` 的计数断言。
+- **报表/打印页「会话失效」的判定口径：先问一句自己的资料，别只看状态码（2026-11-28 修「过期令牌停在"请从后台列表重新打开"」）**：
+  后台对「没带令牌」回 **401**（`未提供访问令牌`），对「令牌过期/伪造」走 Furion `AppAuthorizeHandler` 的 Forbid 回 **403**，
+  而「有令牌但角色没这项权限」**也是 403**——所以页面不能把 403 一律当过期。
+  正确做法（`BaseCore.ReportHost/wwwroot/app.js` 与 `screen/screen.js` 的 `sessionAlive()` / `toLoginOrThrow()`）：
+  收到 401 直接判定失效；收到 403 先 `POST /api/UiProfile/Load`（带同一个 bearer）探一次，
+  取不到（403/401）才清令牌并 `location.replace(登录地址)`，取得到就报「没有权限」；
+  探针的网络异常按「还活着」处理，避免抖一下就把人踢去登录页。
+  **登录地址一律用 `adminLoginUrl()`，并且 `baseCoreBaseUrl` 为空串是合法值**——`""` 表示「站内根路径」，
+  拼出来正好是 `/admin/login?app=reporthost`（相对地址），别用 `if (base)` 把这种情况挡掉（旧代码就是这么把跳转弄没的）。
+  同理 `screen.js` 的 `hasAdminBase()` 要看 `baseCoreBaseUrl` **或** `MOUNT_PATH` 任一有值。
+  （独立端口时 `wwwroot` 里只有 `_framework`，没有 `_content`，样式必须从主应用取）。
+- **子服务退出登录要带 `&plat=1`，否则平台管理员会落到租户登录页（2026-11-28 修）**：
+  打印/报表/任务这几个服务点「退出登录」时，会先把统一会话删掉（`/api/PlatAuth/Logout` 或 `/api/Auth/Logout`），
+  等浏览器导航到后台的 `GET /admin/logout` 时，Cookie 票据已经无效、主体是「未认证」——那里只能按默认送去 `/admin/login`，
+  平台管理员于是看到租户登录界面（用户报的就是这个）。`LogoutCoreAsync` 早就留了 `?plat=1` 这个「区域提示」，
+  **只在不认证时生效**，所以三个服务的退出链接都要按自己手里的令牌算出身份再带上：
+  `PrintHostEndpoints.LogoutAsync`（`PrintHostJwtValidator.IsPlatformUser`）、`JobHostEndpoints.Logout`（`JobHostJwtValidator`）、
+  `ReportHost/wwwroot/app.js` 的 `bindLogout()`（`RH.state.identity.isPlatformUser`，身份由 `loadIdentity()` 从 `/api/UiProfile/Load` 记下）。
+  租户用户**不带**该参数。新增子服务退出入口照此办理，别指望后台自己能读出来。
+- **`SYS_APP` 里三个子宿主的入口地址现在会跟着配置自动对齐**：`DBInit` 的 `SeedJobHostApp` / `SeedPrintHostApp` /
+  `SeedReportHostApp` 仍按 `(Code, TenantId)` 判重后只 `Insertable`，但紧随其后有三条 `BackfillSideHostApp(db, code, baseUrl, homePath)`
+  ——它们是**配置派生的系统行**，每次启动都把 `Url`/`HomePath` 对齐到 `SideHostPaths.PublicBase(...)` 与各自 HomePath
+  （`jobhost→/jobs`、`printhost→/list`、`reporthost→/`）。改 `*Host:PublicUrl` 后重启即可生效，别再手工 `UPDATE sys_app`。
+  **回填不会降级**：配置算出来的地址是本机回环（`127.0.0.1`/`localhost`/`::1`）而库里已经是对外域名时跳过该行——
+  演示实例（5199）与 IIS 部署共用同一个库，否则两边启动会互相把对方写的地址刷掉。MinIO 那行相反，仍然以页面上的值为准。
+- **重建库让新的演示账号密码生效**：`DBInit.Demo.cs` 里的 `DemoTenantUserPassword` / `DemoPlatAdminPassword` 只在
+  「账号还不存在」时写入（`InitDemoAccounts` 幂等、不覆盖已有密码），改常量后现库不会变。要生效就重建空库：
+  `DROP DATABASE "BaseCoreShow" WITH (FORCE);` + `CREATE DATABASE "BaseCoreShow" OWNER ywz;`，并删掉 `F:\Out\BaseCore\AInitDB.txt`
+  （它是「输出目录」级标记，存在就会跳过全量建表/种子）。**大小写敏感的库名必须走 `psql -f 文件`**——
+  PowerShell 5.1 会吞掉 `psql -c 'CREATE DATABASE "X"'` 里的双引号，建出全小写的库，应用随后报
+  `3D000: database "X" does not exist`。当前演示账号：`tenantadmin` / `DEFAULTAdmin` / `platadmin` 密码都是 `123456`，
+  `admin` / `guest` 是启动时随机生成、写在日志「内置账号初始密码（随机生成）」里的那串。
 
 ## 架构概览
 
@@ -385,6 +520,163 @@ nuget.config                 # 包源：nuget.org + 本地迁出分支源（Furi
 - **字典类型编码不超过 20 个字符**：`SYS_PARAM_TYPE.code` 是 `varchar(20)`，超长 INSERT 直接 `22001: value too long`，而且异常会把整轮种子带停——所以 `MESSAGE_SUBSCRIBER_TYPE` 这种写成了 `MSG_SUBSCRIBER_TYPE`。种子函数现在会先校验长度，超长就 `[降级]` 日志跳过（`MaxDictTypeCodeLength = 20`），别再靠数据库报错来发现。
 - 新增这类列时**同时**改三处：枚举/常量、`DBSeedService.Dicts.cs` 的种子、页面列规格；然后重启宿主让 `EnsureAllTenantEnumDictionaries` 幂等补齐，最后确认 `sys_param_type` 里出现了新字典编码。
 
+#### 表单里的字典下拉：项多的自动换成可搜索下拉（2026-11-19 起，别再用原生 `<select>` 装长字典）
+
+**规则一句话：页面照旧只写 `dict:编码`，代码里不要为“好选”另起炉灶。** 表单里字典项数量超过
+`EntityCrud.Form.cs` 的 `DictSearchThreshold`（当前 **10**）时，`EntityCrud.razor` 自动改用
+`BaseCore.Admin\Components\Shared\DictSelect.razor`（可搜索下拉）；不超过阈值的仍用原生 `<select>`，
+没有第二个开关要配。
+
+- 为什么：原生 `<select>` 的候选项只能靠鼠标在长列表里找——中文名没法键盘定位、不展开看不到有哪些项、
+  每行只能写一列（`升 L` / `毫升 ML` 这种只能二选一）。计量单位字典 25 项时用户的原话就是「好难用」。
+- `DictSelect` 的交互（与 `SuggestInput` 同一套 `.bc-suggest` 样式）：点开面板（固定限高 + 内部滚动），
+  按**中文文案或编码**包含匹配（输入 `千` 或 `kg` 都能筛到「千克」），每行左侧文案右侧编码；
+  点选 / 回车选第一条 / Esc 收起 / 框内 × 清空；失焦丢弃筛选词并恢复选中项文案——**不接受自由文本**，
+  值只能来自字典（提交的仍是字典 `Value`，不是文案）。
+- **表头查询行的字典筛选仍用原生 `<select>`**（`EntityCrud.razor` 的 `bc-filter-row`）：列宽只有一格，
+  浮层面板会盖住表格；而且 `data-column-filter-input` 上有回归脚本在按它定位。别顺手改成 DictSelect。
+- **字典项顺序 = 种子顺序**：`UiDictController.LoadAsync` 按 `OrderBy(x => x.Id)`（雪花 = 插入顺序）返回，
+  所以 `ExplicitDictionarySeeds` 里**把高频项排在前面**就是下拉里的顺序（先例 `UNIT`：个/台/套/箱/包/袋…，
+  重量/体积/长度类排后面）。`SYS_PARAM` 没有排序字段，不要指望界面侧再排一次。
+- 新加字典/枚举列，页面只改字段规格；想确认「常用项在前 + 能搜到」，重启宿主后在「新增」弹窗里点开该下拉即可。
+
+#### 表单字段规格的第 10 段 `def:`（新增默认值）
+
+`UiFieldCatalog.Parse` 现在按 `|` 拆 **10** 段（顺序别记错）：
+`名称|标题|类型|options(1=正常,2=禁用)|必填|source|edit|dict:编码|show:字段=值1,值2|def:默认值`。
+写满 10 段要 9 个竖线，例如 `unit|计量单位|select|||||dict:UNIT||def:PCS`（倒数第二段留空 = 无显示条件）。
+
+- 含义：**只在「新增」时**把该值填进表单；编辑用库里的值、复制用源行的值、`FixedFilters` 预置的上级字段都不覆盖。
+- 值必须是**提交值**（字典 `Value` / 枚举数字 / 布尔字面量），不能写中文文案：`def:PCS` 而不是 `def:个`、`def:0` 而不是 `def:未分级`。
+- 应用时机在 `EntityCrud.Form.cs` 的 `OpenFormAsync` 里，放在「字典/来源候选取回之后」——反过来的话
+  弹窗首帧 select 还没有 option，浏览器会把值清空、Blazor 之后不再回写。
+- **坑（踩过两次）**：`EntityCrud.Columns.cs` 的 `Enrich(UiFieldDefinition)` 会按实体元数据**重建**字段定义并
+  逐项拷贝。新增 `UiFieldDefinition` 属性时**必须在 `Enrich` 里显式带过去**，否则页面写了也不生效
+  （`def:` 默认值和 `show:` 显示条件都因为漏拷而整段失效过）。`Enrich` 命中不了元数据时会原样返回，所以别靠“我这页没配元数据”蒙过去。
+
+#### 来源下拉（`select|||控制器:值字段:文本字段`）的值字段决定提交类型
+
+`EntityCrud` 提交表单时按字段类型还原 JSON（`UiFieldCatalog.ToJsonValue`）：`bool` → 布尔、`number` → 数字、
+`select` → 数字或布尔或字符串。**来源下拉不会一律当数字**：值字段是 `id` 才按数字提交（雪花主键 → `decimal` 列，
+如 `SysOrg:id:name`、`PlatMaterialCategory:id:name`），取 `code` / `name` 这类业务字段时按**字符串**提交
+（`SourceValueFieldOf` 取第二段，缺省 `id`）。
+
+- 这条是 2026-11-19 的线上故障收口的：公共数据四个页签的「所属行业」原来写成 `PlatMaterialIndustry:id:name`，
+  提交的是行业主键（`872044985266245` 这种），`ToJsonValue` 把它数字化，后端 `string? IndustryCode` 绑不上，报
+  `{"$.industryCode":["The JSON value could not be converted to System.String…"]}`；而且即使能绑上，落库的是 id，
+  `PlatMaterialService` 的校验（`.Where(x => x.Code == data.IndustryCode)`，`PlatMaterialService.cs:241`）也查不到。
+  现在三处都改成 `PlatMaterialIndustry:code:name`——**`IndustryCode` 列存的是行业 `Code`（保存时统一大写），不是主键**。
+- 新增这类「字符串列 + 来源下拉」的字段，规格里写 `:code:name`（或 `:name:…`），别顺着主键习惯写 `:id:name`；
+  业务编码可能整串都是数字（`"0012"`），走 `id` 分支会被数字化，症状就是上面的
+  `The JSON value could not be converted to System.String`。
+
+#### 流水号列（「列设置 → 编号规则」）什么时候取号
+
+取号收口在 `BaseCore.Admin\Components\Shared\EntityCrud.Form.cs` 的 `FillAutoNumbersAsync(bool force)`，
+只在两处调用，别在页面里另写取号逻辑（取号要消耗号码，重复调用会出现跳号）：
+
+- `OpenFormAsync` 里 `row is null` → `force: false`：**新增**弹窗打开时给还空着的字段取号；
+  编辑不取号（保留原值、不消耗号码），`FixedFilters` 预置的上级值也不会被覆盖。
+- `SaveAsync` 里「交互关闭」**不勾选**且是新增 → `force: true`：保存成功后**再取一次号**，
+  用户接着填下一条；不重新取的话框里还是刚保存掉的号码，再存一次就撞唯一索引。
+  勾了「交互关闭」（弹窗自动关）就不需要——重开弹窗时会走上面那条。
+- 只认 `Kind = text` 的列（列设置里也只允许给文本列绑规则），取号失败只 `Toast.Danger` 提示、不阻塞新增。
+
+#### 列表里的外键列：显示名称，不显示主键（2026-11-19 起，联表 + `QueryColumns`）
+
+**规矩：网格里凡是外键（分类、行业、租户、组织、用户…），不要把那串雪花主键摊给用户看。**
+列规格改成显示名称的派生列，值由服务端联表带回来。先例是「公共数据 · 物料信息」的「分类」列：
+原来写 `"categoryId|分类"`（列表里是 `872046535397445`），现在写 `"categoryName|分类"`。
+表单不受影响——`EditFields` 里「所属分类」仍是 `PlatMaterialCategory:id:name`（提交主键给 `decimal CategoryId`）。
+
+服务端（`PlatMaterialService.GetPageListAsync`，照这个写）：
+
+- `.LeftJoin<PlatMaterialCategory>((m, c) => m.CategoryId == c.Id && c.IsDeleted == false)`：
+  软删条件写进 Join 里，别写外层 `c.IsDeleted == false`，否则分类被软删会把整条物料连坐过滤掉。
+- **Join 之后必须有一条恒成立的显式条件** `.Where((m, c) => !m.IsDeleted)`（语义与全局软删过滤器重复，但不能删）：
+  SqlSugar 给联表查询拼全局过滤器时，外层一条显式条件都没有就会拼成
+  `... ON (...) WHERENOT ( "m"."isdeleted"=true ) AND NOT ( "c"."isdeleted"=true )` —— `WHERE` 和 `NOT`
+  之间少一个空格，PostgreSQL 直接 `42601: syntax error at or near "WHERENOT"`（接口 500，日志里能看到完整 SQL）。
+  表头条件全是 `WhereIF`（可能一条都不命中），所以不能指望它们兜住。
+- 投影**逐列写出**：SqlSugar 的两表 `Select((a,b) => new Dto{…})` 没有 `isIgnoreError` 重载（单表的
+  `.Select(x => new Dto { Id = x.Id }, true)` 才有），漏写的列一律是默认值。`CreatedId`/`UpdatedId` 必须带上，
+  否则 `FillAuditNamesAsync` 回填不出创建人/修改人；`CreatedUser`/`UpdatedUser`/`CreatedBy`/`UpdatedBy` 是
+  `IsIgnore` 的内存属性，不能写进投影。
+- DTO 上只加一个 `public string? CategoryName { get; set; }` 就够了，**不需要** `[SugarColumn(IsIgnore)]`：
+  单表 `Select(..., true)` 只按真实列映射，多出来的属性不会进 SQL。
+
+页面（`BaseCore.Admin\Components\Pages\Plat\PublicData\Material.razor`）：
+
+- `Columns` 用派生列名；同时加 `QueryColumns="@QueryColumnMap"`，把列名翻成「别名.列名」：
+  `"code=m.Code,name=m.Name,spec=m.Spec,industryCode=m.IndustryCode,categoryName=c.Name,unit=m.Unit,grade=m.Grade,isEnabled=m.IsEnabled,remark=m.Remark,createdTime=m.CreatedTime"`。
+  **别名就是接口里 `Select((m, c) => …)` 的 lambda 参数名**，写错一个字母表头查询直接 400
+  （`未声明的表别名：x（本接口声明：m/c）`）。
+- 不配 `QueryColumns` 的后果：`code`/`name` 这类两张表都有的列不带别名，服务端报
+  `字段 name 在联表查询里属于多张表（m/c），请用 tableAs 指明表别名`；`categoryName` 更是既不能筛也不能排。
+- 表头筛选/排序发出去的是**翻译后的字段名 + 别名**（`EntityCrud.Columns.cs:149 QueryFieldOf`：列设置里手填的
+  查询字段 > `QueryColumns` > 裸列名），所以页面列名和接口字段名不一致也没关系。
+- 派生列不需要额外处理：`QueryColumns` 之外的 `custom` 类型会自动「仅显示 + 不可排序 + 无筛选入口」；
+  这里用的是普通文本列 + `QueryColumns` 映射，排序/筛选天然可用。
+
+验证口径（冒烟一次就够，不要造数据）：`POST /api/PlatMaterial/List` 的 ①裸请求 ②`sortField=Name` +
+`sortTableAs=c` ③`filedParams=[{filedName:"Name", tableAs:"c", filedValue:"TEST", conditionalType:0}]` 都应 200，
+且行里 `categoryName` 是名称；④故意发不带别名的 `filedName=Name` 应 400 并提示「属于多张表」。
+
+### 公共数据 · 物料属性（EAV 取值）怎么落
+
+物料是「一张跨行业主表 + 行业扩展字段」，四张表是一条链，**加行业不改表结构**：
+
+`PLAT_MATERIAL_INDUSTRY`（行业包）→ `PLAT_MATERIAL_CATEGORY`（分类树，带 IndustryCode）→
+`PLAT_MATERIAL`（物料：`IndustryCode` + `CategoryId` + `Unit` + `Grade`）→
+`PLAT_MATERIAL_ATTR`（属性定义）+ `PLAT_MATERIAL_ATTR_VALUE`（取值，唯一索引 `(MaterialId, AttrId)`）。
+
+- **「某物料该填哪些属性」的判定只有一份**：`BaseCore.Biz\BaseCore.Biz.Domain\Service\Platform\PlatMaterialAttrValueService.cs`
+  的 `ApplicableAttrsAsync` —— 属性停用不显示；`IndustryCode` 为空串 = 所有行业通用，否则要等于物料的 `IndustryCode`；
+  `CategoryId = 0` = 该行业全部物料，否则要等于物料的 `CategoryId`。界面**不许再算一遍**（两端各算一套，迟早在“空 vs 0”上走偏）。
+- **入口是物料行的「属性」按钮，不是菜单页**：`EntityCrud` 的 `<RowActions Context="row">` 挂
+  `BaseCore.Admin\Components\Shared\MaterialAttrValueEditor.razor`（按钮 + 弹窗，按 `DataType` 渲染
+  text/number/date/bool(是/否，三态：留空 ≠ 否)/select(候选值)）。权限码 `plat_material_attr_value:load|save`
+  由控制器名推导，按钮由 `DBSeedService.Menus.cs` 的 `EnsurePublicDataMenus` 挂在 `plat_pd_material` 页签下
+  （主子表的子控制器也必须有菜单按钮，否则非超管勾不到码、页面上看不到入口）。
+- **值按类型分列存，界面统一按字符串提交**：服务端 `ResolveValue` 按属性定义的 `DataType` 解析后只落一列
+  （`ValueText`/`ValueNumber`/`ValueDate`/`ValueBool`），其余列置空；前端自己决定落哪一列的话，
+  属性改类型后会留下半截在另一列的历史数据。候选值匹配大小写不敏感、入库统一成定义里的写法。
+- **清空 = 软删那一行**（`IsDeleted = true`）：唯一索引 `(MaterialId, AttrId)` 不认 `IsDeleted`，硬删再插会撞索引；
+  再次填写时读行要带 `IgnoreAllFilters()` 把软删行捞回来复活，否则 `23505`。
+- 三处删除守卫（都是"先清下游再删"）：删物料要没有属性取值、删属性要没有被引用、删分类要下面没有物料；
+  提示文案在 `PlatMaterialService.cs:160` / `PlatMaterialAttrService.cs:118` / `PlatMaterialCategoryService.cs:131`。
+- **两个「单位」别混**：`PLAT_MATERIAL.UNIT` 是物料计量单位（字典 `UNIT`、大写短码 PCS/KG），
+  `PLAT_MATERIAL_ATTR.UNIT` 是属性自用单位（自由文本，如 g / mm），只用于弹窗里的提示，不参与换算。
+- `PLAT_MATERIAL` 的 `Brand` / `Barcode` 列**已从实体与界面移除、DDL 里保留不删**（删列丢历史数据，CodeFirst 也不收窄已有表）：
+  品牌是「供应商-物料」关系的属性、条码一个物料可能多个（箱码/袋码/批号码），都属于关系表而不是主数据。
+  `GRADE` 是后加列（`MaterialGradeEnum`：未分级/A/B/C，字典 `MATERIAL_GRADE`），老库靠
+  `sql/schema/postgresql/0025_plat_material_grade.sql` 与 `DBInit.cs` 的 `EnsureIntColumnBackfilled(...,"plat_material","grade",0)` 自愈。
+
+#### 属性取值弹窗的版式（2026-11-19 起：长内容一律多行，别再排成一列输入框）
+
+属性是「一行一个扩展字段」，字段数量随行业增长（中医药这套有 17 个），所以**弹窗必须按内容长短分版式**，
+不能所有字段都用「标签 + 单行输入框」竖着堆——功效主治、用法用量这类一段话在单行框里只能看见十几个字
+（用户对这个弹窗的原话就是「字段内容长的用多行文本显示，美化下界面」）。
+
+落地在 `BaseCore.Admin\Components\Shared\MaterialAttrValueEditor.razor` + `BaseCore.Admin\wwwroot\app.css` 的
+`bc-attr-*` 一节，规则（新行业 / 新 EAV 编辑器照这个写）：
+
+- **两列网格 + 长字段整行**：`.bc-attr-grid` 两列，短字段（药性、药味、归经、单位）并排；
+  长字段加 `.bc-attr-field-wide` 横跨整行。窄屏（`max-width: 720px`）自动退成单列。
+- **什么算长文本，判定只写一处**：`IsLongText(row)` —— 仅 `DataType = text` 时成立，命中任一条件即为长文本：
+  ① 编码在 `LongTextCodes`（`tcm_origin/tcm_efficacy/tcm_usage/tcm_contra/tcm_processing/tcm_origin_place/tcm_storage/tcm_standard/tcm_first_record`）；
+  ② 字段名含 `LongTextKeywords`（功效/主治/功能/用法/用量/注意/禁忌/炮制/贮藏/产地/基原/来源/描述/说明/备注/症状/组成/方解/出处）；
+  ③ 值已经超过 40 字。**新行业属性不用改代码**：名字带上这些词就自动多行，或把编码加进 `LongTextCodes`。
+- **多行框的参数**：`rows = Clamp(值长度 / 48 + 3, 3, 10)`（空值也给 3 行，让人知道这里能写一段）、
+  `maxlength = 500`（`PLAT_MATERIAL_ATTR_VALUE.ValueText` 的长度）、字段下方显示 `已输入 / 500` 字数；
+  CSS 里再加 `field-sizing: content`，支持的浏览器会随内容自动撑高（不支持的按 rows 显示，不会挤成一行）。
+- **每个字段的标签行固定四件**：名称、`必填`（仅 `IsRequired`）、`多行` 标记（仅长文本）、属性编码（靠右、等宽小字）。
+  编码是给排查用的：看到一个值不对劲，不用翻另一页就知道它对应哪个属性定义。
+- **不要用复选框表达布尔属性**：`false` 和「没填过」必须能区分，布尔一律三态下拉（`（未填）` / `是` / `否`）。
+- **空值 = 不记录该项**：占位文案写「（未填写）」，不要写「无」；保存时空串交给服务端软删那一行（见上一条）。
+- **空态要说下一步**：属性定义一条都没有时，弹窗里写清「去『公共数据 · 物料属性』按行业/分类加属性定义」，
+  不要只留一个空白弹窗。
+
 ### 文件服务（`FileStorage` 段）
 
 `BaseCore.File` 提供统一上传/下载/访问地址能力，存储后端可插拔（`IFileStorageProvider`）：
@@ -398,13 +690,40 @@ nuget.config                 # 包源：nuget.org + 本地迁出分支源（Furi
   "AllowedExtensions": [],    // 空 = 不限制
   "UrlExpireSeconds": 3600,   // 预签名有效期（云存储）
   "Local": { "RootPath": "Data/Files", "PublicBaseUrl": "/api/file/stream" },
-  "Minio": { "Endpoint": "http://localhost:9000", "AccessKey": "", "SecretKey": "", "Bucket": "basecore", "UseSSL": false }
+  "Minio": { "Endpoint": "http://localhost:9000", "AccessKey": "", "SecretKey": "", "Bucket": "basecore", "UseSSL": false,
+             "PublicBaseUrl": "/api/file/stream" }
 }
 ```
 
 - 元数据落在 `SYS_FILE`（CodeFirst 自动建表），按租户隔离；`IsPublic=false` 的文件匿名访问返回 401。
 - 上传先落临时文件并流式计算 SHA256，超过 `MaxSizeMB` 立即中断；对象键为 `{bizType}/{yyyy}/{MM}/{dd}/{雪花Id}{扩展名}`。
-- 本地存储的 `url` 指向 `/api/file/stream?fileKey=...`；MinIO 走预签名地址（上限 7 天），桶首次写入自动创建且保持私有。
+- 本地存储的 `url` 指向 `/api/file/stream?fileKey=...`；MinIO 默认走预签名地址（上限 7 天），桶首次写入自动创建且保持私有。
+
+#### MinIO 只有一个公网入口时（IIS 8888 + 隧道）：`PublicBaseUrl` 走站点自己的 stream
+
+**结论：MinIO 不需要第二个端口、不需要 Nginx、也不要把 MinIO 挂成子应用。** 做法是让文件地址回到站点自己的
+`/api/file/stream?fileKey=…`（`FileController.Stream` 经进程流式输出，`[AllowAnonymous]` + 非公开文件 401），
+MinIO 只监听 `127.0.0.1:9000`、桶保持私有。
+
+- **子路径挂载（`/minio/*`）走不通**，别试：MinIO 不支持子路径部署；S3 SigV4 的规范请求路径里带桶名，
+  代理（IIS ARR / nginx）把 `/minio` 前缀剥掉后签名必错。要么独立主机名/端口，要么应用代理——就是上面这条。
+- 配置：`FileStorage:Provider = "Minio"` + `Minio:PublicBaseUrl = "/api/file/stream"`。配了 `PublicBaseUrl` 时
+  `MinioFileStorageProvider.GetUrlAsync` 直接返回 `{PublicBaseUrl}?fileKey=…`，不再生成预签名 URL；
+  没配则回预签名，那种形态要求浏览器能直连 `Endpoint`。
+- **地址「库优先、appsettings 兜底」**：后台「应用配置」里有一行 `code = minio`（`SysAppTypeEnum.External`，无菜单），
+  它的 `Url` 就是 MinIO 地址；文件服务按 `MinioEndpointResolver` 读它（60 秒缓存），库里没有/停用/地址为空才回落
+  `FileStorage:Minio:Endpoint`。所以在页面上改地址不用登服务器、不用重启，最多 60 秒生效。
+- 种子在 `DBInit.SeedMinioApp`（`DBSeedService.MinioAppCode = "minio"`），**只插不更新**：行建出来以后以页面上的值为准，
+  别改成每次启动用 appsettings 覆盖用户改过的地址。
+- IIS 侧 MinIO 用**计划任务**起，不要用 `minio.json` 的自启（应用池身份是 `ApplicationPoolIdentity`，
+  建不了 `C:\WINDOWS\system32\config\systemprofile\.minio`，会 `FATAL Unable to initialize the (deprecated) config directory`）：
+  `F:\Out\MinIO\start-minio.cmd`（`MINIO_ROOT_USER=Admin` / `MINIO_ROOT_PASSWORD=Admin1234`，
+  `minio.exe server D:\minio-data --address :9000`，日志 `logs\minio.out.log`），
+  计划任务名 `BaseCore MinIO`（`AtStartup` + `SYSTEM` + `RunLevel Highest`），用 `Register-ScheduledTask` 注册
+  （`schtasks /Create` 在 PowerShell 里带引号会报 `Mandatory option 'sc' is missing`）。
+  部署侧 `minio.json` 的 `Enabled` 保持 false（`SkipWhenPortInUse=true` 也会跳过，但别指望它自愈）。
+- 端到端自检口径：登录 → `POST /api/file/upload`（multipart `file`）→ 返回的 `url` 必须是 `/api/file/stream?fileKey=…`
+  → 带令牌 GET 该地址拿回的字节 SHA256 与上传文件一致、匿名 GET 返回 401；对象应出现在 `D:\minio-data\<桶>\<fileKey>`。
 
 ### 消息模块（RabbitMQ / outbox / inbox）
 
@@ -440,6 +759,38 @@ nuget.config                 # 包源：nuget.org + 本地迁出分支源（Furi
 - 坑：`ISugarQueryable` 连续 `.Where` 会**叠加**条件（同一变量复用会导致计数恒 0），每个状态要单独起查询；
   `.Select` 投影到 DTO 时 `decimal Id` 偶发丢失，先 `ToListAsync()` 再内存投影更稳；
   `BaseEntity.Id` 是雪花主键且**无自增**，手写 `Insertable` 必须自己赋值 `YitIdHelper.NextId()`。
+
+#### 多套部署共用同一个 RabbitMQ：队列名字空间（2026-11-22 起，加消息队列前必读）
+
+- **问题**：队列名是 broker 上的全局资源。同一台机器/同一个 RabbitMQ 上跑两套 BaseCore 时，
+  两边的 `basecore.log`、`basecore.message.dispatch` 等**是同一条队列**——消息会被对方抢走并各自 ACK，
+  日志/站内信随机丢；两边 Qos、重试参数不一致时后启动的那个还会 `406 PRECONDITION_FAILED` 起不来。
+- **隔离的决定性因素是队列名，不是交换机**：交换机只做路由，真正被"抢"的是队列的消费位点。
+  所以 `MqNaming` 是**队列、交换机、路由键三样一起加**前缀，只改交换机名等于没隔离。
+- **名字空间取值**：`Messaging:Namespace` → 顶层 `AppCode` → `Messaging:AppName`，依次回落；全空则不加前缀
+  （与老部署的队列名完全一致）。生效形式 `{名字空间}.{原队列名}`，如 `BaseCoreDemo.basecore.log`。
+- **租户不进名字空间**：一套部署服务全部租户，消费者本来就是共享的，租户已经在消息载荷的 `TenantId` 里；
+  把租户编号塞进队列名只会让消费者按租户翻倍，不会多隔离出任何东西（用户 2026-11-22 提的
+  「AppCode + 租户编号作交换机」中的租户维度按此不采纳，AppCode 维度已落地）。
+- **消费者侧**（`BaseCore.Messaging.Application/MessagingServiceCollectionExtensions.cs`）：`AddBaseCoreMessaging`
+  改成显式传类型过滤器 `new ITypeFilter[] { new ConsumerTypeFilter(ApplyNamespace), new EventBusTypeFilter() }`；
+  拦截器统一改 `Queue` / `BindExchange` / `RoutingKey` / `DeadExchange` / `DeadRoutingKey`。
+  **Maomi.MQ 2.3.0 的 `ConsumerInterceptor` 签名是 `(IConsumerOptions options, Type consumerType) => (bool Register, IConsumerOptions Options)`**
+  （官方文档里的 `RegisterQueue` 返回类型是旧版写法，照抄会 CS0407），改完必须复制一份 `ConsumerOptions` 再返回。
+- **发布侧必须同步翻译**（否则消息发到没有消费者那条队列 = 静默丢）：
+  - `OutboxDispatcher` 投递时把 `row.Exchange` / routingKey 过 `MqNaming`——库里存的是**逻辑名**，
+    所以历史发件箱行、模板配置都不用迁移；
+  - `MqLogConsumer` / `MqJobLogConsumer` 的死信转投、`MessageDeadLetterPublisher` 的原始 channel
+    （`routingKey = MqNaming.Name(queue)`）也都要过；
+  - 以后新增直接调 `IMessagePublisher.PublishAsync(exchange, routingKey, …)` 的代码，
+    **必须自己** `MqNaming.Exchange(...)` / `MqNaming.RoutingKey(...)`，没有全局拦截。
+- **部署配置要写不同值**：演示实例 `Test/demo/appsettings.json` = `BaseCoreDemo`，
+  IIS 部署 `F:\Out\BaseCore/appsettings.json` = `BaseCoreIIS`（两者共用同一个 RabbitMQ 与同一个库）。
+  换值等于换了一整套队列，老队列里的未消费消息不会自动搬过去。
+- **验证口径**：启动日志出现 `Start consuming queue [BaseCoreDemo.basecore.log]`；
+  RabbitMQ 管理台（本机 `http://127.0.0.1:15672/api/queues`，账号 `YWZ/136147`）能看到
+  `BaseCoreDemo.*` 共 19 条队列（7 渠道 × 死信 + 分发/日志/任务日志/演示）且每条 `consumers = 1`，
+  交换机里有 `BaseCoreDemo.basecore.message`（direct）；未加前缀的老队列应保持 0 消息（历史残留，可让运维删）。
 
 #### 消息中心的死信队列（2026-11-15 起：一渠道一条、每个死信队列一个 push `[Consumer]`）
 
@@ -965,14 +1316,22 @@ TLS 字节直接断连，表现是所有界面接口 502 + 日志里
 
 **会话与续登约定（`DeviceSessionResolver` + `/admin` 区域守卫）**：
 
-- **两条登录地址按身份分流**：`/admin/login` 只给租户用户（对外唯一入口，页面上没有任何平台管理痕迹），
-  `/admin/plat-login` 只给平台管理员（**隐藏入口**：全站没有链接/提示指过来，只能直接输地址打开）。
+- **两条登录地址按身份分流**：`/admin/login` 只给租户用户（对外唯一入口），
+  `/admin/plat-login` 只给平台管理员（**不对公网挂入口**，只能直接输地址，或从登录卡右上角的切换链接过来）。
   身份由打开的地址决定，表单里不再有「登录身份」单选：`Login.razor` 的第二个 `@page` 用
   `Navigation.Uri` 的 `AbsolutePath` 以 `/plat-login` 结尾判定平台页，隐藏域 `mode` 固定成 `platform`/`tenant`；
   平台页不渲染租户字段、不拉租户列表/品牌配置（品牌走平台 `Brand.GetAsync()`）。
-  改路由必须五处同步：守卫 `isLoginPage`、匿名清单（`prefix + "/plat-login"`）、
+  改路由必须六处同步：守卫 `isLoginPage`、匿名清单（`prefix + "/plat-login"`）、
   未认证/死会话回跳（`/admin/plat**` → 平台登录页，否则租户登录页）、
-  `LogoutCoreAsync` 落点（按 claim `IsPlatformUser` 选页）、`NormalizeLoginReturnPath`（拒绝把 `/plat-login` 当回跳目标）。
+  `LogoutCoreAsync` 落点（按 claim `IsPlatformUser` 选页）、`NormalizeLoginReturnPath`（拒绝把 `/plat-login` 当回跳目标）、
+  `Login.razor` 的 `SwitchUrl`（右上角互跳，带 `switch=1` 跳过自动续登，并把 `app`/`returnUrl` 一起带过去）。
+- **卡右上角身份切换必须整页导航（2026-11-28 修「点了切换，URL 变了、登录框一点没变」）**：
+  两条登录地址是**同一个组件**（`Login.razor` 上挂两个 `@page`），走客户端路由/增强导航时 Blazor 会把组件实例复用下来，
+  只更新参数、**不重跑 `OnInitialized`**，而身份 `_isPlatformPage`、租户下拉、验证码全是在 `OnInitialized` 里定的，
+  于是地址换了、卡片还是旧身份。CDP 实测：点下去 `defaultPrevented=true`、window 标记还在、document 没换文档。
+  所以那个 `<a>` 上必须带 `onclick="window.location.replace(this.href);return false;"`（`href` 只作无 JS 兜底），
+  **只写 `data-enhance-nav="false"` 不够**。回归口径：点「平台管理登录」后 `window` 标记必须消失（真换文档）、
+  无 `#tenantId` 下拉、`mode=platform`；点回去反过来。同类坑：任何「同组件多 `@page`」之间互跳的链接都照这个写。
 
 - 后台登录态是两层：浏览器里加密的 Cookie（claim 含 `SessionId`）+ Redis 里的 `UiSession:{sid}`，**两层都必须有效**。
   只看 Cookie 会让「服务端会话已过期」的页面照样渲染出主框架，随后第一个接口 401 → 弹「登录状态已失效」。
@@ -1405,8 +1764,10 @@ TLS 字节直接断连，表现是所有界面接口 502 + 日志里
   `UiDevice:{deviceId}` 哈希的 `data` 字段里。所以取值链路必须是
   `IUiOnlineSessionProbe.GetSessionExpireAtAsync(deviceId)` → `UiSessionStore.PeekDeviceSessionIdAsync` → `GetExpireAtAsync`；
   直接拿 `SYS_ONLINE.SESSIONID` 去 `EXISTS` 一定是 0，回落到登录缓存就显示成「7 天后过期」。
-- 有设备指纹的行**只认界面会话**：取不到就返回空（界面显示「—」），不要回落到 7 天登录缓存；
-  只有**没有设备指纹的接口登录**（`deviceid` 为空，走 token 调用）才回落到 `LoginCacheService.GetSessionExpireAt`。
+- 有设备指纹的行先认界面会话；设备索引取不到时**再回落到登录缓存**（`LoginCacheService.GetSessionExpireAt`）：
+  界面会话真失效时登录缓存通常也没了，仍然显示「—」；而**手机 App / 外部接口客户端现在也会上报 `deviceid`**
+  （设备单点登录要用），它们从来不写 `UiSession`/`UiDevice`，若在这里直接返回空，App 登录行的「过期时间 / 剩余时长」
+  就永远是空的（2026-11-20 用户反馈）。这类行只有令牌生命周期，回落到登录缓存正好是它真实的过期时间。
 - 保活**不新增 HTTP 心跳接口**：`InternalSocketHub.Ping()` 由 `wwwroot/internal-socket.js` 每 60 秒调用一次
   （仅标签页可见、且 5 分钟内有过鼠标/键盘/滚动交互时），作用是 `UiSessionStore.TouchAsync` 续滑动 TTL + 标记连接活跃。
   空闲语义保留：真的没人操作时不再发 Ping，会话照常过期。
@@ -1615,3 +1976,208 @@ TLS 字节直接断连，表现是所有界面接口 502 + 日志里
 - **权限**（`SysRolePermission`、`SysUserPermission`）— 菜单-操作权限
 - **平台管理**（`PlatRole`、`PlatMenu`、`PlatConfig`）— 跨租户管理后台
 - 配套功能：流水号规则、数据字典、表格配置、API 访问日志、在线统计
+
+## 三服务固定子路径（统一入口）与 AI 智能宠物（2026-11-22 起，改这两块先看这节）
+
+### 一、打印 / 报表 / 定时任务一律带固定路径段
+
+**规则：每个旁挂服务只占一个固定的路径段，页面地址 = 站点地址 + 固定段 + 服务内路由。**
+独立端口、IIS 子应用、反向代理三种部署形态下**路径完全一致**，所以配一次地址到哪都能用：
+
+| 服务 | 固定段 | 列表/首页 | 其它页面 |
+| --- | --- | --- | --- |
+| 打印服务 `BaseCore.PrintHost` | `/print` | `/print/list` | `/print/design` |
+| 报表工作台 `BaseCore.ReportHost` | `/report` | `/report/`（SPA 内 `/report/reports`） | `/report/wizard`、`/report/design` |
+| 定时任务 `BaseCore.JobHost` | `/job` | `/job/jobs` | — |
+
+- 唯一来源：仓库根的 `shared/SideHostPaths.cs`（`namespace BaseCore.Shared`）。它不是独立工程，
+  靠各 `.csproj` 的 `<Compile Include="..\shared\SideHostPaths.cs" Link="SideHostPaths.cs" />` 链接编译。
+  **新增用到它的工程必须补这条 Link**（现在有：`BaseCore.Core`、`BaseCore.Admin`、`BaseCore.DBCore.Domain`、
+  `BaseCore.Biz.Domain`、`BaseCore.Biz.Application`、三个宿主）。多个工程各编译一份会出现 CS0436
+  「类型冲突」警告，**这是预期行为，不要为了消警告去删某个工程的 Link**。
+- 宿主 `Program.cs` 只做三件事，顺序不能变：
+  ①`var pathBase = SideHostPaths.ResolvePathBase(builder.Configuration, SideHostPaths.Print);`——配置里**没有**
+  `PathBase` 键时取固定段，显式写 `""` 才表示根挂载；②宿主没给 PathBase 时把请求 `/` 302 到 `pathBase + "/"`；
+  ③原来的「宿主没给 PathBase 且路径以前缀开头 → 补 PathBase」+「PathBase 有值且 Path 为空 → 302 补尾斜杠」。
+  **别写无条件 `app.UsePathBase`**（见上一节 `app_custom_pathbase` 的教训）。
+- `PrintHost` 的列表路由是 `@page "/list"`（原来 `/print`，会变成 `/print/print`）；`/print/print` 留了一条
+  302 兼容路由给老书签。页面内链接用**相对地址**（`href="design"`、`href="list"`），靠 `App.razor` 的
+  `<base href="{PathBase}/">` 解析，不要在页面里拼绝对路径。
+- 地址配置分两类，**PublicUrl 只表示对外地址，绝不能当监听地址**：
+  `*Host:Urls` 是 Kestrel 监听地址（只能是 `scheme://host:port`），`*Host:PublicUrl` 是浏览器看的地址
+  （可含固定段，不写就由 `PublicBase` 补）。三个启动器的子进程参数走 `SideHostPaths.ListenUrls(...)`，
+  取值顺序是 `section:Urls` → `PublicUrl` 的 origin。
+- `SYS_APP` 的 `Url` 存的是**固定段基址**（如 `https://域名/print`），`HomePath` 存服务内路由（打印 `/list`、
+  任务 `/jobs`、报表 `/`）。菜单的 `Path` 只写服务内路由（`/list`、`/design`、`/jobs`、`/reports`），
+  承载页 `ExtApp.razor` 会用 `SYS_APP.Url + 菜单.Path + #Token=…` 拼完整地址。
+  这三行是**配置派生的系统行**：`DBInit` 每次启动都会用 `BackfillSideHostApp` 按配置对齐 `Url + HomePath`
+  （与 MinIO 那行「只插不更新、以页面为准」相反，别改混）。
+- 后台 SSO 桥 `ResolveSsoFallbackBase` 也用 `PublicBase`；判断「应用地址是不是本站」用**配置原值**比较
+  （`ResolveSsoConfiguredUrl` + `PathOf(...).Length == 0`）：地址带路径的本站地址（IIS 子应用）必须继续走
+  `#Token=` 桥，不能当「内部前端」直接短路回后台首页。
+- 报表 SPA（`BaseCore.ReportHost/wwwroot/app.js`）用 `APP_ROOT`（脚本自身地址）推 `APP_BASE`，view 判定一律
+  先过 `currentRoute()` 剥掉 `APP_BASE`，跳转一律走 `pageUrl()`（会自动拼回 `APP_BASE`）。
+  **新增页面/跳转别直接比较 `location.pathname`，也别手写 `location.origin + '/xxx'`**——那样一定丢固定段。
+- `/api/**` 的绝对路径（`'/api/...'`）在报表 SPA 里是**刻意保留**的：独立端口时打到 ReportHost 的反向代理，
+  IIS 子应用时打到站点根的 BaseCore，两边都通。别顺手改成相对路径。
+
+### 二、AI 智能宠物（右下角机器人）
+
+- 平台配置页（`/admin/plat/config`）的「AI 助手」卡写 `SYS_CONFIG` 平台行（`TenantId = "PLATFORM"`，
+  键 `ai.enabled / ai.provider / ai.baseUrl / ai.model / ai.apiKey / ai.temperature`）；
+  `SYS_CONFIG.Value` 只有 **100 字符**，保存前必须校验（地址与密钥都可能超长）。
+- 存取收口在 `BaseCore.Biz.Domain/Service/AI/AiSettingsStore.cs`；调用上游收口在 `AiChatClient`
+  （OpenAI 兼容 `POST {BaseUrl}/chat/completions`，`HttpClientName = "basecore-ai"`）；
+  控制器是 `UiAiController`（`LoadSettings/SaveSettings/ClearApiKey/Test/Status/Ask`）。
+- **每次对话都是新的**：服务端只发 `system + 本轮 user`，不保存历史、不缓存上下文（用户明确要求）。
+- 模型只能输出 `{"reply": "...", "actions": [{"type": "navigate|fill|readTable|upload|tip", ...}]}`：
+  服务端过滤一遍（navigate 必须 `/admin` 开头、无 `..`、最多 5 个），浏览器 `ai-pet.js` 再按白名单执行一次。
+  **不要给宠物加「删除数据 / 执行 SQL / 改源码 / 调任意接口」的能力**。
+- `upload` 只能「帮用户把选择框点开」，不能替用户选文件：`bcPet.beginUpload(field)` 先按字段标题找到页面上那个
+  `input[type=file]`，用户点宠物输入框左边的 📎 自己挑文件后，`ai-pet.js` 用 `DataTransfer` 把 File 写进目标
+  `input.files` 再派发 `input`/`change`（浏览器允许写 `.files`，但**不允许** `input.click()` 代选后赋值），
+  真正上传仍由页面控件自己发起，AI 不读文件内容。找不到上传框时回一句提示，别硬塞。
+- 前端由 `BaseCore.Admin/Components/Shared/AiPet.razor` + `wwwroot/ai-pet.js` + `MainLayout` 里的 `<AiPet />`
+  组成；`ai-pet.js` 必须在 `App.razor` 里引入（在 `layout.js` 之后、`blazor.web.js` 之前）。
+- 权限：`plat_config:ai`（平台配置卡的读写/测试/清空）；宠物对话 `UiAi.Status`/`UiAi.Ask` 在
+  `JwtHandler.SelfServiceActions` 里免校验（否则普通租户用户用不了），改这块注意别人不会因此拿到平台写权限。
+- **技能条（2026-11-22 起，没配密钥也要有用）**：面板顶部固定五个按钮
+  `这一页能做什么 / 整理当前表格 / 查询近7天数据 / 去平台配置 / 怎么用我`（租户端没有「去平台配置」），前两个由 `bcPet.pageDigest()` / `bcPet.readTable()`
+  在浏览器里直接读 DOM 完成（不发请求、不消耗令牌）：`pageDigest()` 会摘掉表头里的排序箭头 `⇅` 和
+  筛选 `<select>` 的全部选项（否则列名会变成「全部待审核启用试用中…」），并跳过 `thead` 里的按钮。
+  新增「本地技能」照这个套路加，别为了读页面去调后端接口。
+  **「查询近7天数据」查的是当前页**：`RunSkillAsync` 先问 `bcPet.hasDateFilter()`，当前页有日期条件就走
+  `BuildPagePlan("查询近7天数据")`（当前列表填近 7 天 + 点查询，不跳页）；当前页没有日期条件（首页/表单页）才退回
+  `BuildPagePlan("查近7天操作日志")` 去操作日志页筛。**别再把它写死成「操作日志」**——用户要求的就是「当前这页近 7 天的数据」。
+- **没配密钥时的两条兜底**：面板顶部显示 `.bc-pet-setup`（「去平台配置 · AI 助手」按钮）；用户直接发消息时
+  `AiPet.SendAsync` 不再静默返回，而是回一段「怎么配密钥」的说明 + 一个 `navigate` 动作按钮。
+  输入框与「发送」按钮**不再因为没密钥而 disabled**——否则用户会以为宠物坏了。
+- **内置本地命令（2026-11-22 起，完全不经过大模型）**：`AiPet.razor` 里的 `LocalCommands` 是一张
+  `(名称, 平台端路由, 租户端路由, 别名[])` 表，`SendAsync` 先做关键词匹配（**最长命中的别名优先**，
+  「在线用户」不会被「用户」抢走），命中就直接 `Nav.NavigateTo` 并回一句「这就带你去…」。
+  平台端认 `/admin/plat/**`、租户端认 `/admin/sys/**`（空串 = 这一端没有该页面，回一句说明）。
+  加菜单命令只改这张表，不要在页面里另写跳转逻辑。
+- **宠物只在接口失败时才隐藏**：`LoadStatusAsync` 不再因为 `ai.enabled=false` 把整块藏起来——平台关了 AI 也照样显示，
+  面板里说明「平台已关闭 AI 对话」，本地命令/读页面/整理表格仍可用。用户明确要求「不配 Key 也要能用」。
+- **两个必须记住的渲染/事件坑**：
+  - 根节点写 `hidden="@(!_visible)"` 时，`OnAfterRenderAsync` 里改 `_visible` **不会自动重画**，DOM 会一直留 `hidden`
+    （球位置摆好了但整块看不见）——改完字段要 `await InvokeAsync(StateHasChanged)`。
+  - `pointerdown` 里**不能立刻 `setPointerCapture`**：一旦捕获，真实鼠标松手时 `click` 的目标会变成被捕获的
+    `anchor` 本身，挂在里面的 `@onclick` 收不到（「点宠物没反应」）。要等拖动超过阈值再捕获；
+    拖完松手浏览器还会补一个 `click`，用捕获阶段监听 + `suppressClick` 标志吞掉它。
+- **不要再往 `SYS_CONFIG.Att1` / `Att2` 写说明文案**：`BaseModel` 里这两列是 **varchar(10)**，
+  `AiSettingsStore` 早期把「已配置（界面只回显末 4 位）」塞进 `Att1`，保存直接
+  `22001: value too long for type character varying(10)`（2026-11-22 用户报障）。说明文案放界面/`Name`，
+  写库只写 `Value` / `Name`。
+- **行操作按钮晚到时的列宽**：`grid.js` 的 `watchInlineModals` MutationObserver 回调里除了切 `.bc-cell-modal`，
+  还要合帧调一次 `syncActionsWidth(table)`——租户页的 `TenantRenameActions/TenantIndustryActions/TenantStatusActions`
+  都是异步问权限后才画按钮，父 `EntityCrud` 不会因此重渲染，不补测宽就会把「详情」后面的按钮裁成省略号。
+
+
+#### 语音输入（离线，2026-11-22 起）
+
+宠物的「说话」分两半，**都不联网**：识别在服务器上用本机 Vosk 中文模型做，朗读用浏览器
+`speechSynthesis`（Windows 本地语音）。不要把录音发到云端，也不要引入云 ASR。
+
+- **模型放部署机磁盘**：`vosk-model-small-cn-0.22`（约 42MB，`https://alphacephei.com/vosk/models/vosk-model-small-cn-0.22.zip`），
+  解压后目录里必须有 `am` / `conf` / `graph` 三个子目录；本项目演示机放 `F:\AiModels\vosk-model-small-cn-0.22`。
+  路径写进平台配置的「AI 助手 → 语音模型」（`SYS_CONFIG` 平台行 `ai.voiceModelPath`），开关是 `ai.voiceEnabled`。
+  **模型目录不需要进 git、也不进 publish 目录**（几十 MB 二进制），换机器时单独拷。
+- **后端**：`BaseCore.Biz.Domain/Service/AI/Voice/VoskSpeechEngine.cs`（`IsAvailable` / `Describe` / `Recognize`，
+  `Model` 懒加载 + 进程内单例缓存，8192 字节分块 `AcceptWaveform`，`FinalResult` 取 `text`；
+  `WavPcm.ToMono16Le` 去掉 RIFF 头，非 16k 采样由前端重采样）；
+  `UiAiVoiceController`（`/api/UiAiVoice/Status`、`/Transcribe`），入参是 WAV 的 base64，
+  上限 8MB（`MaxAudioBase64Length`，约 4 分钟）。两个动作登记在 `JwtHandler.SelfServiceActions`（与对话同口径）。
+- **前端**：`ai-pet.js` 的 `startRecording`/`stopRecording(reason)`/`cancelRecording`（`getUserMedia` +
+  `AudioContext({sampleRate:16000})` 直接按 16k 录，`ScriptProcessor` 收 Float32，接一个 **0 增益**的 gain 再到
+  `destination`——不这么接浏览器不触发 `onaudioprocess`，直连 `destination` 又会把自己说的话外放；
+  非 16k 时用**同步线性插值** `resampleLinear` 重采样，别再走 `OfflineAudioContext.startRendering()`：
+  它的 Promise 在部分机器上永不 resolve，「点停止没反应」就是这么来的）与 `speak`/`stopSpeak`；
+  `AiPet.razor` 里 🎤 只在 `/api/UiAiVoice/Status` 返回空 `Message` 时出现，录完自动识别并直接发送；
+  🔊 是朗读开关（默认开），关掉会 `stopSpeak`。`http://` 非 localhost 页面浏览器不给麦克风权限，这时点了会回一句提示。
+- **已知取舍**：Vosk small 模型中文准确率一般（安静环境短句可用），要更准就换
+  `vosk-model-cn-0.22`（1.3GB）或 sherpa-onnx（SenseVoice/Paraformer，230MB~1GB，接入更重）。
+  浏览器的 Web Speech API 识别走云端，**不满足离线要求**，只把它的 `speechSynthesis` 拿来朗读。
+- **识别结果要归一化**（`VoskSpeechEngine.Normalize`）：Vosk 的中文结果按词用空格分开（「打开 租户 管理」），
+  中文之间必须把空格去掉（英文/数字之间的空格保留），否则识别文本直接塞进输入框看起来像乱码。
+- **听错一个字的兜底**（`AiPet.razor` 的 `SuggestLocalCommands`）：小模型会把「租户管理」听成「窗户管理」。
+  这句来自语音（`_voicePending`）、且没命中本地命令时，按 `Levenshtein` 距离（去空白与「打开/去/带我去」等前缀后比较）
+  找最近的两条 `LocalCommands`，距离 ≤2 就回一句「你是想打开「X」吗？」并给按钮；点按钮等于执行那条本地命令。
+  只在语音短句（≤16 字）上做这个猜测，打字的长句仍然交给大模型。
+- **下载模型别指望官网直连**：`alphacephei.com` 在本机实测 ~19KB/s（43MB 要半小时以上，`Invoke-WebRequest` 直接超时）；
+  走 GitHub 镜像仓库 + `https://ghfast.top/` 代理能到 ~800KB/s（`https://ghfast.top/https://raw.githubusercontent.com/kercre123/vosk-models/main/vosk-model-small-cn-0.22.zip`）。
+  多路 `curl -r` 分段并行在本机实测拿不到数据，别再试。
+- **语音交互口径（2026-11-22 重做，改这块先看）**：桌面端最省事的是「点一下开始 → 说完自动结束」，
+  再给一个能立刻收尾的 ⏹，不要指望用户卡着时机再点一次。`ai-pet.js` 的三个阈值是
+  `SILENCE_MS = 1300`（说话后静音这么久算说完）、`MAX_RECORD_MS = 20000`（一直说的上限）、
+  `EMPTY_TIMEOUT_MS = 8000`（一直没人说话就收掉麦克风），到点调 `notifyDotNet('OnRecorderAutoStop', 'silence'|'timeout')`
+  回到 `AiPet.razor` 的 `[JSInvokable] OnRecorderAutoStop`，再走 `FinishRecordAsync(reason)`；
+  用户点 ⏹ 走 `FinishRecordAsync("manual")`，Esc / 「取消」/ 关闭面板走 `CancelRecordAsync()`。
+  `startRecording()`/`stopRecording(reason)` 都返回 **JSON 字符串**（`{ok,message}` / `{audio,ms,reason,message}`），
+  C# 侧用 `ReadRecordResult` 解析——别改回 `bool`/裸 base64，错误提示就没地方放了。
+- **录音状态要看得见**：`.bc-pet-listening` 状态条（波形 + 「正在听…说完会自动识别」+ 计时 `#bc-pet-timer` + 取消），
+  波形高度由 JS 写的 CSS 变量 `--pet-level`（RMS 归一）驱动；不要再往对话流里塞「在听了」这类消息充数。
+- **麦克风电平链路的两个必须**：`ScriptProcessor` 不接到 `destination` 浏览器就不触发 `onaudioprocess`，
+  但直连会外放自己说话——接一个 `gain = 0` 的中间节点再到 `destination`；采样率尽量让
+  `new AudioContext({ sampleRate: 16000 })` 原生给到（拿不到再退回默认率 + 同步线性插值）。
+
+- **语音识别不依赖 AI Key（2026-11-22 用户明确问过）**：`/api/UiAiVoice/Status|Transcribe` 只看 `ai.voiceEnabled`
+  与模型目录（`VoskSpeechEngine.IsAvailable`），从不读 `ai.apiKey`；没配 Key 时麦克风照旧可用，听出来的短句还会先命中
+  本地命令表直接跳转，只有「对话 / 读页面给建议」才需要 Key。所以**不要用 `_status.Ready` 去禁用麦克风**：
+  `AiPet.razor` 的 `_voiceOk` 只由 `/api/UiAiVoice/Status` 决定。
+- **语音自动提交可撤回（「改一下」）**：`FinishRecordAsync` 在 `SendAsync()` 之前写 `_pendingExchange = ++_exchangeSeq`；
+  `SendAsync` 里 `exchange = fromVoice ? _pendingExchange : 0`，把这一轮的「问」和「答」都标上 `ChatItem.Exchange`，
+  并把 `_voiceExchange` 指向它 → 气泡下面出现 `.bc-pet-retract`「改一下」→ `RetractAsync(item)` 把原文放回输入框、
+  `_messages.RemoveAll(m => m.Exchange == item.Exchange)`（问答一起撤）、`_voiceExchange = 0`、`bcPet.focus` 把光标放回末尾。
+  手打的消息 `Exchange = 0` 不给按钮；命中本地命令那条也不标（已经跳走了，撤了没意义）。手打新消息时 `SendAsync`
+  会把 `_voiceExchange` 清 0，避免旧轮次还挂着撤回入口。
+- **🔊 是「朗读答复」**：只在 `_speakEnabled` 打开时 `SpeakAsync(result.Data.Reply)` 用浏览器 `speechSynthesis`
+  （`lang='zh-CN'`、优先中文本地语音、rate 1.05）把 AI 回复念一遍——走系统已装语音，不联网、不花 token；关掉时
+  `bcPet.stopSpeak()` 立刻停。只念 AI 回复，不念「听成：「…」」和本地命令提示，别加进去（会把面板变成话痨）。
+#### 接口日志与电路自愈（2026-11-22 起，改宠物/语音先看）
+
+- **管理端的 AI/语音调用不进「接口访问日志」**：`BaseCore.Core/Filter/InterfaceLog/ApiAccessLogFilter.cs` 只认
+  `api_token` 那个 claim（对外 API 令牌），后台 JWT 调用直接 `await next()` 什么都不记。所以宠物自己记一份操作日志：
+  `BaseCore.Biz/BaseCore.Biz.Domain/Service/AI/AiInvocationLogger.cs` 的 `WriteAsync(controller, action, actionName, success, summary, errorMessage, durationMs)`
+  直接往 `SYS_OPERATION_LOG` 写一行（`Module`/`BizModule` = **`AI 助手`**，`Controller`/`Action` = `UiAi.Ask` / `UiAi.Test` / `UiAiVoice.Transcribe`，
+  `RequestSummary` 放「问：…」「识别：…」「录音 N 字节」，`ErrorMessage` 截 500，成功 `StatusCode=200`、失败 `400`），
+  返回的日志 Id 回填给前端（`UiAiChatOut.LogId` / `UiVoiceOut.LogId`），`AiPet.razor` 在气泡下面显示「接口日志 #…」
+  （`ChatItem.Note` + `LogNote(logId)`，`app.css` 的 `.bc-pet-note`），用户到「操作日志」按消息 ID 查就行。
+  **写日志本身失败只能打 `[AiLog] …` 警告并返回 0**，绝不能让日志把对话带崩。
+- 这三个动作在 `JwtHandler.SelfServiceActions` 里免权限码校验，但日志照样记——claims 从 `App.HttpContext` 取，不需要额外授权。
+- **`JSDisconnectedException` 不继承 `JSException`**（2026-11-22「用完一次语音再点麦克风全没反应」的根因）：
+  `DisposeAsync` 里 `JS.InvokeVoidAsync("bcPet.destroy")` 在电路已断开时抛的是它，只 `catch (JSException)` 接不住 →
+  Renderer 记一条 `Unhandled exception in circuit …` 并**把电路按错误关掉** → 之后所有按钮都点不动（浏览器控制台是
+  `Connection disconnected with error 'Server returned an error on close…'`）。现在全文统一用
+  `private static bool IsJsGone(Exception ex) => ex is JSDisconnectedException or JSException or InvalidOperationException or ObjectDisposedException;`，
+  一律 `catch (Exception ex) when (IsJsGone(ex))`。**`[JSInvokable]` 回调（如 `OnRecorderAutoStop`）也要包 try/catch**——
+  从 JS 主动回调进来的异常逃出去，同样会崩掉整个电路。
+- **录音状态由 JS 先画，别只靠 Blazor 渲染**：`.bc-pet-listening` 常驻 DOM，显隐靠 `#bc-ai-pet` 上的 `is-recording`
+  （`app.css`：`.bc-pet-listening{display:none}` + `.bc-pet.is-recording .bc-pet-listening{display:flex}`），
+  `ai-pet.js` 的 `setRecordingUi(on)` 只加/去这个 class。电路刚断/正在重连时 Blazor 渲染根本不会执行，
+  只写 `@if (_recording)` 用户点了就是「毫无反应」。
+- **JS 不许改 Blazor 渲染出来的文字节点**（2026-11-22「用一次语音之后点什么都没反应」真正踩到的坑）：
+  Blazor 的 DOM 补丁是照它自己的渲染树算位置的，外部把麦克风按钮里的 🎤 换成 ⏹、往 `#bc-pet-timer` 里写计时，
+  下一次补丁就会抛 `SyntaxError: Failed to execute 'appendChild' on 'Node': Invalid or unexpected token`
+  （栈在 `blazor.web.js` 的 `insertMarkup`），异常把电路带断、浏览器报
+  `Connection disconnected with error 'Server returned an error on close…'`，之后点任何东西都没反应。
+  正确写法（现在就是）：**按钮里两个图标都渲染出来**（`<span class="bc-pet-mic-idle">🎤</span>` +
+   `<span class="bc-pet-mic-busy">⏹</span>`，谁显示交给 `.bc-pet.is-recording` 的 CSS）；
+   **计时器不要再往页面写**（原来的 `#bc-pet-timer` 已经整段删掉，录音时长只留在 `stopRecording` 的返回值里）；
+   JS 只动根节点 class、`--pet-level` 变量、`scrollTop` 这类**不在渲染树里的东西**。新增「JS 直接改界面」的交互照此办理。
+- **电路单条消息上限 32 KB：JS 交互返回值也别想绕过**（2026-11-22「录完点停止没反应、再点也没反应」的真正根因）：
+  Blazor Server 的组件集线器是 SignalR `ComponentHub`，`HubOptions.MaximumReceiveMessageSize` 默认 **32 KB**，
+  它对 **JS→.NET 的返回值**同样生效。`bcPet.stopRecording` 原来把整段 WAV 的 base64 当返回值交回 C#，
+  说几秒钟的话就是几十万字符（`MAX_RECORD_MS=20000` → 原始音频约 640 KB、base64 约 870 KB），超限后集线器
+  **直接关连接**，浏览器控制台只有一句 `Error: Connection disconnected with error 'Error: Server returned an error on close: Connection closed with an error.'`，
+  服务端日志一条原因都没有（Serilog 不吃标准 `Logging.LogLevel`，开 `Debug` 也看不到）。
+  修法在 `BaseCore.Admin/Extensions/BaseCoreAdminExtensions.cs`：
+  `Services.Configure<Microsoft.AspNetCore.SignalR.HubOptions>(o => o.MaximumReceiveMessageSize = 4 * 1024 * 1024);`（紧跟 `AddInteractiveServerComponents()`）。
+  **以后再往 JS 交互里塞大对象（文件、图片、长 base64、大 JSON）先算一遍字节数**：超过这个上限就会以「电路莫名其妙断开」的形式出现，
+  而且症状永远长得像 UI bug。诊断口径：控制台 `Server returned an error on close` + 服务端零日志 + 只在某个交互之后必现 = 先怀疑消息体大小。
+- **`<HeadContent>` 里不许放 `<script>`**（2026-11-22 修）：交互式渲染时 head 片段是走 `insertMarkup` 塞进 DOM 的，
+  里面带脚本会抛 `Uncaught SyntaxError: Failed to execute 'appendChild' on 'Node': Invalid or unexpected token`，
+  同样会把电路带断。首帧主题这类事一律改成「服务端渲染 `data-*` 属性 + 静态脚本读属性」
+  （`MainLayout.razor` 的 `data-bc-theme="@(UserSetting is null ? null : ThemeMode)"`、`LoginLayout.razor` 的 `data-bc-theme="light"`，
+  由 `BaseCore.Admin/wwwroot/layout.js` 顶部的 `applyThemeFromDom()` 读出来调 `window.bcTheme.apply(mode)`，脚本缺失/异常都 try/catch 吞掉）。
+  现在全仓 `*.razor` 里**一个内联 `<script>` 都没有**，别再往页面标记里加。

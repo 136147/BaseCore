@@ -82,15 +82,28 @@ window.bcGrid.docToken = function () {
             }
         }
 
+        // 批量删除勾选列（.bc-col-batch）是固定窄列，跟操作列一样不参与数据列的按比例平摊：
+        // 不排除的话每次规范化都会分走一点宽度，拖几下列就被挤窄了。
+        var batchIndex = -1;
+        for (var b = 0; b < cols.length; b++) {
+            if (cols[b].classList.contains("bc-col-batch")) {
+                batchIndex = b;
+                break;
+            }
+        }
+        var batchWidth = batchIndex >= 0 ? snapshot.widths[batchIndex] : 0;
+
         // 目标宽度不能把表格撑爆：至少给数据列留 MIN_WIDTH
         var actionsPx = actionsPx > 0 ? Math.min(Math.round(actionsPx), Math.floor(total - MIN_WIDTH)) : 0;
-        var dataTotal = total - (actionIndex >= 0 ? snapshot.widths[actionIndex] : 0);
-        var dataFree = total - actionsPx;
+        var dataTotal = total - (actionIndex >= 0 ? snapshot.widths[actionIndex] : 0) - batchWidth;
+        var dataFree = total - actionsPx - batchWidth;
 
         for (var i = 0; i < cols.length; i++) {
             var width = snapshot.widths[i];
             if (i === actionIndex && actionsPx > 0) {
                 cols[i].style.width = (actionsPx / total * 100).toFixed(4) + "%";
+            } else if (i === batchIndex) {
+                cols[i].style.width = (batchWidth / total * 100).toFixed(4) + "%";
             } else if (dataTotal > 0) {
                 // 数据列：在「表格宽 - 操作列目标宽」里按当前宽度比例分
                 var share = width / dataTotal;
@@ -169,19 +182,37 @@ window.bcGrid.docToken = function () {
         }
 
         var drag = state.drag;
-        var count = drag.widths.length;
-        var restMin = MIN_WIDTH * (count - 1);
-        var target = Math.round(drag.startWidth + (event.clientX - drag.startX));
-        target = Math.max(MIN_WIDTH, Math.min(target, Math.round(drag.total) - restMin));
+        var cols = drag.table.querySelectorAll("colgroup > col");
 
-        var restStart = drag.total - drag.startWidth;
-        var restTarget = drag.total - target;
+        // 批量删除勾选列是固定宽窄的功能列，拖动数据列时保持自己的宽度不参与按比例缩放
+        var batchIndex = -1;
+        for (var b = 0; b < cols.length; b++) {
+            if (cols[b].classList.contains("bc-col-batch")) {
+                batchIndex = b;
+                break;
+            }
+        }
+        var batchWidth = batchIndex >= 0 ? drag.widths[batchIndex] : 0;
+
+        var count = drag.widths.length;
+        var movableCount = count - (batchIndex >= 0 ? 1 : 0);
+        var movableTotal = drag.total - batchWidth;
+        var restMin = MIN_WIDTH * Math.max(movableCount - 1, 0);
+        var target = Math.round(drag.startWidth + (event.clientX - drag.startX));
+        target = Math.max(MIN_WIDTH, Math.min(target, Math.round(movableTotal) - restMin));
+
+        var restStart = movableTotal - drag.startWidth;
+        var restTarget = movableTotal - target;
         var ratio = restStart > 0 ? restTarget / restStart : 1;
 
-        var cols = drag.table.querySelectorAll("colgroup > col");
         var cells = drag.cells;
         for (var i = 0; i < count; i++) {
             if (!cols[i]) {
+                continue;
+            }
+
+            if (i === batchIndex) {
+                cols[i].style.width = (batchWidth / drag.total * 100).toFixed(4) + "%";
                 continue;
             }
 
@@ -481,8 +512,16 @@ window.bcGrid.docToken = function () {
                 continue;
             }
 
-            // +4 给相邻按钮的 margin 留一点余量，避免最后一颗按钮贴边被裁
-            var width = Math.ceil(sum + pad) + 4;
+            // 余量给百分比换算的取整误差留着（列宽最后按 % 写回，1412px 的表会差 1~3px），
+            // 少留一点就会出现「最后一颗按钮被省略号吃掉」——只看得见「…」。
+            var width = Math.ceil(sum + pad) + 12;
+
+            // 单元格已经在裁内容时（滚动宽 > 可视宽），说明子节点求和漏算了间距/包裹层的宽度，
+            // 直接采纳浏览器给出的真实内容宽度，比我们自己加更稳妥。
+            if (cell.scrollWidth > cell.clientWidth) {
+                width = Math.max(width, Math.ceil(cell.scrollWidth) + 12);
+            }
+
             if (width > needed) {
                 needed = width;
             }
@@ -570,7 +609,34 @@ window.bcGrid.docToken = function () {
             }
         };
 
-        var observer = new MutationObserver(sync);
+        // 操作列里的按钮常常不是「这一帧」就有的：行操作组件（TenantRenameActions 这类）要先
+        // 异步问一次权限才决定画不画按钮，画完只重渲染它自己，**父组件 EntityCrud 不会重渲染**，
+        // 于是 bcGrid.init 里的那次测宽量到的是「按钮还没出来」的窄宽度，等按钮出现后就被
+        // overflow:hidden 裁成省略号（2026-11-22 租户管理「最后一个是详情，后面带 ...」）。
+        // 这里盯住单元格的子节点变化，在按钮出现后补一次测宽；用 rAF 合帧，避免每加一颗按钮量一次。
+        var remeasure = function () {
+            if (table.__bcWidthFrame) {
+                return;
+            }
+
+            var run = function () {
+                table.__bcWidthFrame = 0;
+                syncActionsWidth(table);
+            };
+
+            if (window.requestAnimationFrame) {
+                table.__bcWidthFrame = window.requestAnimationFrame(run);
+            } else {
+                table.__bcWidthFrame = window.setTimeout(run, 16);
+            }
+        };
+
+        var onChange = function () {
+            sync();
+            remeasure();
+        };
+
+        var observer = new MutationObserver(onChange);
         // 只盯子节点增删：弹窗开合就是挂载/卸载 .bc-modal-mask，改类名不会触发回环
         observer.observe(table, { childList: true, subtree: true });
         table.__bcModalWatch = observer;
@@ -641,7 +707,7 @@ window.bcGrid.docToken = function () {
             // 表头下面那行查询框（tr.bc-filter-row）用的也是 <th>，但它不是列：
             // 手柄挂在它上面只会出现在「×」清空按钮旁边，而且它的下标已经超出 colgroup 的列数，
             // 拖动时找不到对应的 <col>（还会把列宽算错）。只有第一行（标题行）的 th 才挂手柄。
-            if (th.closest("tr.bc-filter-row") || th.classList.contains("bc-col-actions") || th.querySelector(".bc-col-resizer")) {
+            if (th.closest("tr.bc-filter-row") || th.classList.contains("bc-col-actions") || th.classList.contains("bc-col-batch") || th.querySelector(".bc-col-resizer")) {
                 continue;
             }
 
@@ -794,9 +860,11 @@ window.bcGrid.docToken = function () {
         var ths = table.tHead.rows[0].cells;
         for (var i = 0; i < ths.length; i++) {
             var th = ths[i];
-            // 勾选列（垃圾站的 .bc-recycle-check）不给手柄：宽窄没有意义，拖它还会被 MIN_WIDTH 顶一下
+            // 勾选列（垃圾站的 .bc-recycle-check、批量删除的 .bc-col-batch）不给手柄：
+            // 宽窄没有意义，拖它还会被 MIN_WIDTH 顶一下
             if (th.classList.contains("bc-col-actions") ||
                 th.classList.contains("bc-recycle-check") ||
+                th.classList.contains("bc-col-batch") ||
                 th.querySelector(".bc-col-resizer")) {
                 continue;
             }

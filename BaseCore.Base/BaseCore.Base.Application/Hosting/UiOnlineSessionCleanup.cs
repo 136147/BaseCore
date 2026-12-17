@@ -22,7 +22,9 @@ namespace BaseCore.Base.Application.Hosting
     public sealed class UiOnlineSessionCleanup : BackgroundService
     {
         /// <summary>Redis 锁键，保证多实例同一时刻只有一个实例在扫。</summary>
-        private const string LockKey = "UiOnline:CleanupLock";
+        // 2026-11：带应用前缀（AppKeyScope）。同机多个应用共用一个 Redis 时，
+        // 不带前缀的锁会把两个应用的后台清理任务串成互斥（A 应用持锁期间 B 应用整轮跳过）。
+        private static string LockKey => AppKeyScope.Scope("UiOnline:CleanupLock");
 
         /// <summary>登录宽限期：登录端点先写在库行、后写 UiSession，太新的行不参与判定。</summary>
         private static readonly TimeSpan LoginGrace = TimeSpan.FromMinutes(5);

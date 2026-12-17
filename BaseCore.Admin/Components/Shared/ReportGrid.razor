@@ -415,17 +415,15 @@
         await Task.CompletedTask;
     }
 
-    /// <summary>报表服务地址：后台只按 ReportHost:PublicUrl 打开页签，与它自己的配置节保持一致。</summary>
-    private string ReportHostBase
-    {
-        get
-        {
-            var configured = Configuration["ReportHost:PublicUrl"];
-            return string.IsNullOrWhiteSpace(configured)
-                ? "http://127.0.0.1:5499"
-                : configured.Trim().TrimEnd('/');
-        }
-    }
+    /// <summary>
+    /// 报表服务对外基址：后台按 <c>ReportHost:PublicUrl</c> 补固定段 <c>/report</c> 打开页签，
+    /// 与报表服务自己的配置节、菜单、分享链接保持同一个口径（路径只写服务内部路由）。
+    /// </summary>
+    private string ReportHostBase => SideHostPaths.PublicBase(
+        Configuration,
+        SideHostPaths.ReportSection,
+        SideHostPaths.Report,
+        SideHostPaths.ReportDefaultOrigin);
 
     /// <summary>新建：报表走向导，看板直接进画布设计器（先建一块空看板再跳）。</summary>
     private async Task OpenWizardAsync(string? mode)
@@ -575,6 +573,7 @@
         }
         finally
         {
+            await UiWait.AfterResponseAsync();
             _shareLoadingId = null;
             StateHasChanged();
         }

@@ -1,3 +1,5 @@
+using System.Reflection;
+
 namespace BaseCore.Admin
 {
     /// <summary>
@@ -7,6 +9,34 @@ namespace BaseCore.Admin
     {
         /// <summary>界面的路由前缀（默认 <c>/admin</c>），页面地址 = 前缀 + 菜单 Path</summary>
         public string RoutePrefix { get; set; } = "/admin";
+
+        /// <summary>
+        /// 业务页面的程序集：宿主把自己的 Razor 类库（业务页面）加进来，
+        /// 后台的路由器（<c>Routes.razor</c>）就会把里面的 <c>@page</c> 组件一起纳入发现范围。
+        /// </summary>
+        /// <remarks>
+        /// 框架只提供「外壳 + 通用组件（EntityCrud 等）」，业务页面属于业务系统自己，
+        /// 不应该写进 BaseCore.Admin 包。用法：
+        /// <code>
+        /// builder.Services.AddBaseCoreAdmin(o =&gt; o.PageAssemblies.Add(typeof(MyPage).Assembly));
+        /// </code>
+        /// 页面里的 <c>@page</c> 地址仍要带 <c>/admin</c> 前缀（与内置页一致，例如 <c>/admin/pm/patient</c>）；
+        /// 安全上下文（Cookie 会话、UiApiClient、权限码）全部沿用外壳，页面只需注入通用组件即可。
+        /// </remarks>
+        public IList<Assembly> PageAssemblies { get; } = new List<Assembly>();
+
+        /// <summary>
+        /// 业务页面的中文页签标题：键是完整路径（含 <see cref="RoutePrefix"/>，如 <c>/admin/pm/record/edit</c>），值是中文名。
+        /// </summary>
+        /// <remarks>
+        /// 带主键或查询参数的业务页在菜单里只有列表页（<c>/admin/pm/record</c>），精确匹配必然落空，
+        /// 页签会显示成 <c>pm/record/edit</c> 这种英文路径串。
+        /// 菜单本身修不了（菜单查询只返回可见页签），所以在这里登记，外壳算标题时优先于内置兜底表。
+        /// <code>
+        /// o.PageTitles["/admin/pm/record/edit"] = "医案录入";
+        /// </code>
+        /// </remarks>
+        public IDictionary<string, string> PageTitles { get; } = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         /// <summary>
         /// 界面调用框架 API 的基地址；为空则自动取 Kestrel 监听地址的回环形式。

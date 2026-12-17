@@ -56,19 +56,11 @@
     };
 
     /// <summary>打印服务站点地址（与菜单/应用配置同源，取不到回落到本机 5399）</summary>
-    private string PrintHostBase
-    {
-        get
-        {
-            var configured = Configuration["PrintHost:PublicUrl"];
-            if (string.IsNullOrWhiteSpace(configured))
-            {
-                return "http://127.0.0.1:5399";
-            }
-
-            return configured.Trim().TrimEnd('/');
-        }
-    }
+    private string PrintHostBase => SideHostPaths.PublicBase(
+        Configuration,
+        SideHostPaths.PrintSection,
+        SideHostPaths.Print,
+        SideHostPaths.PrintDefaultOrigin);
 
     /// <summary>操作列：设计（打开独立设计界面）/ 预览打印 / 复制</summary>
     private RenderFragment<Dictionary<string, JsonElement>> Actions => row =>
@@ -198,7 +190,7 @@
         var fragment = "#Token=" + Uri.EscapeDataString(token);
         var url = designer
             ? PrintHostBase + "/design" + query + "&embed=1" + fragment
-            : PrintHostBase + "/print" + query + "&preview=1&embed=1" + fragment;
+            : PrintHostBase + "/list" + query + "&preview=1&embed=1" + fragment;
 
         await JS.InvokeVoidAsync("open", url, "_blank");
     }

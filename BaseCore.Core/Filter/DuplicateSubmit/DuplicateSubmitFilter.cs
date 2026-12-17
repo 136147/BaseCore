@@ -265,7 +265,7 @@ namespace BaseCore.Core.Filter.DuplicateSubmit
             }
         }
 
-        /// <summary>去重键：前缀:租户:用户:方法:路径:请求体哈希</summary>
+        /// <summary>去重键：前缀:租户:用户:方法:路径:请求体哈希（整键再套应用前缀，见 AppKeyScope）</summary>
         private static RedisKey BuildRedisKey(HttpContext httpContext, string bodyHash)
         {
             var principal = ResolvePrincipal(httpContext);
@@ -279,7 +279,10 @@ namespace BaseCore.Core.Filter.DuplicateSubmit
             var userId = ResolveUserId(httpContext);
 
             var path = httpContext.Request.Path.Value?.ToLowerInvariant() ?? "/";
-            return $"{RedisKeyPrefix}{tenantId}:{userId}:{httpContext.Request.Method.ToUpperInvariant()}:{path}:{bodyHash}";
+
+            // 2026-11：同机多应用共用一个 Redis 时，匿名请求的键只按 IP+路径区分，
+            // 两个应用的同名接口会互相把对方挡成「重复提交」，所以整键要带应用前缀。
+            return AppKeyScope.Scope($"{RedisKeyPrefix}{tenantId}:{userId}:{httpContext.Request.Method.ToUpperInvariant()}:{path}:{bodyHash}");
         }
 
         /// <summary>

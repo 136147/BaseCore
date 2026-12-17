@@ -51,6 +51,11 @@ namespace BaseCore.DBCore.ViewModel
 
         /// <summary>模板类型文案（网页打印 / 蓝牙打印），网格直接用 "templateTypeText|类型" 出列</summary>
         public string TemplateTypeText => SysPrintTemplateType.Text(TemplateType);
+
+        /// <summary>
+        /// 归属租户显示名（平台「运维管理 → 打印模板」跨租户总览用；由 <c>TenantScopeLabels</c> 回填，不落库）
+        /// </summary>
+        public string? TenantName { get; set; }
     }
 
     /// <summary>

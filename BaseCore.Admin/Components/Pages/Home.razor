@@ -2,7 +2,7 @@
 @inject UiSessionAccessor SessionAccessor
 @inject UiApiClient Api
 
-<div class="bc-page bc-home-page">
+<div class="bc-page bc-home-page bc-page-relative">
     <div class="bc-home-hero">
         <span class="bc-home-eyebrow"><i class="fa-solid fa-house" aria-hidden="true"></i> 工作台</span>
         <h1>首页</h1>
@@ -10,16 +10,29 @@
     </div>
 
     <HomeMenuSearch Menus="@_menus" Session="@Session" Scope="tenant" />
+
+    @if (_loading)
+    {
+        <div class="bc-page-overlay" role="status" aria-live="polite">
+            <div class="bc-nav-veil-card">
+                <span class="bc-busy-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+                <span>正在加载菜单…</span>
+            </div>
+        </div>
+    }
 </div>
 
 @code {
     private UiSession? Session { get; set; }
     private List<MenuTreeOut>? _menus;
+    private bool _loading = true;
 
     protected override async Task OnInitializedAsync()
     {
         Session = await SessionAccessor.GetAsync();
         _menus = Session?.Menus;
+        // 不在这里清 _loading：交互式首帧仍沿用预渲染时的遮罩，
+        // 等 OnAfterRenderAsync 取完最新菜单再统一关闭，避免遮罩「灭→亮→灭」闪两次。
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -29,21 +42,28 @@
             return;
         }
 
-        // 静态预渲染阶段没有 HttpContext，取不到会话；首次交互式渲染后补一次
-        Session ??= await SessionAccessor.GetAsync();
-        _menus ??= Session?.Menus;
-
-        // 首页搜索用最新菜单树：角色/菜单调整后不用重新登录就能搜到新页签；
-        // 取不到时保留会话里那份旧菜单，搜索仍然可用。
-        var menus = await Api.PostAsync<List<MenuTreeOut>>("/api/SysMenu/MyMenus");
-        if (menus is { Succeeded: true, Data: not null })
+        try
         {
-            _menus = menus.Data;
-            if (Session is not null)
-            {
-                Session.Menus = menus.Data;
-            }
+            // 静态预渲染阶段没有 HttpContext，取不到会话；首次交互式渲染后补一次
+            Session ??= await SessionAccessor.GetAsync();
+            _menus ??= Session?.Menus;
 
+            // 首页搜索用最新菜单树：角色/菜单调整后不用重新登录就能搜到新页签；
+            // 取不到时保留会话里那份旧菜单，搜索仍然可用。
+            var menus = await Api.PostAsync<List<MenuTreeOut>>("/api/SysMenu/MyMenus");
+            if (menus is { Succeeded: true, Data: not null })
+            {
+                _menus = menus.Data;
+                if (Session is not null)
+                {
+                    Session.Menus = menus.Data;
+                }
+            }
+        }
+        finally
+        {
+            await UiWait.AfterResponseAsync();
+            _loading = false;
             StateHasChanged();
         }
     }

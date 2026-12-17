@@ -26,8 +26,12 @@
             RefreshKey="@_refreshKey"
             LabelSpecs="@Labels">
     <RowActions Context="row">
-        @* 改名：只改名称，租户编码只读（编码被权限码/基础数据初始化按 Code 绑定） *@
+        @* 改名：只改名称，租户编码只读（编码被权限码/基础数据初始化按 Code 绑定）。
+           注意：这里必须用 Razor 注释（at-star 形式）—— 用双斜线写会当成普通文本渲染进操作列，
+           把后面的按钮挤出格子（2026-11-22 租户管理「操作列按钮不见了」就是这个）。 *@
         <TenantRenameActions Row="row" OnChanged="ReloadAsync" />
+        @* 所属物料行业：租户用公共物料信息时的默认过滤口径，开通时选、之后可改可清空 *@
+        <TenantIndustryActions Row="row" OnChanged="ReloadAsync" />
         @* 列表页只管生命周期：启用/试用中 → 禁用、有效期；已过期/已禁用/已驳回 → 启用（先回到待审核）；待审核行不出按钮 *@
         <TenantStatusActions Row="row" OnChanged="ReloadAsync" />
         @* 已开通的老租户补数据：审核通过时已自动初始化一次，这里幂等重跑（只补缺失项，不会覆盖已改过的行） *@
@@ -54,6 +58,7 @@
     private static readonly string[] Columns =
     {
         "code|租户编码", "name|租户名称", "status|状态|select|||||dict:TENANT_STATUS",
+        "materialIndustryCode|所属行业",
         "contactPerson|联系人", "contactPhone|联系电话", "expireTime|到期时间",
         "statusReason|最近原因", "remark|备注"
     };
@@ -68,6 +73,9 @@
     private static readonly string[] AddFields =
     {
         "code|租户编码|text||required", "name|租户名称|text||required",
+        // 所属物料行业：存行业编码（大写），留空 = 不按行业过滤。来源下拉取「公共数据 · 行业包」的 Code，
+        // 不能用 :id:name —— 实体这一列是 string，提交主键会报「JSON value could not be converted to System.String」。
+        "materialIndustryCode|所属行业|select|||PlatMaterialIndustry:code:name",
         "expireTime|到期时间|date", "isPermanent|永久有效（不限到期时间）|bool",
         "contactPerson|联系人", "contactPhone|联系电话", "contactEmail|联系邮箱",
         "remark|备注|textarea"

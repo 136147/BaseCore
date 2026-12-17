@@ -1,4 +1,4 @@
-@page "/print"
+@page "/list"
 <PageTitle>打印模板 · 打印服务</PageTitle>
 
 <div id="printApp" class="bc-print-page">
@@ -35,7 +35,7 @@
                 <button type="button" class="btn btn-outline-secondary" id="printLogsBtn">打印日志</button>
                 <button type="button" class="btn btn-outline-secondary" id="printImportBtn">导入 .rtpf</button>
                 <input type="file" id="printImportFile" accept=".rtpf,application/json" hidden />
-                <a class="btn btn-success" href="/design" data-enhance-nav="false">+ 新建模板</a>
+                <a class="btn btn-success" href="design" data-enhance-nav="false">+ 新建模板</a>
             </div>
         </div>
 
@@ -236,6 +236,6 @@
 </div>
     
 @* 蓝牙打印：rtpf-render.js 已在 App.razor 里全局加载过，这里只补 CPCL 生成器与蓝牙收发，最后是页面逻辑 *@
-<script src="/cpcl.js" defer></script>
-<script src="/bluetooth-printer.js" defer></script>
-<script src="/print-page.js" defer></script>
+<script src="cpcl.js" defer></script>
+<script src="bluetooth-printer.js" defer></script>
+<script src="print-page.js" defer></script>

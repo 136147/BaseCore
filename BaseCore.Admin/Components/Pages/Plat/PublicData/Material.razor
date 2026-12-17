@@ -1,0 +1,94 @@
+@page "/admin/plat/public-data/material"
+@using BaseCore.Admin.Components.Shared
+@inject UiApiClient Api
+
+@*
+    平台公共数据 → 物料信息。
+    这张表是「跨行业的基础物料」：电子装配行业当元器件 BOM 的基础物料用，
+    医药行业当药材 / 饮片的公共主数据用，行业差异走「物料属性」（PlatMaterialAttr + PlatMaterialAttrValue）。
+    数据是全局行（TenantId 空串），所有租户按表直接读同一份，平台侧只有一份。
+
+    2026-11-19 按用户口径调整：
+    - 去掉「品牌 / 厂家」与「条码」：一个物料可由多家供应商/厂家供货、也可能有多个条码（箱码/袋码/批号码），
+      这两项是「供应商-物料」「包装-物料」关系上的属性，放在物料主数据上会逼着人重复建物料；
+    - 计量单位改成字典下拉（UNIT），新建默认 PCS；
+    - 新增「物料等级」（A/B/C 分类，字典 MATERIAL_GRADE）：按占用资金/关键程度决定管控强度；
+    - 「行业」列：格子显示行业名称，查询行是下拉，候选取公共数据 · 行业包（UiIndustryOptions），
+      不再让人手敲行业编码（敲错一个字母就是查不到任何数据、还没有提示）。
+*@
+<EntityCrud Title="公共数据 · 物料信息"
+            Description="跨行业公共物料主数据：编码 + 名称 + 规格 + 行业 + 分类 + 计量单位 + 等级。行业差异化的字段放到「物料属性」里，不用改表。数据为全局行，所有租户共享同一份。"
+            Controller="PlatMaterial"
+            Entity="PlatMaterial"
+            PermissionPrefix="plat_material"
+            SearchField="code"
+            SearchPlaceholder="按编码 / 名称 / 规格模糊查询"
+            PageSize="20"
+            Fields="@Columns"
+            FormFields="@EditFields"
+            FilterOptionSources="@_industryOptions.Filters"
+            CellTemplates="@_cellTemplates"
+            QueryColumns="@QueryColumnMap"
+            TransferCode="plat_material">
+
+    @* 行内「属性」：物料的扩展属性取值（EAV）。入口放在行上而不是菜单里 ——
+       属性永远挂在某个物料上，「该填哪些属性」由服务端按行业 + 分类算（见 PlatMaterialAttrValueService）。 *@
+    <RowActions Context="row">
+        <MaterialAttrValueEditor Row="row" />
+    </RowActions>
+</EntityCrud>
+
+@code {
+    // 数字/字符串枚举列一律写 dict:，列表单元格、表头筛选下拉、表单下拉三处共用同一份字典（见 CLAUDE.md）。
+    // 「分类」列显示接口联表带回来的分类名称（categoryName），不再把雪花主键摊给用户看。
+    // 「行业」列写成 select：查询行按 FilterModeOf 渲染成下拉，候选来自 FilterOptionSources（不是字典）。
+    private static readonly string[] Columns =
+    {
+        "code|物料编码", "name|物料名称", "spec|规格型号", "industryCode|行业|select", "categoryName|分类",
+        "unit|计量单位|select|||||dict:UNIT",
+        "grade|物料等级|select|||||dict:MATERIAL_GRADE",
+        "isEnabled|是否启用|bool", "remark|备注", "createdTime|创建时间"
+    };
+
+    // 第 8 段 dict: 让下拉取数据字典；第 10 段 def: 是新建时的默认值（编辑/复制不覆盖）。
+    // 表单里的「所属分类」仍然提交主键（categoryId ← PlatMaterialCategory:id:name），只有列表显示用名称。
+    private static readonly string[] EditFields =
+    {
+        "code|物料编码|text||required",
+        "name|物料名称|text||required",
+        "spec|规格型号|text",
+        "industryCode|所属行业|select|||PlatMaterialIndustry:code:name",
+        "categoryId|所属分类|select|||PlatMaterialCategory:id:name",
+        "unit|计量单位|select|||||dict:UNIT||def:PCS",
+        "grade|物料等级|select|||||dict:MATERIAL_GRADE||def:0",
+        "description|描述|textarea",
+        "remark|备注|textarea",
+        "isEnabled|是否启用|bool"
+    };
+
+    // 查询列映射：左边是页面列名（必须与接口返回的 JSON 字段名一致，否则单元格取不到值），
+    // 右边是该列在 SQL 里的「表别名.列名」。列表接口把物料主表 LEFT JOIN 了物料分类，
+    // 别名就是接口里 lambda 的参数名（m = PLAT_MATERIAL，c = PLAT_MATERIAL_CATEGORY），
+    // 服务端按这份映射拼表头条件与排序；不配的话 code/name 这类两张表都有的列会被判成歧义（42702）。
+    private const string QueryColumnMap =
+        "code=m.Code,name=m.Name,spec=m.Spec,industryCode=m.IndustryCode,categoryName=c.Name," +
+        "unit=m.Unit,grade=m.Grade,isEnabled=m.IsEnabled,remark=m.Remark,createdTime=m.CreatedTime";
+
+    /// <summary>行业下拉候选（公共数据 · 行业包）；拉不到时下拉只剩「全部」，不影响其它筛选。</summary>
+    private IndustryOptions _industryOptions = IndustryOptions.Empty;
+
+    /// <summary>「行业」列的格子文案：显示行业名称，空编码是「通用」（该物料不限定行业）。</summary>
+    private readonly Dictionary<string, RenderFragment<Dictionary<string, JsonElement>>> _cellTemplates = new();
+
+    protected override async Task OnInitializedAsync()
+    {
+        _cellTemplates[UiIndustryOptions.Column] = row => @<text>@IndustryLabelOf(row)</text>;
+        _industryOptions = await UiIndustryOptions.LoadAsync(Api);
+    }
+
+    private string IndustryLabelOf(Dictionary<string, JsonElement> row)
+    {
+        var code = row.TryGetValue(UiIndustryOptions.Column, out var value) ? UiFieldCatalog.RawOf(value)?.Trim() : null;
+        return UiIndustryOptions.LabelOf(_industryOptions, code, "通用");
+    }
+}

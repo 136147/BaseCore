@@ -618,11 +618,15 @@ public partial class EntityCrud
         }
     }
 
-    /// <summary>时间列的查询方式：<c>date</c>=按单个日期（默认），<c>range</c>=按日期范围</summary>
+    /// <summary>
+    /// 时间列的查询方式：<c>range</c>=按日期范围（默认）、<c>date</c>=按单个日期。
+    /// 默认改成范围是用户口径：时间/日期列基本都要按区间看，单日期反而要人再点一次列设置。
+    /// 老用户存过 <c>date</c> 的列仍然是单日期（偏好优先），没存过的全部按范围。
+    /// </summary>
     private string DateModeOf(string name)
     {
         var pref = _columnPrefs.FirstOrDefault(p => string.Equals(p.Field, name, StringComparison.OrdinalIgnoreCase));
-        return string.Equals(pref?.DateMode?.Trim(), "range", StringComparison.OrdinalIgnoreCase) ? "range" : "date";
+        return string.Equals(pref?.DateMode?.Trim(), "date", StringComparison.OrdinalIgnoreCase) ? "date" : "range";
     }
 
     /// <summary>切换时间列的查询方式（单个日期 / 日期范围），写入偏好并清掉这一列已填的条件</summary>
@@ -632,7 +636,7 @@ public partial class EntityCrud
         var pref = _columnPrefs.FirstOrDefault(p => string.Equals(p.Field, name, StringComparison.OrdinalIgnoreCase));
         if (pref is not null)
         {
-            pref.DateMode = string.Equals(mode?.Trim(), "range", StringComparison.OrdinalIgnoreCase) ? "range" : "date";
+            pref.DateMode = string.Equals(mode?.Trim(), "date", StringComparison.OrdinalIgnoreCase) ? "date" : "range";
         }
 
         _columnFilters.Remove(name);

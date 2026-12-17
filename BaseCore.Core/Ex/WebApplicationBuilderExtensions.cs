@@ -14,6 +14,7 @@ using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyModel;
 using StackExchange.Redis;
 using System.Net;
 using System.Reflection;
@@ -92,6 +93,8 @@ namespace BaseCore.Core.Ex
         /// </summary>
         private static void AddPackageAssembliesToScan(WebApplicationBuilder builder, IEnumerable<string>? assemblyNames = null)
         {
+            PruneBrokenPackagePrefixes(builder);
+
             var candidates = assemblyNames?.ToArray() is { Length: > 0 } custom ? custom : PackageModuleAssemblies;
             var settings = new Dictionary<string, string?>();
             var index = 0;
@@ -113,6 +116,84 @@ namespace BaseCore.Core.Ex
             }
 
             if (settings.Count > 0) builder.Configuration.AddInMemoryCollection(settings);
+        }
+
+        /// <summary>
+        /// 摘掉「包名而不是程序集名」的扫描前缀。
+        /// </summary>
+        /// <remarks>
+        /// 聚合包 <c>BaseCore</c> 的包名与任何程序集都不同名（宿主 BaseCore.dll 刻意不随包分发），
+        /// 而 Furion 是按 <c>DependencyContext.RuntimeLibraries</c> 的库名去做 <c>Reflect.GetAssembly(库名)</c> 的
+        /// （Furion/App/App.cs 的 GetAssemblies）。使用方若照抄模板把
+        /// <c>AppSettings:SupportPackageNamePrefixs</c> 写成 <c>["BaseCore"]</c>，
+        /// 就会在 <c>App</c> 静态构造里抛 FileNotFoundException（表现为 TypeInitializationException），
+        /// 下游一启动就崩、报错信息还只指向 Furion 内部。
+        /// 模块程序集本来就由上面的 <see cref="PackageModuleAssemblies"/> 注入 ExternalAssemblies，
+        /// 不依赖这个前缀，所以这里把注定抛异常的前缀换成不会命中任何库的哨兵值。
+        /// </remarks>
+        private static void PruneBrokenPackagePrefixes(WebApplicationBuilder builder)
+        {
+            const string settingPath = "AppSettings:SupportPackageNamePrefixs";
+
+            var section = builder.Configuration.GetSection(settingPath);
+            if (!section.Exists()) return;
+
+            var prefixes = section.Get<string[]>();
+            if (prefixes is null || prefixes.Length == 0) return;
+
+            var dependencyContext = DependencyContext.Default;
+            if (dependencyContext is null) return;
+
+            var kept = new List<string>();
+            var dropped = new List<string>();
+
+            foreach (var prefix in prefixes)
+            {
+                if (string.IsNullOrWhiteSpace(prefix)) continue;
+
+                // 能加载成程序集（Furion / SqlSugar 这类）就保持原样；
+                // 压根没有同名包库的前缀也无害（匹配不到任何库），同样保留。
+                var isPackageLibrary = dependencyContext.RuntimeLibraries
+                    .Any(u => string.Equals(u.Name, prefix, StringComparison.OrdinalIgnoreCase));
+
+                if (!isPackageLibrary || CanLoadAsAssembly(prefix))
+                {
+                    kept.Add(prefix);
+                    continue;
+                }
+
+                dropped.Add(prefix);
+            }
+
+            if (dropped.Count == 0) return;
+
+            // IConfiguration 无法删除数组项，只能按索引覆盖：多出来的槽位写哨兵值，避免空串（StartsWith("") 会命中所有库）
+            var overrides = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+            for (var i = 0; i < prefixes.Length; i++)
+            {
+                overrides[$"{settingPath}:{i}"] = i < kept.Count ? kept[i] : DisabledScanPrefix;
+            }
+
+            builder.Configuration.AddInMemoryCollection(overrides);
+
+            Console.WriteLine($"[BaseCore] 提示：AppSettings:SupportPackageNamePrefixs 里的 {string.Join("、", dropped)} " +
+                "不是可加载的程序集名（聚合包内没有同名 dll，Furion 扫描会抛 FileNotFoundException），已自动忽略。" +
+                "模块程序集由 AppSettings:ExternalAssemblies 注入，不需要这个前缀。");
+        }
+
+        /// <summary>占位前缀：不会命中任何依赖库（仅用于覆盖被摘掉的扫描前缀槽位）</summary>
+        private const string DisabledScanPrefix = "__basecore_disabled_prefix__";
+
+        private static bool CanLoadAsAssembly(string assemblyName)
+        {
+            try
+            {
+                return Assembly.Load(new AssemblyName(assemblyName)) is not null;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
         }
 
         /// <summary>
@@ -147,10 +228,78 @@ namespace BaseCore.Core.Ex
                 AddPackageAssembliesToScan(builder, options.ApiAssemblies);
             }
 
-            return builder
+            builder
                 .AddBaseCoreCore(options)
                 .AddBaseCoreApi(options)
                 .AddBaseCoreData(options);
+
+            // 可选模块（消息中心等）是基础框架的初始化职责，不该让调用方记着写一行 AddXxx()：
+            // 漏写会在运行期炸成 “Unable to resolve service for type 'IMessageInboxService'”。
+            // 各模块的 AddXxx() 自带幂等标记，宿主显式又调一次也不会重复注册。
+            RegisterOptionalModules(builder);
+
+            return builder;
+        }
+
+        /// <summary>
+        /// 随聚合包分发的可选模块程序集名（找不到就跳过，所以不破坏「可选包」特性）。
+        /// </summary>
+        /// <remarks>
+        /// 新增一个模块的步骤：模块项目实现 <see cref="IBaseCoreModule"/>（public、无参可构造），
+        /// 把它的程序集名加到这里，并让模块的 <c>AddXxx()</c> 用
+        /// <see cref="BaseCoreModuleExtensions.IsBaseCoreModuleRegistered"/> 做幂等。
+        /// </remarks>
+        private static readonly string[] OptionalModuleAssemblies =
+        {
+            // 消息中心：后台界面的站内信 / 模板 / 订阅 / 发送日志页面依赖它注册的服务。
+            "BaseCore.Messaging.Application",
+            // 文件存储：登记「随站点启动」的 MinIO 后台服务（MinioServerLauncher）。
+            // 不登记的话，引用 BaseCore 包的站点即使产物里带了 MinIO\minio.exe 也不会被拉起。
+            "BaseCore.File.Application",
+        };
+
+        /// <summary>
+        /// 发现并装配可选模块（按程序集名约定 + 反射调用，框架因此不产生编译期依赖）。
+        /// </summary>
+        private static void RegisterOptionalModules(WebApplicationBuilder builder)
+        {
+            foreach (var assemblyName in OptionalModuleAssemblies)
+            {
+                Assembly assembly;
+                try
+                {
+                    // 消费方没引用这个模块时 Load 会抛，直接跳过
+                    assembly = Assembly.Load(new AssemblyName(assemblyName));
+                }
+                catch (Exception)
+                {
+                    continue;
+                }
+
+                Type[] types;
+                try
+                {
+                    types = assembly.GetExportedTypes();
+                }
+                catch (Exception)
+                {
+                    continue;
+                }
+
+                foreach (var type in types)
+                {
+                    if (type.IsAbstract || type.IsInterface) continue;
+                    if (!typeof(IBaseCoreModule).IsAssignableFrom(type)) continue;
+                    if (type.GetConstructor(Type.EmptyTypes) is null) continue;
+
+                    if (Activator.CreateInstance(type) is not IBaseCoreModule module) continue;
+                    if (builder.Services.IsBaseCoreModuleRegistered(module.Name)) continue;
+
+                    module.Configure(builder);
+                    builder.Services.MarkBaseCoreModuleRegistered(module.Name);
+                    Console.WriteLine($"[BaseCore] 已自动装配可选模块：{module.Name}（宿主无需显式调用 Add 方法）。");
+                }
+            }
         }
 
         /// <summary>
@@ -417,6 +566,17 @@ namespace BaseCore.Core.Ex
                 var rateLimitConfig = builder.Configuration.GetSection("IpRateLimiting");
                 builder.Services.Configure<IpRateLimitOptions>(rateLimitConfig);
 
+                // 1.1 2026-11：限流计数键也带应用前缀。限流包的计数键是
+                //     base64(SHA1($"{RateLimitCounterPrefix}_{IP}_{周期}[_{端点}]"))，同一台服务器上
+                //     多个应用共用一个 Redis 时，默认前缀会让两个应用的匿名调用互相吃掉配额。
+                builder.Services.PostConfigure<IpRateLimitOptions>(options =>
+                {
+                    if (AppKeyScope.Enabled)
+                    {
+                        options.RateLimitCounterPrefix = AppKeyScope.Scope(options.RateLimitCounterPrefix);
+                    }
+                });
+
                 // 2. 🔑 关键：注册 IRateLimitConfiguration（必须在 Redis 限流之前）
                 builder.Services.AddSingleton<IRateLimitConfiguration, RateLimitConfiguration>();
 
@@ -455,7 +615,14 @@ namespace BaseCore.Core.Ex
             builder.Services.AddStackExchangeRedisCache(options =>
             {
                 options.Configuration = redisConnectionString;
-                //options.InstanceName = "RateLimit_";
+
+                // 2026-11：应用级命名空间。同一台服务器上多个引用 BaseCore 的应用连同一个 Redis 时，
+                // 没有前缀就会共用会话/设备索引/刷新令牌黑名单等键（表现为「A 应用登录把 B 应用踢下线」）。
+                // 前缀来自配置 AppCode（或 BaseCore:AppCode）；留空 = 保持旧行为，不做隔离。
+                if (AppKeyScope.Enabled)
+                {
+                    options.InstanceName = AppKeyScope.Prefix;
+                }
             });
 
             return builder;

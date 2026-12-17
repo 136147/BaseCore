@@ -37,6 +37,13 @@ public sealed class PrintHostOptions
     /// <summary>BaseCore 站点地址（打印模板/任务接口都在它上面）。</summary>
     public string BaseCoreBaseUrl { get; set; } = "http://127.0.0.1:5199";
 
+    /// <summary>
+    /// 发给浏览器的 BaseCore 站点地址（退出登录、登录页跳转用）。留空 = 按请求现算（同站/反代前缀形态都不用配）；
+    /// 只有「本服务拆成独立端口/独立域名对外、请求里读不出主应用站点」时才写死，如 <c>http://ywz136147.top</c>。
+    /// </summary>
+    /// <remarks>与 <see cref="BaseCoreBaseUrl"/> 分工：那个是**进程内 HTTP 调用**用的（保持回环最快），这个是**浏览器跳转**用的。</remarks>
+    public string? BrowserBaseUrl { get; set; }
+
     /// <summary>JWT 公钥文件（相对程序目录；由 BaseCore 发布时一起拷过来）。</summary>
     public string JwtFile { get; set; } = "jwt.json";
 

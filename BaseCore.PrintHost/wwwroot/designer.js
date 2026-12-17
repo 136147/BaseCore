@@ -229,7 +229,7 @@
         window.close();
         setTimeout(function () {
             if (!window.closed) {
-                window.location.href = '/print';
+                window.location.href = 'list';
             }
         }, 150);
     }
@@ -3583,7 +3583,7 @@
         }
 
         el('designSaveBtn').disabled = true;
-        return apiPost('/api/print/templates/save', body).then(function () {
+        return apiPost('api/print/templates/save', body).then(function () {
             toast('模板已保存。');
             state.dirty = false;
             // 新建保存成功后地址上不再保留 new=1：刷新页面按已有模板载入，而不是又生成一张空白纸
@@ -3602,7 +3602,7 @@
     }
 
     function loadTemplateByCode(code) {
-        return apiPost('/api/print/templates/payload', { code: code }).then(function (result) {
+        return apiPost('api/print/templates/payload', { code: code }).then(function (result) {
             var payload = result.template || {};
             var doc;
             try {
@@ -3909,7 +3909,7 @@
             // 走自己的确认弹窗，别直接跳走把改动丢了
             back.addEventListener('click', function (event) {
                 event.preventDefault();
-                requestLeave(function () { window.location.href = back.getAttribute('href') || '/print'; });
+                requestLeave(function () { window.location.href = back.getAttribute('href') || 'list'; });
             });
         }
         var exitBtn = el('designExitBtn');

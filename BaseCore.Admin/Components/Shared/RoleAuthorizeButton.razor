@@ -161,6 +161,7 @@
         var result = await Api.PostAsync<AuthorizeData>($"/api/{Controller}/AuthorizeMenus",
             new Dictionary<string, object?> { ["id"] = _roleId });
 
+        await UiWait.AfterResponseAsync();
         _loading = false;
 
         if (!result.Succeeded || result.Data is null)

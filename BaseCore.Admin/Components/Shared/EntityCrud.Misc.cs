@@ -107,12 +107,24 @@ public partial class EntityCrud
         }
     }
 
-    /// <summary>当前生效的每页条数：用户选过就用用户的，否则用页面参数</summary>
-    private int EffectivePageSize => _userPageSize is > 0 ? _userPageSize!.Value : PageSize;
+    /// <summary>组件自身的默认每页条数（页面没显式传值时的值，也是「未指定」的判定依据）</summary>
+    private const int DefaultPageSize = 15;
 
-    /// <summary>下拉里要展示的每页条数（页面默认值不在 10/15/30/100/200 里时也补进去）</summary>
+    /// <summary>
+    /// 当前生效的每页条数：用户在格子右上角选过就用它；否则用页面显式指定的值；
+    /// 页面没指定（保持组件默认 15）时退到「个人设置 → 列表默认分页大小」。
+    /// </summary>
+    private int EffectivePageSize => _userPageSize is > 0
+        ? _userPageSize!.Value
+        : PageSize > 0 && PageSize != DefaultPageSize
+            ? PageSize
+            : BaseCore.Admin.Infrastructure.UiUserPrefs.PageSize;
+
+    /// <summary>下拉里要展示的每页条数（生效值不在 10/15/30/100/200 里时也补进去）</summary>
     private IEnumerable<int> PageSizeOptions()
-        => PageSizeChoices.Contains(PageSize) ? PageSizeChoices : PageSizeChoices.Append(PageSize).OrderBy(x => x);
+        => PageSizeChoices.Contains(EffectivePageSize)
+            ? PageSizeChoices
+            : PageSizeChoices.Append(EffectivePageSize).OrderBy(x => x);
 
     /// <summary>切换每页条数：回到第一页重查，并把选择记进用户偏好</summary>
     private async Task OnPageSizeChangedAsync(ChangeEventArgs args)
@@ -389,12 +401,11 @@ public partial class EntityCrud
         _firstQueryDone = true;
         _jumpText = _pageIndex.ToString(System.Globalization.CultureInfo.InvariantCulture);
         _restoredFromTabCache = true;
-        // 等待层初值是「盖着」（首帧不能先闪一下空表），平时靠 LoadAsync 尾部的 HoldBusyOverlayAsync 撤。
+        // 等待层初值是「盖着」（首帧不能先闪一下空表），平时靠 LoadAsync 返回时与数据同帧一起撤。
         // 这里整份还原后不会再走 LoadAsync，必须自己收掉，否则页面会一直显示「正在查询」。
-        // 序号也要往前走一格，让之前那次还在停留的收尾直接作废。
-        _overlaySeq++;
         _busyOverlay = false;
         _loading = false;
+        PruneBatchSelection();
     }
 
     /// <summary>
@@ -696,6 +707,7 @@ public partial class EntityCrud
             _rowsFromCache = true;
             // 行是从会话缓存直接渲染回来的：对界面来说「数据已到」，操作列可以一起出现
             _firstQueryDone = true;
+            PruneBatchSelection();
             // 缓存还原不经过 LoadAsync，选中行要在这里补回来（主子结构切页签/刷新后子表才不空）
             await RestoreSelectionAsync();
             return true;
@@ -803,11 +815,14 @@ public partial class EntityCrud
         _loading = true;
         // 这次是真的去请求接口，行不再是缓存来的
         _rowsFromCache = false;
-        // 盖等待层 + 领一个收尾序号：这次查询结束后的停留由这个序号负责，
-        // 期间若又发起新查询，新的序号会让旧的收尾直接放弃。
+        // 盖等待层：接口在途期间盖着，返回后再等 200ms（见下方 Task.Delay 注释）才赋值，
+        // 赋值与撤等待层在同一个渲染批次里落地。
         _busyOverlay = true;
-        var overlaySeq = ++_overlaySeq;
         _error = null;
+        // 立刻把等待层渲染出去：事件处理器只在「开头」和「整个 Task 结束」时自动重渲染，
+        // 中间一直 await 不会刷新——不在这里主动 StateHasChanged，查询/重置/刷新/翻页这些
+        // 重新查询时等待框根本不会出现在屏幕上（首次加载是 _loading 初值 true，所以看得到）。
+        StateHasChanged();
 
         var filters = new List<object>();
 
@@ -887,6 +902,11 @@ public partial class EntityCrud
             _error = $"加载列表失败：{ex.Message}";
         }
 
+        // 数据回来后先等 200ms 再往网格里赋值：接口太快时等待层（「正在查询」）一闪而过甚至根本来不及渲染，
+        // 界面看起来像没在加载。等这 200ms 期间 _busyOverlay 保持 true，等待框稳定可见；
+        // 到点后再一次性赋值并撤掉等待层（下面收尾处与数据行同一个渲染批次落地）。
+        await Task.Delay(200);
+
         if (result?.Succeeded == true && result.Data is not null)
         {
             _rows.Clear();
@@ -895,6 +915,7 @@ public partial class EntityCrud
             _totalPages = result.Data.TotalPages;
             // 数据换了一批：版本号 +1，让行内按钮组件按新数据重建（见 _dataVersion 注释）
             _dataVersion++;
+            PruneBatchSelection();
 
             // 记住这次的查询条件：刷新页面 / 切换页签回来时恢复，避免数据“看起来没刷新”
             await PersistQueryStateAsync();
@@ -924,21 +945,21 @@ public partial class EntityCrud
             _rows.Clear();
             _totalCount = 0;
             _totalPages = 0;
+            PruneBatchSelection();
             // 失败原因由 UiApiClient 统一弹「接口报错」对话框（固定宽度、带消息ID），这里不再弹气泡
         }
 
         _loading = false;
+        // 等待层和数据行在同一个渲染批次里一起撤：这里统一渲染一次，数据与新状态同帧落地，
+        // 不会再有「表格已按新数据撑出横/纵滚动条、数据却还被等待层盖着」的停留帧；
+        // 外部调用的 RefreshAsync 不走事件处理器自动渲染，也必须靠这一次。
+        _busyOverlay = false;
         // 接口回来了（成功、失败都算「已返回」）：操作列从下一帧起跟数据一起显示
         _firstQueryDone = true;
         // 页码可能被夹紧或复位（筛选、删除末行、恢复查询条件），输入框跟着当前页走，
         // 否则用户会看到“显示第 3 页、输入框还写着 7”
         _jumpText = _pageIndex.ToString(System.Globalization.CultureInfo.InvariantCulture);
-
-        // 数据落地了：这里**不能** await 停留（见 HoldBusyOverlayAsync）。
-        // 一旦 await，事件处理器要到 500ms 后才返回，Blazor 只在处理器结束时补一次渲染，
-        // 于是「数据行 + 等待层」这一帧根本渲染不出来，用户看到的是等待层和数据同时消失（实测停留 0ms）。
-        // 不 await 的话本次处理器立刻返回 → 先渲染「数据已出、等待层还盖着」→ 500ms 后单独收层。
-        _ = HoldBusyOverlayAsync(overlaySeq);
+        StateHasChanged();
     }
 
     /// <summary>
@@ -1600,6 +1621,7 @@ public partial class EntityCrud
         }
         finally
         {
+            await UiWait.AfterResponseAsync();
             _recycleLoading = false;
         }
 

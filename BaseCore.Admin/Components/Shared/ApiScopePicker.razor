@@ -119,7 +119,7 @@
             }
             @foreach (var scope in Selected.OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
             {
-                <span class="bc-scope-chip" data-scope-picked="@scope" @onclick="() => RemoveAsync(scope)"
+                <span class="bc-scope-chip" data-scope-picked="@scope" data-bc-clickable @onclick="() => RemoveAsync(scope)"
                       title="点击取消这一条">@scope <span class="bc-scope-chip-x">×</span></span>
             }
         }
@@ -166,6 +166,7 @@
     private async Task LoadAsync()
     {
         var result = await Api.PostAsync<List<SysApiScopeGroupDto>>($"/api/{Controller}/Apis", new Dictionary<string, object?>());
+        await UiWait.AfterResponseAsync();
         if (result.Succeeded && result.Data is not null)
         {
             _groups = result.Data;

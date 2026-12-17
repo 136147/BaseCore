@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using BaseCore.Shared;
 
 namespace BaseCore.PrintHost.Web;
 
@@ -49,14 +50,16 @@ public static class PrintHostEndpoints
     /// <remarks>Blazor 页面（<c>/print</c>、<c>/design</c>）由 <c>Program</c> 里的 <c>MapRazorComponent</c> 注册。</remarks>
     public static void MapPrintHostEndpoints(this WebApplication app)
     {
-        app.MapGet("/", (IHostEnvironment env, IOptions<PrintHostOptions> options) =>
-            Results.Content(LoadPage(env, "login.html", options.Value), "text/html; charset=utf-8"));
+        app.MapGet("/", (IHostEnvironment env, IOptions<PrintHostOptions> options, HttpContext context) =>
+            Results.Content(LoadPage(env, "login.html", options.Value, context), "text/html; charset=utf-8"));
 
-        app.MapGet("/login", (IHostEnvironment env, IOptions<PrintHostOptions> options) =>
-            Results.Content(LoadPage(env, "login.html", options.Value), "text/html; charset=utf-8"));
+        app.MapGet("/login", (IHostEnvironment env, IOptions<PrintHostOptions> options, HttpContext context) =>
+            Results.Content(LoadPage(env, "login.html", options.Value, context), "text/html; charset=utf-8"));
 
-        // /print 与 /design 由 Blazor 组件页提供（Components/Pages/Print.razor、Design.razor，
-        // 在 Program 里由 MapRazorComponents 注册），这里不再挂静态 HTML 的 MapGet。
+        // 列表页（Blazor 组件页 /list）由 Program 里的 MapRazorComponents 注册；这里只留旧地址兼容：
+        // 统一入口前列表页的地址是 /print（子应用下等于 /print/print），老书签/收藏跳回 /print/list。
+        app.MapGet("/print", (HttpContext context) =>
+            Results.Redirect(ListPath(context) + context.Request.QueryString, permanent: false));
 
         app.MapGet("/health", () => Results.Json(new { ok = true, service = "BaseCore.PrintHost", time = DateTimeOffset.Now }));
 
@@ -173,7 +176,7 @@ public static class PrintHostEndpoints
         {
             ok = true,
             message = "登录成功",
-            redirect = "/print",
+            redirect = ListPath(context),
             tenantId = identity.TenantId,
             userName = identity.UserName
         });
@@ -228,7 +231,7 @@ public static class PrintHostEndpoints
             ok = true,
             tenantId = identity.TenantId,
             userName = identity.UserName,
-            redirect = "/print"
+            redirect = ListPath(context)
         });
     }
 
@@ -250,6 +253,7 @@ public static class PrintHostEndpoints
         CancellationToken cancellationToken)
     {
         var token = cookie.Read(context);
+        var isPlatformUser = false;
         if (!string.IsNullOrWhiteSpace(token))
         {
             var path = "/api/Auth/Logout";
@@ -257,6 +261,7 @@ public static class PrintHostEndpoints
             if (validation.Ok && PrintHostJwtValidator.IsPlatformUser(validation.Principal))
             {
                 path = "/api/PlatAuth/Logout";
+                isPlatformUser = true;
             }
 
             // 通知失败也要把本地 Cookie 清掉：否则用户以为没退出去；BaseCore 侧下次清理会兜底。
@@ -271,7 +276,17 @@ public static class PrintHostEndpoints
         // 后台的 Cookie 与界面会话还在，留在应用的登录页会被「应用编码直进」立刻签回来。
         // 所以把浏览器领回后台的 GET /admin/logout——它会退掉统一会话，再停在统一登录页
         // （带 ?app=printhost，重新登录后还是回到打印服务主页）。
-        var redirect = ResolveBaseCoreUrl(options.Value) + "/admin/logout?app=printhost";
+        // 地址按「用户是从哪个途径进来的」算（2026-11-28）：同源时给站内相对路径 /admin/logout，
+        // 只有配置真的指向另一个域名时才用配置的绝对地址。以前这里直接拼配置里的 BaseCoreBaseUrl，
+        // 部署侧写的是 http://127.0.0.1:8888，于是从域名/局域网地址进来的人一退出就落到了本机回环地址。
+        //
+        // &plat=1（2026-11-28 修「平台管理员退出后落到租户登录页」）：上面的 PlatAuth/Auth Logout 已经把
+        // 统一会话删掉了（登录缓存与界面会话都没了），等浏览器导航到 /admin/logout 时身份已经读不出来，
+        // 那边只能按「未认证」退回租户登录页。平台身份只有这里还知道（令牌还没释放），所以显式带过去；
+        // 租户用户不带，仍按默认落 /admin/login。
+        var redirect = BrowserBaseCoreUrl(context, options.Value)
+            + "/admin/logout?app=printhost"
+            + (isPlatformUser ? "&plat=1" : string.Empty);
         return Results.Json(new { ok = true, message = "已退出登录", redirect });
     }
 
@@ -746,7 +761,7 @@ public static class PrintHostEndpoints
             workTenant = PrintCoreProxy.ResolveWorkTenant(context),
             userName = identity.UserName,
             crossTenant = identity.CrossTenant,
-            baseUrl = ResolveBaseCoreUrl(options.Value),
+            baseUrl = BrowserBaseCoreUrl(context, options.Value),
             pollSeconds = options.Value.PollSeconds is > 0 and <= 300 ? options.Value.PollSeconds : 5,
             pendingBatchSize = options.Value.PendingBatchSize is > 0 and <= 100 ? options.Value.PendingBatchSize : 20,
             // false = 不弹预览界面，取到模板正文后直接调起浏览器打印（见 print-page.js 的 renderAndMaybePrint）
@@ -1025,8 +1040,21 @@ public static class PrintHostEndpoints
         return value is { ValueKind: JsonValueKind.String } ? value.Value.GetString() : null;
     }
 
-    /// <summary>读 <c>Pages/&lt;file&gt;</c>，并把 <c>{{BASECORE_BASE_URL}}</c> 换成真实地址。</summary>
-    internal static string LoadPage(IHostEnvironment environment, string fileName, PrintHostOptions options)
+    /// <summary>
+    /// 登录/建会话后要跳的列表页地址：固定形态是 <c>{PathBase}/list</c>。
+    /// 独立运行 PathBase=/print 时得到 /print/list；IIS 子应用同样；显式根挂载时得到 /list。
+    /// </summary>
+    private static string ListPath(HttpContext context) => $"{context.Request.PathBase}/list";
+
+    /// <summary>
+    /// 读 <c>Pages/&lt;file&gt;</c>，并把 <c>{{BASECORE_BASE_URL}}</c> 换成浏览器能用的 BaseCore 地址。
+    /// </summary>
+    /// <remarks>
+    /// 这里必须按「浏览器从哪个地址进来」算，不能用配置原值：配置里的 <c>BaseCoreBaseUrl</c> 是给服务端
+    /// 进程内调用（登录代理、会话校验）用的绝对地址，部署侧通常写 <c>http://127.0.0.1:8888</c>。
+    /// 原样塞进页面后，用户从域名/局域网地址进来，点「登录」或「退出」就被浏览器带去本机回环地址。
+    /// </remarks>
+    internal static string LoadPage(IHostEnvironment environment, string fileName, PrintHostOptions options, HttpContext context)
     {
         var root = environment.ContentRootPath ?? AppContext.BaseDirectory;
         var path = Path.Combine(root, "Pages", fileName);
@@ -1039,6 +1067,30 @@ public static class PrintHostEndpoints
         }
 
         var html = File.ReadAllText(path, Encoding.UTF8);
-        return html.Replace("{{BASECORE_BASE_URL}}", ResolveBaseCoreUrl(options), StringComparison.Ordinal);
+        return html.Replace("{{BASECORE_BASE_URL}}", BrowserBaseCoreUrl(context, options), StringComparison.Ordinal);
     }
+
+    /// <summary>
+    /// 发给浏览器的 BaseCore 站点基地址（可能是空串 = 当前站点根）：同源相对优先，回环配置不往浏览器送。
+    /// </summary>
+    /// <remarks>
+    /// 判定逻辑在 <see cref="SideHostPaths.BrowserBase"/>，与 JobHost / ReportHost 共用一份：
+    /// 配置 origin 与当前请求同源、或配置写的是本机回环而请求不是，都返回站内根路径；
+    /// 只有配置真的指向另一个域名（打印服务独占一个地址、BaseCore 在别处）时才用配置的绝对地址。
+    /// <para>
+    /// <c>PrintHost:BrowserBaseUrl</c> 是部署侧逃生口：打印服务拆成独立端口/独立域名对外、请求里读不出主应用站点时写死它，
+    /// 留空则完全按请求现算（同站子应用、反代前缀都不用配）。
+    /// </para>
+    /// </remarks>
+    private static string BrowserBaseCoreUrl(HttpContext context, PrintHostOptions options)
+        => SideHostPaths.BrowserBase(
+            options.BaseCoreBaseUrl,
+            DefaultBaseCoreUrl,
+            context.Request.Scheme,
+            context.Request.Host.Value,
+            context.Request.PathBase.Value,
+            options.BrowserBaseUrl);
+
+    /// <summary>配置没写 BaseCore 地址时的兜底（独立开发形态）。</summary>
+    private const string DefaultBaseCoreUrl = "http://127.0.0.1:5199";
 }

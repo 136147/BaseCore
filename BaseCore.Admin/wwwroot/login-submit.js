@@ -75,6 +75,12 @@
 
     // 只换验证码图片与隐藏的 captchaId，其他输入一律不动
     function refreshCaptcha() {
+        var row = document.querySelector('.bc-captcha-row');
+        if (row) {
+            row.classList.add('is-busy');
+            row.setAttribute('aria-busy', 'true');
+        }
+
         return fetch('/admin/api/captcha', {
             method: 'GET',
             credentials: 'same-origin',
@@ -103,7 +109,61 @@
             }
         }).catch(function () {
             // 换图失败不影响用户继续输入：服务端会给出“验证码已过期”的提示
+        }).then(function () {
+            if (row) {
+                row.classList.remove('is-busy');
+                row.removeAttribute('aria-busy');
+            }
         });
+    }
+
+    // 登录提交等待态：整张表单盖一层“正在登录…”遮罩，按钮文案切“登录中…”并禁用可见输入。
+    // 表单数据必须在禁用前先 FormData(form) 取好，否则被禁用的控件不会进 FormData（隐藏域也要保留）。
+    function setSubmitting(form, on) {
+        var mask = form.querySelector('[data-login-mask="submit"]');
+        if (on) {
+            if (!mask) {
+                mask = document.createElement('div');
+                mask.className = 'bc-login-mask';
+                mask.setAttribute('data-login-mask', 'submit');
+                mask.setAttribute('role', 'status');
+                mask.setAttribute('aria-live', 'polite');
+                mask.innerHTML = '<span class="bc-busy-dots" aria-hidden="true"><i></i><i></i><i></i></span>'
+                    + '<span>正在登录…</span>';
+                form.appendChild(mask);
+            }
+            mask.hidden = false;
+        } else if (mask) {
+            mask.hidden = true;
+        }
+
+        var button = form.querySelector('button[type="submit"]');
+        if (button) {
+            if (on) {
+                if (!button.dataset.bcOriginalText) {
+                    button.dataset.bcOriginalText = button.textContent || '登录';
+                }
+                button.textContent = '登录中…';
+                button.disabled = true;
+                if (window.bcBusy) {
+                    window.bcBusy.begin(button);
+                }
+            } else {
+                if (button.dataset.bcOriginalText) {
+                    button.textContent = button.dataset.bcOriginalText;
+                    delete button.dataset.bcOriginalText;
+                }
+                button.disabled = false;
+                if (window.bcBusy) {
+                    window.bcBusy.end(button);
+                }
+            }
+        }
+
+        var fields = form.querySelectorAll('input:not([type="hidden"]), select, textarea');
+        for (var i = 0; i < fields.length; i++) {
+            fields[i].disabled = !!on;
+        }
     }
 
     function hook() {
@@ -116,33 +176,35 @@
         form.addEventListener('submit', function (event) {
             event.preventDefault();
 
-            var button = form.querySelector('button[type="submit"]');
-            if (button) {
-                button.disabled = true;
-            }
+            // 先取表单数据，再进入等待态（setSubmitting 会禁用可见控件）
+            var body = new FormData(form);
+            setSubmitting(form, true);
+            var navigating = false;
 
             fetch(form.getAttribute('action') || '/admin/api/login', {
                 method: 'POST',
-                body: new FormData(form),
+                body: body,
                 credentials: 'same-origin',
                 headers: { 'X-Requested-With': 'fetch' }
             }).then(function (response) {
                 return response.json();
             }).then(function (data) {
                 if (data && data.succeeded) {
+                    navigating = true;
                     window.location.href = data.redirect || '/admin/home';
                     return;
                 }
 
                 showError((data && data.message) || '登录失败。');
                 // 密码错、验证码错都换一张图：验证码是一次性的，输错就已失效
-                refreshCaptcha();
+                return refreshCaptcha();
             }).catch(function () {
                 showError('网络异常，请重试。');
-                refreshCaptcha();
+                return refreshCaptcha();
             }).then(function () {
-                if (button) {
-                    button.disabled = false;
+                // 成功时页面正在跳走，保持等待态直到离开；失败时恢复正常输入
+                if (!navigating) {
+                    setSubmitting(form, false);
                 }
             });
         });
@@ -227,15 +289,39 @@
         });
     }
 
+    // 租户登录页的表单要等首轮配置接口返回后才由 Blazor 渲染出来，
+    // 固定几次 setTimeout 可能赶在表单出现之前就全部错过，所以用 MutationObserver 盯着 DOM：
+    // 表单（或 Blazor 增强导航后的新表单）一出现就立刻挂提交监听并启动会话探活。
+    function watchForForm() {
+        showServerError();
+        if (!document.querySelector('[data-login-form]')) {
+            return;
+        }
+
+        hook();
+        startSessionProbe();
+    }
+
     window.bcLoginSubmit = { hook: hook, refreshCaptcha: refreshCaptcha, probe: startSessionProbe };
 
-    document.addEventListener('DOMContentLoaded', showServerError);
-    document.addEventListener('DOMContentLoaded', hook);
-    document.addEventListener('DOMContentLoaded', startSessionProbe);
-    // Blazor 增强导航后 DOM 会被替换：多挂几次，代价可忽略（已挂过会直接返回）
-    window.setTimeout(showServerError, 100);
-    window.setTimeout(hook, 200);
-    window.setTimeout(hook, 1000);
-    window.setTimeout(startSessionProbe, 300);
-    window.setTimeout(startSessionProbe, 1200);
+    function startWatching() {
+        watchForForm();
+        window.setTimeout(watchForForm, 100);
+        window.setTimeout(watchForForm, 200);
+        window.setTimeout(watchForForm, 1000);
+        window.setTimeout(watchForForm, 1200);
+
+        if (typeof MutationObserver === 'undefined' || !document.body) {
+            return;
+        }
+
+        // Blazor 增强导航后 DOM 会被替换：重新挂载已挂过的表单不会重复监听（dataset 标记拦截）
+        var observer = new MutationObserver(watchForForm);
+        observer.observe(document.body, { childList: true, subtree: true });
+    }
+
+    document.addEventListener('DOMContentLoaded', startWatching);
+    if (document.readyState !== 'loading') {
+        startWatching();
+    }
 })();

@@ -1342,6 +1342,20 @@ namespace BaseCore
         protected virtual bool AllowTenantColumnUpdate => false;
 
         /// <summary>
+        /// 新增时是否强制落「全局行」（<c>TenantId</c> 为空串）
+        /// </summary>
+        /// <remarks>
+        /// 默认 <c>false</c>。为 <c>true</c> 时 <see cref="InitAdd"/> 直接写空串，既不看平台身份，
+        /// 也不看 <c>X-Act-Tenant</c> —— 用于「平台维护一份、所有租户按表直接读」的公共主数据
+        /// （数据库过滤器放行 <c>TenantId</c> 为 NULL / 空串的行，所以租户自然能读到）。
+        /// <para>
+        /// 与 <see cref="AllowTenantColumnOnAdd"/> 互斥：本开关优先级更高。
+        /// 业务数据（订单、医案、患者）绝对不要打开，否则等于把数据广播给所有租户。
+        /// </para>
+        /// </remarks>
+        protected virtual bool GlobalRowOnAdd => false;
+
+        /// <summary>
         /// 新增时是否允许服务层自行指定归属租户
         /// </summary>
         /// <remarks>
@@ -1373,7 +1387,14 @@ namespace BaseCore
             var ctxTenantId = string.IsNullOrWhiteSpace(HttpContextHelper.DataTenantId)
                 ? UserContextService.TenantId
                 : HttpContextHelper.DataTenantId;
-            if (AllowTenantColumnOnAdd)
+            if (GlobalRowOnAdd)
+            {
+                // 公共主数据（GlobalRowOnAdd=true）：平台维护一份、所有租户按表直接读。
+                // 归属恒写空串，既不被平台身份的 PLATFORM 覆盖，也不被 X-Act-Tenant 的模板租户覆盖；
+                // 数据库过滤器放行 TenantId 为 NULL/空串的行，所以租户能读到同一份数据。
+                result.TenantId = string.Empty;
+            }
+            else if (AllowTenantColumnOnAdd)
             {
                 if (string.IsNullOrWhiteSpace(result.TenantId) && !string.IsNullOrWhiteSpace(ctxTenantId))
                 {

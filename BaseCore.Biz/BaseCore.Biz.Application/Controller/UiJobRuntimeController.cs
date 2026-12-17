@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using BaseCore.DBCore.ViewModel;
+using BaseCore.Shared;
 using Furion.FriendlyException;
 
 namespace BaseCore.Biz.Application.Controller
@@ -83,7 +84,13 @@ namespace BaseCore.Biz.Application.Controller
         /// </summary>
         private static async Task<HostInvokeResult?> TryInvokeAsync(string path, object payload)
         {
-            var baseUrl = (App.Configuration["JobHost:PublicUrl"] ?? string.Empty).Trim();
+            // 进程内调用调度服务的运行时接口：路径 = 对外基址（含固定段 /job）+ 服务内部路由。
+            // PublicUrl 在 IIS 部署里是公网域名，走公网回环也行；BaseCore 与它同机时也可以把 PublicUrl 配内网地址。
+            var baseUrl = SideHostPaths.PublicBase(
+                App.Configuration,
+                SideHostPaths.JobSection,
+                SideHostPaths.Job,
+                SideHostPaths.JobDefaultOrigin);
             if (string.IsNullOrWhiteSpace(baseUrl))
             {
                 return null;

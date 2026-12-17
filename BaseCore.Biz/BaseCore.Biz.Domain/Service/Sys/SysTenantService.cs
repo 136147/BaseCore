@@ -188,6 +188,12 @@ namespace BaseCore.Biz.Domain
                 {
                     return (false, "区域编码只能由平台管理员修改！");
                 }
+
+                if (!string.IsNullOrWhiteSpace(data.MaterialIndustryCode)
+                    && !string.Equals(data.MaterialIndustryCode, existing.MaterialIndustryCode, StringComparison.OrdinalIgnoreCase))
+                {
+                    return (false, "所属物料行业只能由平台管理员修改！");
+                }
             }
 
             var error = await NormalizeAsync(data, isAdd: false);
@@ -271,6 +277,31 @@ namespace BaseCore.Biz.Domain
             if (string.IsNullOrWhiteSpace(data.DbType))
             {
                 data.DbType = "PostgreSQL";
+            }
+
+            // 租户所属物料行业：存公共数据里的行业编码（PLAT_MATERIAL_INDUSTRY.CODE，统一大写）。
+            // 空 = 未指定（不按行业过滤）；选中时校验编码真实存在，且行业没被停用——
+            // 存一个查不到的编码，租户侧按行业过滤时只会得到空列表，排查成本比在保存时拦下来高得多。
+            // 「没装公共数据模块」的部署（老库 / 精简版）里行业表可能不存在，这时跳过校验，
+            // 不能因为一张可选模块的表不在就连租户都建不了。
+            data.MaterialIndustryCode = string.IsNullOrWhiteSpace(data.MaterialIndustryCode)
+                ? null
+                : data.MaterialIndustryCode.Trim().ToUpperInvariant();
+            if (data.MaterialIndustryCode is not null && Db.DbMaintenance.IsAnyTable("PLAT_MATERIAL_INDUSTRY", false))
+            {
+                var industry = await Db.Queryable<PlatMaterialIndustry>().NotDel()
+                    .Where(x => x.Code == data.MaterialIndustryCode)
+                    .Select(x => new { x.Name, x.IsEnabled })
+                    .FirstAsync();
+                if (industry is null)
+                {
+                    return $"物料行业 {data.MaterialIndustryCode} 不存在，请先在「公共数据 · 物料行业」里维护！";
+                }
+
+                if (!industry.IsEnabled)
+                {
+                    return $"物料行业「{industry.Name}」已停用，不能指定为租户行业！";
+                }
             }
 
             // 注意：租户表自己的 TenantId 列就是租户编码本身（DBInit 用 DefOrg 标记），保持两者一致

@@ -3,6 +3,7 @@ using System.Buffers.Text;
 using System.Security.Cryptography;
 using System.Text.Json;
 using BaseCore.DBCore.ViewModel;
+using BaseCore.Shared;
 using SqlSugar;
 using Yitter.IdGenerator;
 
@@ -27,9 +28,6 @@ public class SysReportShareService(ISqlSugarClient Db, ISysReportService Reports
 {
     /// <summary>令牌随机字节数（24 字节 → 32 个 url-safe 字符，够用且链接不长）</summary>
     private const int TokenBytes = 24;
-
-    /// <summary>没配 <c>ReportHost:PublicUrl</c> 时的默认站点地址（与 ReportHost 宿主默认端口一致）</summary>
-    private const string DefaultReportHostUrl = "http://127.0.0.1:5499";
 
     /// <summary>
     /// 取（没有就创建）报表的固定分享链接
@@ -425,14 +423,17 @@ public class SysReportShareService(ISqlSugarClient Db, ISysReportService Reports
     /// <summary>生成 url-safe 随机令牌</summary>
     private static string NewToken() => Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(TokenBytes));
 
-    /// <summary>分享地址 = 报表服务站点 + /s/{token}（站点取 ReportHost:PublicUrl，与发布菜单里的地址同一个口径）</summary>
+    /// <summary>
+    /// 分享地址 = 报表服务对外基址 + <c>/s/{token}</c>（基址取 <c>ReportHost:PublicUrl</c> 并补固定段
+    /// <c>/report</c>，与菜单、免登录桥同一个口径；<c>/s/{token}</c> 是服务内部路由）。
+    /// </summary>
     private static string BuildUrl(string token)
     {
-        var baseUrl = (App.Configuration["ReportHost:PublicUrl"] ?? string.Empty).Trim();
-        if (string.IsNullOrWhiteSpace(baseUrl))
-        {
-            baseUrl = DefaultReportHostUrl;
-        }
+        var baseUrl = SideHostPaths.PublicBase(
+            App.Configuration,
+            SideHostPaths.ReportSection,
+            SideHostPaths.Report,
+            SideHostPaths.ReportDefaultOrigin);
 
         return baseUrl.TrimEnd('/') + "/s/" + token;
     }
@@ -467,6 +468,7 @@ public class SysReportShareService(ISqlSugarClient Db, ISysReportService Reports
         LayoutMode = report.LayoutMode,
         ColumnDef = report.ColumnDef,
         CanvasDef = report.CanvasDef,
+        BackgroundDef = report.BackgroundDef,
         ChartDef = report.ChartDef,
         PageSize = report.PageSize
     };

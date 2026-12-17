@@ -41,6 +41,10 @@ namespace BaseCore
                 return Empty;
             }
 
+            // 2026-11：锁 Key 统一带应用前缀（AppKeyScope）。特性模板里的 Key 只有业务语义
+            // （如 NumberDls:{code}:{TenantId}），同机两个应用共库时会把对方的取号请求锁住。
+            lockKey = AppKeyScope.Scope(lockKey);
+
             var lockService = ServiceResolver.Get<DistributedLockService>()
                 ?? throw new InvalidOperationException("DistributedLockService 未注册（需调用 AddRedis()）");
             var database = lockService.RedisDb;

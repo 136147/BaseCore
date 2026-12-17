@@ -364,12 +364,164 @@
     pointer-events: none;
     --step: var(--rh-grid-step, 32px);
     background-image:
-        repeating-linear-gradient(to right, #eef2f7 0 1px, transparent 1px var(--step)),
-        repeating-linear-gradient(to bottom, #eef2f7 0 1px, transparent 1px var(--step));
+        repeating-linear-gradient(to right, rgba(148, 163, 184, .22) 0 1px, transparent 1px var(--step)),
+        repeating-linear-gradient(to bottom, rgba(148, 163, 184, .22) 0 1px, transparent 1px var(--step));
 }
 
 .rh-ds-gridbg.is-off {
     display: none;
+}
+
+/* 背景层：默认「浅色渐变 + 细网格」由这里给；换成上传图片 / 无背景时由 JS 写内联样式覆盖 */
+.rh-ds-bg {
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    background-color: #fff;
+}
+
+.rh-ds-bg.is-default {
+    background-color: #f5faff;
+    background-image:
+        radial-gradient(circle at 12% 8%, rgba(56, 189, 248, .30), transparent 46%),
+        radial-gradient(circle at 88% 4%, rgba(99, 102, 241, .26), transparent 48%),
+        radial-gradient(circle at 70% 96%, rgba(14, 165, 233, .20), transparent 52%),
+        repeating-linear-gradient(112deg, rgba(37, 99, 235, .055) 0 1px, transparent 1px 24px),
+        linear-gradient(135deg, #f7fbff 0%, #eaf2ff 46%, #dcebff 100%);
+}
+
+.rh-ds-bg.is-none {
+    background: transparent;
+}
+
+/* 画布设置弹窗里的背景区 */
+.rh-ds-bgset {
+    margin-top: 1rem;
+    padding-top: .8rem;
+    border-top: 1px dashed rgba(148, 163, 184, .45);
+}
+
+.rh-ds-bgset-title {
+    display: flex;
+    align-items: baseline;
+    gap: .5rem;
+    font-weight: 600;
+    margin-bottom: .5rem;
+}
+
+.rh-ds-bgpreview {
+    height: 96px;
+    border-radius: .5rem;
+    border: 1px solid rgba(148, 163, 184, .45);
+    margin-bottom: .5rem;
+    background-color: #f8fafc;
+    background-position: center center;
+    background-repeat: no-repeat;
+    background-size: cover;
+}
+
+.rh-ds-bgpreview.is-default {
+    background-color: #f5faff;
+    background-image:
+        radial-gradient(circle at 12% 8%, rgba(56, 189, 248, .30), transparent 46%),
+        radial-gradient(circle at 88% 4%, rgba(99, 102, 241, .26), transparent 48%),
+        radial-gradient(circle at 70% 96%, rgba(14, 165, 233, .20), transparent 52%),
+        repeating-linear-gradient(112deg, rgba(37, 99, 235, .055) 0 1px, transparent 1px 24px),
+        linear-gradient(135deg, #f7fbff 0%, #eaf2ff 46%, #dcebff 100%);
+}
+
+.rh-ds-bgpreview.is-none {
+    background-image: linear-gradient(45deg, #e2e8f0 25%, transparent 25%, transparent 75%, #e2e8f0 75%),
+        linear-gradient(45deg, #e2e8f0 25%, #f8fafc 25%, #f8fafc 75%, #e2e8f0 75%);
+    background-size: 16px 16px;
+    background-position: 0 0, 8px 8px;
+}
+
+.rh-ds-bgrow {
+    display: flex;
+    gap: .4rem;
+    margin-bottom: .5rem;
+}
+
+/* ───────── 全屏预览：与运行页一致的 1:1 排版 ───────── */
+body.rh-pv-open {
+    overflow: hidden;
+}
+
+.rh-pv-mask {
+    position: fixed;
+    inset: 0;
+    z-index: 3000;
+    display: flex;
+    flex-direction: column;
+    background: #0b1220;
+    color: #e5e7eb;
+}
+
+.rh-pv-head {
+    display: flex;
+    align-items: center;
+    gap: .8rem;
+    padding: .5rem .9rem;
+    border-bottom: 1px solid rgba(148, 163, 184, .28);
+    background: #111827;
+    flex: 0 0 auto;
+}
+
+.rh-pv-title {
+    font-size: .95rem;
+}
+
+.rh-pv-meta {
+    color: #94a3b8;
+    font-size: .78rem;
+}
+
+.rh-pv-spacer {
+    flex: 1 1 auto;
+}
+
+.rh-pv-scroll {
+    flex: 1 1 auto;
+    overflow: auto;
+    padding: 1.4rem;
+    display: flex;
+    justify-content: center;
+    align-items: flex-start;
+}
+
+.rh-pv-page {
+    position: relative;
+    flex: 0 0 auto;
+    background-color: #fff;
+    box-shadow: 0 10px 40px rgba(0, 0, 0, .45);
+    overflow: hidden;
+}
+
+/* 预览页默认背景（科技风浅色底）：与设计器舞台、运行页、大屏同一套；
+   预览是「运行时的样子」，所以这里不带网格 —— 网格只在设计舞台上出现（.rh-ds-gridbg）。 */
+.rh-pv-page.is-default {
+    background-color: #f5faff;
+    background-image:
+        radial-gradient(circle at 12% 8%, rgba(56, 189, 248, .30), transparent 46%),
+        radial-gradient(circle at 88% 4%, rgba(99, 102, 241, .26), transparent 48%),
+        radial-gradient(circle at 70% 96%, rgba(14, 165, 233, .20), transparent 52%),
+        repeating-linear-gradient(112deg, rgba(37, 99, 235, .055) 0 1px, transparent 1px 24px),
+        linear-gradient(135deg, #f7fbff 0%, #eaf2ff 46%, #dcebff 100%);
+}
+
+.rh-pv-item {
+    position: absolute;
+    overflow: hidden;
+}
+
+.rh-pv-hint {
+    flex: 0 0 auto;
+    padding: .45rem .9rem;
+    color: #94a3b8;
+    font-size: .78rem;
+    border-top: 1px solid rgba(148, 163, 184, .2);
 }
 
 /* 对齐参考线：拖拽时临时出现的吸附提示 */

@@ -57,6 +57,13 @@ public sealed class JobHostOptions
     /// <summary>登录页代理与「会话是否还有效」回问所用的 BaseCore 站点地址（<c>/api/auth/login</c>、<c>/api/Auth/Session</c> 所在站点）。</summary>
     public string BaseCoreBaseUrl { get; set; } = "http://127.0.0.1:5199";
 
+    /// <summary>
+    /// 发给浏览器的 BaseCore 站点地址（登录页跳转、退出登录用）。留空 = 按请求现算；只有「本服务拆成独立端口/独立域名对外、
+    /// 请求里读不出主应用站点」时才写死，如 <c>http://ywz136147.top</c>。
+    /// </summary>
+    /// <remarks>与 <see cref="BaseCoreBaseUrl"/> 分工：那个是**进程内 HTTP 调用**用的（保持回环最快），这个是**浏览器跳转**用的。</remarks>
+    public string? BrowserBaseUrl { get; set; }
+
     /// <summary>JWT 签名配置文件（相对程序目录，或绝对路径），默认 <c>jwt.json</c>。</summary>
     public string JwtFile { get; set; } = "jwt.json";
 

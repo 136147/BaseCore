@@ -34,6 +34,14 @@ namespace BaseCore.DBCore.Domain
         /// </remarks>
         public const string ReportHostAppCode = "reporthost";
 
+        /// <summary>文件服务的对象存储（MinIO，S3 兼容）在「应用配置」里的编码：改地址不用登服务器改 appsettings。</summary>
+        /// <remarks>
+        /// 它不是「前端应用」、也没有菜单挂在它下面：这一行只是把 MinIO 的访问地址放进后台「应用配置」页面。
+        /// 文件服务读地址时「库优先、appsettings 的 <c>FileStorage:Minio:Endpoint</c> 兜底」
+        /// （见 <c>MinioEndpointResolver</c>）；库里的行删掉/停用就自动回落配置。
+        /// </remarks>
+        public const string MinioAppCode = "minio";
+
         /// <summary>平台内置角色默认菜单（按角色编码）</summary>
         /// <remarks>
         /// <para>
@@ -68,7 +76,7 @@ namespace BaseCore.DBCore.Domain
                     "plat_log", "plat_operation_log", "plat_api_log", "plat_ops_job_log", "plat_msg_log",
                     "plat_number_log",
                     // 运维管理（只读视角）
-                    "plat_ops", "plat_ops_job", "plat_ops_online", "plat_ops_file",
+                    "plat_ops", "plat_ops_job", "plat_ops_online", "plat_ops_file", "plat_ops_print",
                     // 基础数据 9 个页签（模板租户数据，只读）
                     "plat_basedata", "plat_basedata_config", "plat_basedata_tenant_config",
                     "plat_basedata_param", "plat_basedata_import", "plat_basedata_menu",
@@ -84,6 +92,8 @@ namespace BaseCore.DBCore.Domain
                     // 日志与运维：只有查询 / 查看，不给删除、不给强制下线
                     "plat_operation_log:list", "plat_api_access_log:list",
                     "plat_job:list", "plat_job_log:list", "ui_online_user:list", "file:list",
+                    // 平台「运维管理 → 打印模板」：跨租户只读（设计与复制属于写动作，审计员不给）
+                    "sys_print_template:list",
                     // 平台自己的流水号：规则只看，日志只看（删除留给超管）
                     "plat_number_rule:list", "plat_number_log:list",
                     // 基础数据：每个页签的「查询」（含页面的数据来源：数据字典左树、导入配置明细网格）
@@ -106,8 +116,9 @@ namespace BaseCore.DBCore.Domain
                     "plat_basedata_role", "plat_basedata_number", "plat_basedata_app", "plat_bd_org",
                     // 平台配置（品牌 / 垃圾站）、平台应用配置、联表演示、平台自己的流水号规则
                     "plat_sys", "plat_config", "plat_app", "plat_join_demo", "plat_number_rule",
-                    // 运维管理（定时任务 / 在线用户 / 文件管理）
+                    // 运维管理（定时任务 / 在线用户 / 文件管理 / 打印模板）
                     "plat_ops", "plat_ops_job", "plat_ops_job_log", "plat_ops_online", "plat_ops_file",
+                    "plat_ops_print",
                     // 日志管理（只读）
                     "plat_log", "plat_operation_log", "plat_api_log", "plat_msg_log", "plat_number_log",
                     // 消息中心（模板 / 订阅 / 发送日志维护）
@@ -118,6 +129,9 @@ namespace BaseCore.DBCore.Domain
                     // 租户全生命周期
                     "plat_tenant:list", "plat_tenant:add", "plat_tenant:upd", "plat_tenant:del",
                     "plat_tenant:audit", "plat_tenant:reject", "plat_tenant:disable", "plat_tenant:enable", "plat_tenant:expire",
+                    // 开通租户时要选「所属物料行业」，表单的行业下拉会调公共数据的行业列表接口；
+                    // 只给查询、不给公共数据维护权限（那是超管的活）。审计员不建租户，不需要这个码。
+                    "plat_material_industry:list",
                     // 基础数据（模板租户）：系统配置 / 租户配置 / 数据字典 / 导入配置 / 租户菜单 / 租户角色 / 流水号 / 组织
                     "sys_config:list", "sys_config:add", "sys_config:upd", "sys_config:del",
                     "sys_tenant_config:list", "sys_tenant_config:upd",
@@ -150,6 +164,9 @@ namespace BaseCore.DBCore.Domain
                     "plat_job:list", "plat_job_log:list",
                     "ui_online_user:list", "ui_online_user:kick",
                     "file:list", "file:upload", "file:del",
+                    // 打印模板（跨租户）：设计与复制属于运维动作，运营人员可维护
+                    "sys_print_template:list", "sys_print_template:add",
+                    "sys_print_template:upd", "sys_print_template:del",
                     "plat_operation_log:list", "plat_api_access_log:list",
                     // 消息中心：模板 / 渠道 / 订阅维护 + 发送日志（含重试）
                     "ui_message_template:list", "ui_message_template:add", "ui_message_template:upd", "ui_message_template:del",

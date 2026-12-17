@@ -1,4 +1,5 @@
 using Furion.FriendlyException;
+using SqlSugar;
 namespace BaseCore.Biz.Application.Controller
 {
     /// <summary>
@@ -16,8 +17,18 @@ namespace BaseCore.Biz.Application.Controller
     /// </para>
     /// </remarks>
     [ApiDescriptionSettings("系统服务", Tag = "打印模板", Description = "打印模板（.rtpf）管理")]
-    public class SysPrintTemplateController(ISysPrintTemplateService ISysPrintTemplateService) : IDynamicApiController
+    public class SysPrintTemplateController(ISysPrintTemplateService ISysPrintTemplateService, ISqlSugarClient Db) : IDynamicApiController
     {
+        /// <summary>
+        /// 「归属租户」下拉候选（平台「运维管理 → 打印模板」跨租户总览用）
+        /// </summary>
+        /// <remarks>
+        /// 与消息中心 / 定时任务那几页同一个数据源（<c>TenantScopeLabels.OptionsAsync</c>），不要再各查一次 SYS_TENANT。
+        /// 只有平台页会显示这个下拉；权限码复用 <c>sys_print_template:list</c>（在 DomainStartup 登记），不新增按钮。
+        /// </remarks>
+        [HttpPost]
+        public Task<List<TenantOptionDto>> Tenants() => TenantScopeLabels.OptionsAsync(Db);
+
         /// <summary>
         /// 分页数据
         /// </summary>

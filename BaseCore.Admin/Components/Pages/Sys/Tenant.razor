@@ -22,6 +22,8 @@
     private static readonly string[] Columns =
     {
         "code|租户编码", "name|租户名称", "status|状态|select|||||dict:TENANT_STATUS",
+        // 所属物料行业：平台开通时指定，租户侧只读（改了会影响本租户使用公共物料信息时的默认过滤）
+        "materialIndustryCode|所属行业",
         "expireTime|到期时间", "contactPerson|联系人", "contactPhone|联系电话", "contactEmail|联系邮箱", "remark|备注"
     };
 

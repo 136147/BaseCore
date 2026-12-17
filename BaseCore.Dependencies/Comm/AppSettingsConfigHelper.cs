@@ -81,8 +81,38 @@ namespace BaseCore
 
         #region Elasticsearch
 
+        /// <summary>
+        /// Elasticsearch 总开关：关掉时服务接口一律返回「未启用」，不会去连 9200（部署机没装 ES 也不报错）。
+        /// </summary>
+        public static bool EsEnabled => ConfigAccessor.Get<bool>("Elasticsearch:Enabled");
+
         public static string EsUrl => ConfigAccessor.Get<string>("Elasticsearch:Url") ?? "http://localhost:9200";
         public static string EsIndexName => ConfigAccessor.Get<string>("Elasticsearch:IndexName") ?? "family_members";
+
+        /// <summary>基础认证账号（8.x 默认开了安全，空 = 不认证）</summary>
+        public static string? EsUsername => ConfigAccessor.Get<string>("Elasticsearch:Username");
+
+        public static string? EsPassword => ConfigAccessor.Get<string>("Elasticsearch:Password");
+
+        /// <summary>单次请求超时秒数（ES 不通时不要让界面干等）</summary>
+        public static int EsTimeoutSeconds
+        {
+            get
+            {
+                var value = ConfigAccessor.Get<int>("Elasticsearch:TimeoutSeconds");
+                return value <= 0 ? 10 : value;
+            }
+        }
+
+        /// <summary>检索默认每页条数（界面不给分页时用）</summary>
+        public static int EsDefaultPageSize
+        {
+            get
+            {
+                var value = ConfigAccessor.Get<int>("Elasticsearch:DefaultPageSize");
+                return value <= 0 ? 20 : value;
+            }
+        }
 
         #endregion
 

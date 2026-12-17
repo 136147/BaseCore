@@ -9,9 +9,34 @@
 (function () {
     'use strict';
 
+    // 本脚本在 <挂载根>/screen/ 下，挂载根 = 自身地址去掉文件名再上一级：
+    // 站点根部署是 http://host:5499/，IIS 子应用下是 http://host:8888/report/。
+    // api/host-info 不能写死站点根绝对路径，否则子应用下会打到根站点（BaseCore）去 404。
+    var APP_ROOT = (function () {
+        var script = document.currentScript;
+        if (script && script.src) { return script.src.replace(/[^/]*$/, '').replace(/[^/]*\/$/, ''); }
+        return location.origin + '/';
+    })();
+
     var REFRESH_SECONDS = 60;
     var MAX_TABLE_ROWS = 200;
     var CHART_COLORS = ['#2563eb', '#0ea5e9', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#14b8a6', '#f97316'];
+
+    /* 挂载路径 + 后台地址（与 app.js 同一口径，2026-11-28）：
+       子应用形态（IIS /report）下 /api/host-info 给的 baseCoreBaseUrl 是空串 —— 主应用就在同源站点根，
+       写死 scheme+host 反而会在反向代理/https 下变成混合内容。空串时 `'' + '/admin/login'` 就是正确地址，
+       所以判断「能不能回后台」要看「有绝对地址」或「本页挂在子路径下」，不能只看 state.baseCore 是否为空。 */
+    var MOUNT_PATH = (function () {
+        try { return new URL(APP_ROOT).pathname.replace(/\/+$/, ''); } catch (error) { return ''; }
+    })();
+
+    function hasAdminBase() {
+        return !!state.baseCore || !!MOUNT_PATH;
+    }
+
+    function adminLoginUrl() {
+        return hasAdminBase() ? state.baseCore + '/admin/login?app=reporthost' : '';
+    }
 
     var state = {
         baseCore: '',
@@ -212,6 +237,41 @@
 
     /* ------------------------------------------------------------------ 接口 */
 
+    /* 会话还活着吗？（与 app.js 的 sessionAlive 同一口径）
+       后台「没令牌」回 401、「令牌过期/伪造」回 403，而「有令牌但没权限」也是 403；
+       拿令牌问一次自己的资料，取不到才判定会话失效。网络错按"还活着"处理，别把人踢去登录页。 */
+    var sessionAlivePromise = null;
+    function sessionAlive() {
+        if (!state.token) { return Promise.resolve(false); }
+        if (sessionAlivePromise) { return sessionAlivePromise; }
+
+        sessionAlivePromise = fetch('/api/UiProfile/Load', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + state.token },
+            body: '{}'
+        }).then(function (response) {
+            return response.ok;
+        }).catch(function () {
+            return true;
+        });
+
+        return sessionAlivePromise;
+    }
+
+    // 会话失效：清掉本地令牌，能算出后台登录地址就整页送过去（子应用形态是相对地址），返回给调用方抛的文案
+    function toLoginOrThrow(message) {
+        state.token = '';
+        try { sessionStorage.removeItem('rh.token'); } catch (error) { /* 隐私模式 */ }
+
+        var login = adminLoginUrl();
+        if (!login) {
+            return message;
+        }
+
+        location.replace(login);
+        return '登录状态已失效，正在跳转到后台登录页…';
+    }
+
     function api(path, body) {
         var headers = { 'Content-Type': 'application/json' };
         // 分享链接走匿名接口（/api/ReportShare/*）：不带 Authorization，令牌在请求体里
@@ -225,9 +285,20 @@
             body: JSON.stringify(body || {})
         }).then(function (response) {
             if (response.status === 401 || response.status === 403) {
-                throw new Error(state.share
-                    ? '分享链接不可用：可能已停用或被重置，请联系报表作者重新获取链接。'
-                    : '登录状态已失效：请从后台报表列表重新打开大屏。');
+                /* 401 = 没带令牌；403 = 令牌过期/伪造（Furion 走 Forbid）或权限不足。
+                   两者不能只看状态码：拿令牌问一次自己的资料，取不到才算会话失效，回后台登录页；
+                   取得到说明是权限不够，照原样报"没有权限"。 */
+                if (state.share) {
+                    throw new Error('分享链接不可用：可能已停用或被重置，请联系报表作者重新获取链接。');
+                }
+
+                return sessionAlive().then(function (alive) {
+                    if (alive) {
+                        throw new Error('没有权限：当前账号没有这项报表权限，请联系管理员授权。');
+                    }
+
+                    throw new Error(toLoginOrThrow('登录状态已失效：请从后台报表列表重新打开大屏。'));
+                });
             }
 
             if (!response.ok) {
@@ -268,7 +339,7 @@
     /* ------------------------------------------------------------------ 取数 */
 
     function loadHostInfo() {
-        return fetch('/api/host-info').then(function (response) {
+        return fetch(APP_ROOT + 'api/host-info').then(function (response) {
             return response.ok ? response.json() : null;
         }).then(function (info) {
             state.baseCore = info && info.baseCoreBaseUrl ? String(info.baseCoreBaseUrl).replace(/\/+$/, '') : '';
@@ -505,6 +576,8 @@
 
         body.appendChild(card);
         renderFoot();
+        // 分享模式：布局尺寸要等 card 落到 DOM 里才量得到，重新算一次 contain 缩放
+        scheduleShareFit();
     }
 
     function renderFoot() {
@@ -739,9 +812,13 @@
         var width = canvasSpec.width || 1920;
         var height = canvasSpec.height || 1080;
         canvas.setAttribute('data-bc-canvas', '1');
+        // 设计尺寸留着给分享模式等比缩放用（transform 不改变布局尺寸，所以别从 offsetWidth 反推）
+        canvas.setAttribute('data-bc-width', String(width));
+        canvas.setAttribute('data-bc-height', String(height));
         canvas.style.width = width + 'px';
         canvas.style.height = height + 'px';
         canvas.style.setProperty('--bc-canvas-grid', (canvasSpec.grid || 8) + 'px');
+        applyCanvasBackground(canvas);
 
         var items = (spec.components || []).slice().sort(function (a, b) {
             var za = Number(a.z) || 0;
@@ -766,6 +843,49 @@
 
         viewport.appendChild(canvas);
         return viewport;
+    }
+
+    /* 报表整页背景：与后台运行页/画布设计器同一份 backgroundDef
+       （{mode:'default'|'image'|'none', url, fileId, fit:'cover'|'contain'|'repeat'}）。
+       default = 后台那张默认浅色渐变 + 细网格（app.css 的 .bc-canvas.is-default-bg），
+       image / none 才在这里覆盖。 */
+    function applyCanvasBackground(canvas) {
+        var bg = { mode: 'default', url: '', fit: 'cover' };
+        var raw = state.report && state.report.backgroundDef;
+        if (raw) {
+            try {
+                var data = typeof raw === 'string' ? JSON.parse(raw) : raw;
+                if (data) {
+                    var mode = String(data.mode || 'default').toLowerCase();
+                    bg.mode = (mode === 'image' || mode === 'none') ? mode : 'default';
+                    bg.url = typeof data.url === 'string' ? data.url : '';
+                    bg.fit = String(data.fit || 'cover').toLowerCase();
+                }
+            } catch (error) { /* 脏数据按默认背景 */ }
+        }
+
+        if (bg.mode === 'none') {
+            canvas.classList.remove('is-default-bg');
+            canvas.classList.add('is-none-bg');
+            canvas.style.backgroundImage = 'none';
+            canvas.style.backgroundColor = 'transparent';
+            return;
+        }
+
+        if (bg.mode !== 'image' || !bg.url) {
+            /* 默认背景 = 后台那张「浅色渐变 + 细网格」，样式在 app.css 的 .bc-canvas.is-default-bg */
+            canvas.classList.remove('is-none-bg');
+            canvas.classList.add('is-default-bg');
+            return;
+        }
+
+        canvas.classList.remove('is-default-bg', 'is-none-bg');
+        var repeat = bg.fit === 'repeat';
+        canvas.style.backgroundColor = '#0f172a';
+        canvas.style.backgroundImage = "url('" + String(bg.url).replace(/["'()\\\s]/g, '\\$&') + "')";
+        canvas.style.backgroundRepeat = repeat ? 'repeat' : 'no-repeat';
+        canvas.style.backgroundPosition = 'center center';
+        canvas.style.backgroundSize = repeat ? 'auto' : (bg.fit === 'contain' ? 'contain' : 'cover');
     }
 
     function buildCanvasItem(item, result, itemResults) {
@@ -879,6 +999,190 @@
         return wrap;
     }
 
+    /* ------------------------------------------------------------------ 分享模式的满屏 */
+
+    var shareHint = null;
+    var shareHintTimer = 0;
+    var shareFitTimer = 0;
+
+    /* 分享链接是给外人看的：去掉大屏外壳（标题/时钟/立即刷新/全屏/关闭/页脚），只留报表本身。
+       浏览器不允许「无用户手势」自动进全屏，所以打开时先自动试一次；被拒就等第一次点击补上，
+       退出全屏用浏览器原生的 Esc（见 watchFullscreen），这里不自己造一套退出逻辑。 */
+
+    function showShareHint(text, seconds) {
+        if (!shareHint) {
+            shareHint = el('div', 'bc-screen-hint');
+            document.body.appendChild(shareHint);
+        }
+
+        shareHint.textContent = text;
+        shareHint.classList.add('show');
+
+        if (shareHintTimer) {
+            clearTimeout(shareHintTimer);
+        }
+
+        shareHintTimer = setTimeout(function () {
+            shareHintTimer = 0;
+            if (shareHint) {
+                shareHint.classList.remove('show');
+            }
+        }, (seconds || 5) * 1000);
+    }
+
+    function hideShareHint() {
+        if (shareHintTimer) {
+            clearTimeout(shareHintTimer);
+            shareHintTimer = 0;
+        }
+
+        if (shareHint) {
+            shareHint.classList.remove('show');
+        }
+    }
+
+    /* 画布按视口等比缩放（contain）：整张设计都看得到，也不留滚动条。
+       缩的是 transform、不是画布尺寸，所以组件里的绝对定位坐标不用改。 */
+    function fitShareCanvas() {
+        if (!state.share) {
+            return;
+        }
+
+        var body = byId('screenBody');
+        var canvas = body ? body.querySelector('.bc-canvas') : null;
+        if (!canvas || !canvas.parentElement) {
+            return;
+        }
+
+        var width = parseFloat(canvas.getAttribute('data-bc-width')) || canvas.offsetWidth || 0;
+        var height = parseFloat(canvas.getAttribute('data-bc-height')) || canvas.offsetHeight || 0;
+        var viewport = canvas.parentElement;
+        if (!width || !height || !viewport.clientWidth || !viewport.clientHeight) {
+            return;
+        }
+
+        var scale = Math.min(viewport.clientWidth / width, viewport.clientHeight / height);
+        if (!isFinite(scale) || scale <= 0) {
+            return;
+        }
+
+        canvas.style.transformOrigin = 'center center';
+        canvas.style.transform = 'scale(' + scale + ')';
+    }
+
+    function scheduleShareFit() {
+        if (!state.share || shareFitTimer) {
+            return;
+        }
+
+        shareFitTimer = setTimeout(function () {
+            shareFitTimer = 0;
+            fitShareCanvas();
+        }, 30);
+    }
+
+    function setupShareFullscreen() {
+        if (!state.share) {
+            return;
+        }
+
+        var root = document.documentElement;
+        if (!root.requestFullscreen && !root.webkitRequestFullscreen) {
+            return;
+        }
+
+        // 老 Safari 只有 webkit 前缀的一套（fullscreenElement 也叫 webkitFullscreenElement）
+        function currentFullscreenElement() {
+            return document.fullscreenElement || document.webkitFullscreenElement || null;
+        }
+
+        function requestFullscreen() {
+            if (currentFullscreenElement()) {
+                return Promise.resolve(true);
+            }
+
+            var request = root.requestFullscreen || root.webkitRequestFullscreen;
+            if (!request) {
+                return Promise.resolve(false);
+            }
+
+            try {
+                var result = request.call(root, { navigationUI: 'hide' });
+                if (result && typeof result.then === 'function') {
+                    return result.then(function () { return true; }, function () { return false; });
+                }
+
+                return Promise.resolve(true);
+            } catch (error) {
+                return Promise.resolve(false);
+            }
+        }
+
+        var armed = false;
+
+        function armGesture() {
+            if (armed) {
+                return;
+            }
+
+            armed = true;
+            document.addEventListener('pointerdown', onGesture, true);
+        }
+
+        function disarmGesture() {
+            if (!armed) {
+                return;
+            }
+
+            armed = false;
+            document.removeEventListener('pointerdown', onGesture, true);
+        }
+
+        function onGesture() {
+            requestFullscreen().then(function (entered) {
+                if (entered) {
+                    disarmGesture();
+                    hideShareHint();
+                }
+            });
+        }
+
+        function watchFullscreen() {
+            scheduleShareFit();
+
+            if (currentFullscreenElement()) {
+                disarmGesture();
+                hideShareHint();
+                return;
+            }
+
+            // 用户按 Esc（或浏览器的退出按钮）离开全屏：布局仍是满窗口，点一下页面还能再进去
+            armGesture();
+            showShareHint('已退出全屏 · 点一下页面重新进入', 4);
+        }
+
+        document.addEventListener('fullscreenchange', watchFullscreen);
+        document.addEventListener('webkitfullscreenchange', watchFullscreen);
+
+        requestFullscreen().then(function (entered) {
+            if (entered) {
+                return;
+            }
+
+            armGesture();
+            showShareHint('点一下页面进入全屏 · Esc 退出', 6);
+        });
+    }
+
+    function afterPageLoad(callback) {
+        if (document.readyState === 'complete') {
+            callback();
+            return;
+        }
+
+        window.addEventListener('load', callback, { once: true });
+    }
+
     /* ------------------------------------------------------------------ 启动 */
 
     function tickClock() {
@@ -920,7 +1224,7 @@
             setTimeout(function () {
                 if (!window.closed) {
                     var base = state.baseCore || '';
-                    location.href = base ? base + '/admin/report' : '/';
+                    location.href = hasAdminBase() ? base + '/admin/report' : '/';
                 }
             }, 150);
         });
@@ -948,13 +1252,14 @@
     function showMissingToken() {
         var body = byId('screenBody');
         body.innerHTML = '';
-        body.appendChild(el('div', 'bc-screen-error', state.baseCore
+        var login = adminLoginUrl();
+        body.appendChild(el('div', 'bc-screen-error', login
             ? '缺少访问令牌：请从后台报表运行页点「大屏」重新打开，或先登录后台。'
             : '缺少访问令牌：请从后台报表运行页点「大屏」重新打开。'));
 
-        if (state.baseCore) {
+        if (login) {
             var link = el('a', 'bc-screen-tools-link', '前往后台登录');
-            link.href = state.baseCore + '/admin/login?app=reporthost';
+            link.href = login;
             link.style.color = '#7dd3fc';
             link.style.marginLeft = '1rem';
             body.firstChild.appendChild(link);
@@ -965,6 +1270,11 @@
         state.share = readShare();
         state.token = readToken();
         state.code = new URLSearchParams(location.search).get('code') || '';
+
+        if (state.share) {
+            // 分享链接只留报表本体：顶栏/页脚由 app.css 按这个类隐藏（越早加越好，避免外壳闪一下）
+            document.body.classList.add('bc-screen-share');
+        }
 
         tickClock();
         state.clock = setInterval(tickClock, 1000);
@@ -978,7 +1288,8 @@
         }
 
         loadHostInfo().then(function () {
-            if (state.baseCore) {
+            if (hasAdminBase()) {
+                // 子应用形态下 state.baseCore 是空串，'' + '/_content/...' 正好是主应用站点根，样式照样取得到
                 injectStyles(state.baseCore);
             }
 
@@ -988,6 +1299,9 @@
                 if (closeBtn) {
                     closeBtn.title = '关闭标签页';
                 }
+
+                window.addEventListener('resize', scheduleShareFit);
+                afterPageLoad(setupShareFullscreen);
 
                 return refresh();
             }

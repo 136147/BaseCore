@@ -1,0 +1,75 @@
+@page "/admin/plat/public-data/attr"
+@inject UiApiClient Api
+
+@*
+    平台公共数据 → 物料属性（即「物料扩展」字段定义）。
+    加一个行业就往这里加几行：中药材的性味归经 / 电子元件的封装容差，都不用改表结构。
+    属性取值存在 PLAT_MATERIAL_ATTR_VALUE（EAV），物料页面按行业/分类取这里定义好的属性动态渲染。
+
+    「行业」列的查询行是按行业表数据做的下拉（UiIndustryOptions）：属性按行业归集，
+    手敲行业编码筛不出东西时没有提示，所以这里与物料信息页同一口径。
+*@
+<EntityCrud Title="公共数据 · 物料属性"
+            Description="物料扩展字段的定义：编码 + 名称 + 数据类型 + 候选值。加行业只需加属性行，不改表结构。"
+            Controller="PlatMaterialAttr"
+            Entity="PlatMaterialAttr"
+            PermissionPrefix="plat_material_attr"
+            SearchField="code"
+            SearchPlaceholder="按属性编码 / 名称模糊查询"
+            PageSize="20"
+            Fields="@Columns"
+            FormFields="@EditFields"
+            FilterOptionSources="@_industryOptions.Filters"
+            CellTemplates="@_cellTemplates"
+            TransferCode="plat_material_attr" />
+
+@code {
+    // 「限定分类」列显示服务端在内存里回填的分类名称（categoryName），不把雪花主键摊给用户看；
+    // 分类不限定（categoryId = 0）时服务端回「全部分类」。表单里仍提交分类主键。
+    //
+    // 用 custom 类型是特意的：分类名来自主数据表、不在属性表里，服务端只能显示不能排序/筛选
+    // （属性行几乎全是 categoryId = 0，联表会因软删过滤器把整行判掉，所以服务端放弃了联表，见
+    // PlatMaterialAttrService.GetPageListAsync）。custom 列正好是「仅显示 + 不可排序 + 无筛选入口」。
+    //
+    // 「行业」列写成 select：查询行按 FilterModeOf 渲染成下拉，候选来自 FilterOptionSources，
+    // 取的是公共数据 · 行业包（UiIndustryOptions）。不能「拉完再换列类型」——
+    // EntityCrud 只在首帧 BuildFields，Fields 之后再变不会重建字段（EntityCrud.State.cs:571）。
+    private static readonly string[] Columns =
+    {
+        "code|属性编码", "name|属性名称", "dataType|数据类型", "unit|单位",
+        "industryCode|行业|select", "categoryName|限定分类|custom", "isRequired|必填|bool", "orderNo|排序号", "isEnabled|是否启用|bool"
+    };
+
+    private static readonly string[] EditFields =
+    {
+        "code|属性编码|text||required",
+        "name|属性名称|text||required",
+        "dataType|数据类型|select|text=文本,number=数值,date=日期,bool=是否,select=下拉|required",
+        "options|候选值|textarea",
+        "unit|单位|text",
+        "industryCode|所属行业|select|||PlatMaterialIndustry:code:name",
+        "categoryId|限定分类|select|||PlatMaterialCategory:id:name",
+        "isRequired|是否必填|bool",
+        "orderNo|排序号|number",
+        "description|描述|textarea",
+        "isEnabled|是否启用|bool"
+    };
+
+    /// <summary>行业下拉候选（公共数据 · 行业包）；拉不到时下拉只剩「全部」，不影响其它筛选。</summary>
+    private IndustryOptions _industryOptions = IndustryOptions.Empty;
+
+    /// <summary>「行业」列的格子文案：显示行业名称，空编码是「通用」（该属性对所有行业生效）。</summary>
+    private readonly Dictionary<string, RenderFragment<Dictionary<string, JsonElement>>> _cellTemplates = new();
+
+    protected override async Task OnInitializedAsync()
+    {
+        _cellTemplates[UiIndustryOptions.Column] = row => @<text>@IndustryLabelOf(row)</text>;
+        _industryOptions = await UiIndustryOptions.LoadAsync(Api);
+    }
+
+    private string IndustryLabelOf(Dictionary<string, JsonElement> row)
+    {
+        var code = row.TryGetValue(UiIndustryOptions.Column, out var value) ? UiFieldCatalog.RawOf(value)?.Trim() : null;
+        return UiIndustryOptions.LabelOf(_industryOptions, code, "通用");
+    }
+}

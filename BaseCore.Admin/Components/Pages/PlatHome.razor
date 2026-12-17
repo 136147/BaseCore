@@ -2,7 +2,7 @@
 @inject UiSessionAccessor SessionAccessor
 @inject UiApiClient Api
 
-<div class="bc-page bc-home-page">
+<div class="bc-page bc-home-page bc-page-relative">
     <div class="bc-home-hero">
         <span class="bc-home-eyebrow"><i class="fa-solid fa-shield-halved" aria-hidden="true"></i> 平台工作台</span>
         <h1>平台首页</h1>
@@ -11,16 +11,29 @@
 
     <HomeMenuSearch Menus="@_menus" Session="@Session" Scope="platform"
                     Placeholder="搜索平台菜单页签，选中后直接打开" />
+
+    @if (_loading)
+    {
+        <div class="bc-page-overlay" role="status" aria-live="polite">
+            <div class="bc-nav-veil-card">
+                <span class="bc-busy-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+                <span>正在加载菜单…</span>
+            </div>
+        </div>
+    }
 </div>
 
 @code {
     private UiSession? Session { get; set; }
     private List<MenuTreeOut>? _menus;
+    private bool _loading = true;
 
     protected override async Task OnInitializedAsync()
     {
         Session = await SessionAccessor.GetAsync();
         _menus = Session?.Menus;
+        // 不在这里清 _loading：保持预渲染遮罩一直到 OnAfterRenderAsync 取完菜单，
+        // 否则会把遮罩灭掉后立刻又点亮，用户看到闪两次。
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -30,20 +43,27 @@
             return;
         }
 
-        // 静态预渲染阶段没有 HttpContext，取不到会话也调不了带令牌的接口。
-        Session ??= await SessionAccessor.GetAsync();
-        _menus ??= Session?.Menus;
-
-        // 顺带验证平台令牌 + 平台接口隔离；首页搜索直接用最新菜单树
-        var menus = await Api.PostAsync<List<MenuTreeOut>>("/api/PlatMenu/MyMenus");
-        if (menus is { Succeeded: true, Data: not null })
+        try
         {
-            _menus = menus.Data;
-            if (Session is not null)
-            {
-                Session.Menus = menus.Data;
-            }
+            // 静态预渲染阶段没有 HttpContext，取不到会话也调不了带令牌的接口。
+            Session ??= await SessionAccessor.GetAsync();
+            _menus ??= Session?.Menus;
 
+            // 顺带验证平台令牌 + 平台接口隔离；首页搜索直接用最新菜单树
+            var menus = await Api.PostAsync<List<MenuTreeOut>>("/api/PlatMenu/MyMenus");
+            if (menus is { Succeeded: true, Data: not null })
+            {
+                _menus = menus.Data;
+                if (Session is not null)
+                {
+                    Session.Menus = menus.Data;
+                }
+            }
+        }
+        finally
+        {
+            await UiWait.AfterResponseAsync();
+            _loading = false;
             StateHasChanged();
         }
     }

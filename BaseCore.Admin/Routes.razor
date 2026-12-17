@@ -1,6 +1,11 @@
 @namespace BaseCore.Admin
+@inject BaseCoreAdminOptions AdminOptions
 
-<Router AppAssembly="typeof(Routes).Assembly">
+@*
+    页面发现范围 = 本程序集（框架内置页） + 宿主登记的业务页面程序集（BaseCoreAdminOptions.PageAssemblies）。
+    业务页（如医案系统的患者/医案/处方）属于业务系统自己，随业务项目的 Razor 类库分发，不进 BaseCore.Admin 包。
+*@
+<Router AppAssembly="typeof(Routes).Assembly" AdditionalAssemblies="AdminOptions.PageAssemblies">
     <Found Context="routeData">
         <AuthorizeRouteView RouteData="routeData" DefaultLayout="typeof(MainLayout)">
             <NotAuthorized>

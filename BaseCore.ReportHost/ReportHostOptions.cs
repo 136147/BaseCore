@@ -22,6 +22,13 @@ public sealed class ReportHostOptions
     /// <summary>BaseCore 站点地址：报表与数据集接口都转发到这里由它鉴权。</summary>
     public string BaseCoreBaseUrl { get; set; } = "http://127.0.0.1:5199";
 
+    /// <summary>
+    /// 发给浏览器的 BaseCore 站点地址（<c>/api/host-info</c> 下发给 <c>app.js</c> 用来拼登录/返回后台/退出登录）。
+    /// 留空 = 按请求现算；只有「本服务拆成独立端口/独立域名对外、请求里读不出主应用站点」时才写死，如 <c>http://ywz136147.top</c>。
+    /// </summary>
+    /// <remarks>与 <see cref="BaseCoreBaseUrl"/> 分工：那个是**进程内 /api/** 转发**用的（保持回环最快），这个是**浏览器跳转**用的。</remarks>
+    public string? BrowserBaseUrl { get; set; }
+
     /// <summary>转发超时（秒）。</summary>
     public int TimeoutSeconds { get; set; } = 120;
 
@@ -45,6 +52,8 @@ public sealed class ReportHostOptions
     /// <c>/api/SysReportShare</c> 是工作台列表里的「分享」按钮（登录态，权限码 <c>sys_report:upd</c>）；
     /// <c>/api/ReportShare</c> 是分享链接页自己的取数接口（<c>[AllowAnonymous]</c>，只认令牌，
     /// 不认报表编码/主键——见 <c>ReportShareController</c>）。
+    /// 两个 <c>/api/File/*ReportBackground</c> 只放行背景图的上传与删除（报表设计器「画布设置 → 背景」用的），
+    /// 不要写成 <c>/api/File</c>：那会把文件列表、任意下载/删除也搬到报表服务上。
     /// </remarks>
     public static readonly string[] DefaultApiPrefixes =
     [
@@ -54,6 +63,8 @@ public sealed class ReportHostOptions
         "/api/SysDbConnection",
         "/api/UiDict",
         "/api/UiProfile",
+        "/api/File/UploadReportBackground",
+        "/api/File/DelReportBackground",
         "/api/auth/logout"
     ];
 

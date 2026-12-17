@@ -1,4 +1,4 @@
-﻿using BaseCore.DBCore.Domain;
+using BaseCore.DBCore.Domain;
 
 using BaseCore.Redis;
 using Furion;
@@ -79,7 +79,7 @@ namespace BaseCore
 
             try
             {
-                var key = $"{OnlineActiveKeyPrefix}{onlineId}";
+                var key = AppKeyScope.Scope($"{OnlineActiveKeyPrefix}{onlineId}");
                 var accepted = await RedisDb.StringSetAsync(
                     key,
                     DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
@@ -489,7 +489,7 @@ namespace BaseCore
         }
 
         /// <summary>设备索引 Key</summary>
-        private static string GetDeviceKey(string deviceId) => $"{LoginDeviceKeyPrefix}{deviceId}";
+        private static string GetDeviceKey(string deviceId) => AppKeyScope.Scope($"{LoginDeviceKeyPrefix}{deviceId}");
 
         /// <summary>
         /// 读取设备上记录的所有登录会话
@@ -632,7 +632,9 @@ namespace BaseCore
         private string GetCacheKey(string TenantId, decimal UserId, DeviceTypeEnum DeviceType, string? segment = null)
         {
             // 前缀:租户:用户ID:设备类型[:会话]
-            var key = $"{LoginCacheKeyPrefix}{TenantId}:{UserId}:{DeviceType.ToString()}";
+            // 2026-11 起整体套一层应用前缀（配置 AppCode），见 AppKeyScope：
+            // 同机多应用共用一个 Redis 时，「同租户同用户」的会话才不会互相覆盖。
+            var key = AppKeyScope.Scope($"{LoginCacheKeyPrefix}{TenantId}:{UserId}:{DeviceType.ToString()}");
 
             return string.IsNullOrWhiteSpace(segment) ? key : $"{key}:{segment!.Trim()}";
         }

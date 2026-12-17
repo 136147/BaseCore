@@ -43,6 +43,12 @@ namespace BaseCore.Core.Ex
                 Logging.BaseCoreLoggingExtensions.BindLogSink(app.Services);
             }
 
+            // 2026-11：把 Redis 应用命名空间打到启动日志。同一台服务器上跑多个引用 BaseCore 的应用时，
+            // 运维靠这一行确认「这两个应用到底隔离没隔离」——留空表示与旧版一致、共用同一套键。
+            Console.WriteLine(AppKeyScope.Enabled
+                ? $"[BaseCore] Redis 应用命名空间：{AppKeyScope.Prefix}（来自 AppCode={AppKeyScope.AppCode}，会话/缓存/流水号/锁/限流计数都带此前缀）"
+                : "[BaseCore] Redis 应用命名空间：未配置（同一 Redis 上的多个 BaseCore 应用会共用会话/缓存/流水号/锁键；生产建议每个应用配置 AppCode）");
+
             // S1-5 灰度：把生效的权限码模式打到启动日志（值来自 Security:PermissionMode，每次请求实时读配置，
             // 改 appsettings.json 后热生效、不用重启）。线上漏扫到第三方动作时，临时改 Shadow 收一轮日志即可。
             if (options.EnableJwt)

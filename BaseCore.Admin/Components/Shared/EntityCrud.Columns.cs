@@ -242,6 +242,12 @@ public partial class EntityCrud
             EditOnly = field.EditOnly,
             // 数据字典编码也要带过来，否则按元数据重装后「状态用字典项」的绑定会丢
             DictType = field.DictType,
+            // 显示条件（第 9 段 show:）与新增默认值（第 10 段 def:）同样必须原样带过来：
+            // 这两个属性不参与元数据推导，一旦漏掉就等于页面白写了——表现是「记录操作日志」
+            // 在页签上也冒出来、物料计量单位/等级的新增默认值不生效。
+            ShowWhenField = field.ShowWhenField,
+            ShowWhenValues = field.ShowWhenValues,
+            DefaultValue = field.DefaultValue,
             Options = options,
             Source = field.Source,
             MaxLength = field.MaxLength > 0 ? field.MaxLength : meta.MaxLength
@@ -567,11 +573,15 @@ public partial class EntityCrud
     /// <summary>普通列未设置宽度时的默认值（px）</summary>
     private const int DefaultColumnWidth = 100;
 
-    /// <summary>时间列未设置宽度时的默认值（px）：要完整放下 yyyy-MM-dd HH:mm:ss，140px 会截成省略号</summary>
-    private const int DateColumnDefaultWidth = 160;
+    /// <summary>
+    /// 时间列未设置宽度时的默认值（px）：既要完整放下 yyyy-MM-dd HH:mm:ss，
+    /// 又要让表头查询行的「按日期范围」（两个日期框 + ~）不把日期挤成 2026-11-…，
+    /// 2026-11-25 起由 160 提到 200（日期列默认按范围查询，见 EntityCrud.Filters.cs 的 DateModeOf）。
+    /// </summary>
+    private const int DateColumnDefaultWidth = 200;
 
     /// <summary>
-    /// 该列没手工设宽度时用的默认宽度：时间列 160px，其余 100px。
+    /// 该列没手工设宽度时用的默认宽度：时间列 200px，其余 100px。
     /// 只看页面声明的 Kind（date/datetime），已保存的宽度优先，不受这里影响。
     /// </summary>
     private int DefaultWidthOf(string name)
@@ -593,6 +603,23 @@ public partial class EntityCrud
     /// <summary>操作列（编辑/删除等按钮）的固定宽度</summary>
     private const int ActionsColumnWidth = 190;
 
+    /// <summary>批量删除首列（勾选框列）的固定宽度</summary>
+    private const int BatchColumnWidth = 40;
+
+    /// <summary>
+    /// 这个网格支持批量删除：有删除权限、且删除接口按 <c>ids</c> 集合提交（<see cref="DeleteMode"/> 为 <c>ids</c>）。
+    /// 按 <c>id</c>/<c>mstId</c> 单删的接口（如平台管理员 <c>Del(IdRequest)</c>）不支持批量，开关不出现。
+    /// </summary>
+    private bool SupportsBatchDelete => _canDelete && string.Equals(DeleteMode, "ids", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>批量删除模式开启且当前网格支持时，表格首列才渲染勾选框</summary>
+    private bool BatchSelectVisible => _batchMode && SupportsBatchDelete;
+
+    /// <summary>「设置」下拉里至少有一项可显示时才渲染这个按钮（全都没有就不显示入口）</summary>
+    private bool HasSettingsMenuItems => AllowColumnSettings
+        || SupportsBatchDelete
+        || (!string.IsNullOrWhiteSpace(EffectiveTransferCode) && (_canTemplate || _canExport || _canImport));
+
     /// <summary>
     /// 表格默认铺满容器：<c>width:100%</c> + <c>table-layout: fixed</c>，
     /// 容器比各列定宽之和大时，多出来的宽度按列宽比例摊给每一列（列变宽、不会在右侧留白）。
@@ -604,7 +631,7 @@ public partial class EntityCrud
         // 平白多一条横向滚动条，覆盖层还得按表格宽居中 → 在可视区里看着偏右。
         // 同时让表格占满 .bc-table-wrap 的高度，覆盖层再按表头高度往下铺满剩余区域。
         ? "width:100%;height:100%"
-        : $"width:100%;min-width:{_fields.Sum(x => EffectiveWidth(x.Name)) + (ShowActionsColumn ? ActionsColumnWidth : 0)}px";
+        : $"width:100%;min-width:{_fields.Sum(x => EffectiveWidth(x.Name)) + (ShowActionsColumn ? ActionsColumnWidth : 0) + (BatchSelectVisible ? BatchColumnWidth : 0)}px";
 
     /// <summary>表格里一行数据都没有（等待中、查完为空都算）：此时表格不钉各列定宽，避免空表被撑出横向滚动条。</summary>
     private bool IsGridBodyEmpty => _rows.Count == 0;
@@ -613,8 +640,8 @@ public partial class EntityCrud
     private bool IsEmptyGrid => !ShowBusyOverlay && _rows.Count == 0;
 
     /// <summary>
-    /// 等待层要不要盖着：接口一发起就盖（<see cref="_loading"/>），
-    /// 接口返回后还要等 <see cref="BusyOverlayHoldMs"/> 毫秒落地（<see cref="_busyOverlay"/>）。
+    /// 等待层要不要盖着：接口在途时盖着（<see cref="_loading"/> 或还原现场前初值的 <see cref="_busyOverlay"/>）。
+    /// 接口返回后与数据行同一个渲染批次一起撤掉——不再有「表格已撑出滚动条、数据还被盖着」的停留帧。
     /// </summary>
     private bool ShowBusyOverlay => _loading || _busyOverlay;
 
@@ -627,40 +654,6 @@ public partial class EntityCrud
     /// 列宽保留。见 app.css「查询期间只隐藏数据行的操作按钮」。
     /// </summary>
     private bool ShowActionsColumn => AllowActions && _firstQueryDone;
-
-    /// <summary>
-    /// 收等待层：接口已经返回、数据也渲染好了，这里再停留 <see cref="BusyOverlayHoldMs"/> 毫秒才撤，
-    /// 避免等待动画一闪而过（快接口）或用户以为没在查（慢接口）。
-    /// 用序号防重入——停留期间又发起了新查询，旧的那次不许把新的等待层撤掉。
-    /// 调用方**故意不 await**：它只是延迟撤层，不能让查询请求的渲染等到它结束（见 LoadAsync 尾部注释）。
-    /// </summary>
-    private async Task HoldBusyOverlayAsync(int seq)
-    {
-        try
-        {
-            await Task.Delay(BusyOverlayHoldMs);
-        }
-        catch (TaskCanceledException)
-        {
-            return;
-        }
-
-        if (seq != _overlaySeq)
-        {
-            return;
-        }
-
-        _busyOverlay = false;
-
-        try
-        {
-            await InvokeAsync(StateHasChanged);
-        }
-        catch (ObjectDisposedException)
-        {
-            // 页面/组件已经销毁（切页、关页签）：没有要刷的 DOM，忽略即可
-        }
-    }
 
     /// <summary>
     /// 空数据时的一句话引导：有查询条件就提示改条件，否则提示去新增（页面可以用 <see cref="EmptyHint"/> 覆盖）。

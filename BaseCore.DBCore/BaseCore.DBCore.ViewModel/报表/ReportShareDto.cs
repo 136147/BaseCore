@@ -240,6 +240,11 @@ namespace BaseCore.DBCore.ViewModel
         public string? CanvasDef { get; set; }
 
         /// <summary>
+        /// 背景定义 JSON（<c>BackgroundDef</c>）：匿名分享的大屏也要按报表自己的背景渲染
+        /// </summary>
+        public string? BackgroundDef { get; set; }
+
+        /// <summary>
         /// 图表定义 JSON（历史字段；「图表」类型已取消，保留是为了老数据能照旧打开）
         /// </summary>
         public string? ChartDef { get; set; }

@@ -36,6 +36,87 @@
         })();
     </script>
 
+    <!-- 主题模式（浅色 / 深色 / 跟随系统）：和侧栏一样必须赶在 body 解析前落到 <html> 上，
+         否则首帧是浅色、等 MainLayout 拿到个人设置再变深色，会整页闪一下。
+         这里只管“按上次生效的模式上色”，真正的用户偏好来自个人设置（MainLayout 读接口后调 window.bcTheme.apply）。
+         localStorage 'bc.theme' 存原始模式 light|dark|auto；auto 由 matchMedia 解析成 light|dark 后再上色，
+         这样 CSS 的 html[data-bc-theme] 与 Bootstrap 的 data-bs-theme 永远同一个值。 -->
+    <script>
+        (function () {
+            var KEY = 'bc.theme';
+            var media = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+
+            function normalize(mode) {
+                var v = String(mode || '').toLowerCase();
+                return (v === 'dark' || v === 'auto') ? v : 'light';
+            }
+
+            function resolve(mode) {
+                var v = normalize(mode);
+                if (v === 'auto') { return (media && media.matches) ? 'dark' : 'light'; }
+                return v;
+            }
+
+            function paint(resolved) {
+                var root = document.documentElement;
+                root.setAttribute('data-bc-theme', resolved);
+                root.setAttribute('data-bs-theme', resolved);
+            }
+
+            var stored = '';
+            try { stored = window.localStorage.getItem(KEY) || ''; } catch (e) { }
+
+            var api = {
+                mode: normalize(stored),
+                resolve: resolve,
+                paint: paint,
+                // persist=false 表示只上色、不改用户偏好（登录页强制浅色时用）
+                apply: function (mode, persist) {
+                    api.mode = normalize(mode);
+                    if (persist !== false) {
+                        try { window.localStorage.setItem(KEY, api.mode); } catch (e) { }
+                    }
+                    paint(resolve(api.mode));
+                }
+            };
+
+            // 「跟随系统」：系统深浅色切换时即时跟着变，不用刷新
+            if (media) {
+                var onChange = function () { if (api.mode === 'auto') { paint(resolve('auto')); } };
+                if (media.addEventListener) { media.addEventListener('change', onChange); }
+                else if (media.addListener) { media.addListener(onChange); }
+            }
+
+            window.bcTheme = api;
+            paint(resolve(api.mode));
+        })();
+    </script>
+
+    <!-- 首屏入场动画只跑一次（2026-11-24）：后台是「预渲染 + 交互式接管」，Blazor 接管时会把预渲染出来的
+         DOM 重新插入一次（实测 .bc-home-page 节点在 165ms 被替换），元素上的 CSS animation 会跟着重放，
+         用户看到的就是「刷新一次、界面出现两次」。
+         这里在第一个入场动画启动的瞬间给 <html> 打上 data-bc-entered，app.css 里靠它把接管后重建出来的
+         元素动画关掉。
+         **标记一旦打上就留到本次文档结束，不能再摘**：摘掉的瞬间 HTML 上那条 animation 会重新作用于
+         已经在 DOM 里的元素，等于又播一次 —— 2026-11-24 实测第二次动画就出现在「4 秒后摘标记」那一刻
+         （4149ms）。代价是文档内 SPA 切页时这两个容器不再播入场动画，这是有意的取舍。 -->
+    <script>
+        (function () {
+            var root = document.documentElement;
+            var owned = ['bc-login-card', 'bc-home-page'];
+            document.addEventListener('animationstart', function (e) {
+                var el = e.target;
+                if (!el || !el.classList) { return; }
+                for (var i = 0; i < owned.length; i++) {
+                    if (el.classList.contains(owned[i])) {
+                        root.setAttribute('data-bc-entered', '1');
+                        return;
+                    }
+                }
+            }, true);
+        })();
+    </script>
+
     <HeadOutlet @rendermode="RenderMode" />
 </head>
 <body>
@@ -62,9 +143,15 @@
     <script src="_content/BaseCore.Admin/data-transfer.js"></script>
     <!-- 布局级小工具（window.bcLayout）：切换页签后把内容区滚动位置归零 -->
     <script src="_content/BaseCore.Admin/layout.js"></script>
+    <!-- 右下角 AI 智能宠物（window.bcPet）：拖拽、贴边、按字段标题填表单、读当前表格。
+         对话本身走 /api/UiAi/Ask，页面里由 Shared/AiPet.razor 驱动 -->
+    <script src="_content/BaseCore.Admin/ai-pet.js"></script>
     <!-- 文件预览页的浏览器端 Office 渲染（window.bcFilePreview）：本身只有几 KB，
          真正干活的 docx-preview / SheetJS / pptx-preview 共约 2.4MB，由它按需注入，不在这里全局引入 -->
     <script src="_content/BaseCore.Admin/preview.js"></script>
+    <!-- 全局等待反馈（window.bcBusy）：按钮内呼吸点、站内导航进度条/内容遮罩；
+         必须在 blazor.web.js 之前加载，点击委托先于 Blazor 注册（改 DOM 延后到 setTimeout 0） -->
+    <script src="_content/BaseCore.Admin/busy.js"></script>
     <script src="_framework/blazor.web.js"></script>
     <!-- 断线重连提示中文化（框架内置英文文案：Attempting to reconnect… / Rejoin failed… trying again in 25 seconds） -->
     <script src="_content/BaseCore.Admin/reconnect-zh.js"></script>

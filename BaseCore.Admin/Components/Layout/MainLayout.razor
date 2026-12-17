@@ -1,5 +1,5 @@
 @namespace BaseCore.Admin.Components.Layout
-@inherits LayoutComponentBase
+@inherits BaseCore.Admin.UiLayoutComponentBase
 @implements IDisposable
 @inject UiSessionAccessor SessionAccessor
 @inject UiBrandProvider Brand
@@ -17,17 +17,42 @@
        这样按钮/链接/页签这些用主题色的地方会跟着“界面品牌”里的主色一起变 *@
     <style>
         :root {
-            --bc-primary: @PrimaryColor;
-            --bc-primary-rgb: @PrimaryColorRgb;
-            --bs-primary: @PrimaryColor;
-            --bs-primary-rgb: @PrimaryColorRgb;
-            --bs-link-color: @PrimaryColor;
-            --bs-link-hover-color: @PrimaryColor;
+            --bc-primary: @EffectivePrimaryColor;
+            --bc-primary-rgb: @EffectivePrimaryColorRgb;
+            --bs-primary: @EffectivePrimaryColor;
+            --bs-primary-rgb: @EffectivePrimaryColorRgb;
+            --bs-link-color: @EffectivePrimaryColor;
+            --bs-link-hover-color: @EffectivePrimaryColor;
+        }
+
+        @* 「个人设置 → 界面密度：紧凑」：只收窄外壳自己的留白（卡片内距/表单行距），
+           不改 Bootstrap 原生间距变量，避免影响第三方页面（打印预览、看板）的排版。 *@
+        .bc-admin.bc-density-compact .bc-card {
+            padding: 10px 12px;
+        }
+
+        .bc-admin.bc-density-compact .bc-form-row {
+            margin-bottom: 6px;
+        }
+
+        .bc-admin.bc-density-compact .row,
+        .bc-admin.bc-density-compact .bc-row {
+            min-height: 40px;
         }
     </style>
+
+    @* 首帧主题：**这里不许写 <script>**（2026-11-22 踩过）。
+       HeadContent 是交互式渲染的，Blazor 往 head 里插片段时走 insertMarkup → 用 innerHTML 造节点再 appendChild；
+       片段里带 <script> 时浏览器在这里抛
+         Uncaught SyntaxError: Failed to execute 'appendChild' on 'Node': Invalid or unexpected token
+       （栈在 blazor.web.js 的 insertMarkup），DOM 补丁当场被打断，电路随后被断
+       （控制台还会跟一句 Connection disconnected with error 'Server returned an error on close'），
+       表现为「语音录完点停止没反应、再点也没反应」。
+       正确写法：服务端只把用户偏好写成数据属性（下面的 data-bc-theme），由 layout.js 里那段静态脚本读出来调
+       window.bcTheme.apply(...) —— 静态文件里的脚本不经过 Blazor 的 DOM 补丁，随便写。 *@
 </HeadContent>
 
-<div class="bc-admin">
+<div class="bc-admin @DensityClass" data-bc-theme="@(UserSetting is null ? null : ThemeMode)">
     @* 侧栏结构固定三件：.bc-brand（不滚动）+ .bc-sidebar-nav（唯一滚动容器）+ 菜单本身。
        菜单再多也是在 .bc-sidebar-nav 里滚，不会再把整条侧栏撑出可视区（.bc-admin 是 overflow:hidden） *@
     <aside class="bc-sidebar">
@@ -103,6 +128,12 @@
                             <i class="fa-regular fa-id-card" aria-hidden="true"></i>
                             <span>个人信息</span>
                         </a>
+                        @* 个人设置：界面主题/密度、默认首页、列表分页、提醒偏好。和「个人信息」并列而不是塞进它里面，
+                           因为两边职责不同（那边改账号资料，这边只影响自己看到的界面）。 *@
+                        <a class="bc-user-dropdown-item" href="@SettingsPath">
+                            <i class="fa-solid fa-sliders" aria-hidden="true"></i>
+                            <span>个人设置</span>
+                        </a>
                         @* 退出登录是「不可撤销」的动作：先弹框架确认弹窗（UiConfirmHost），确认后才走 /admin/logout（GET 会清会话+设备 Cookie 再回登录页） *@
                         <button type="button" class="bc-user-dropdown-item bc-user-dropdown-danger" disabled="@_logoutBusy" @onclick="LogoutAsync">
                             <i class="fa-solid fa-arrow-right-from-bracket" aria-hidden="true"></i>
@@ -133,6 +164,9 @@
 
     @* 全站「接口报错」对话框：UiApiClient 一失败就在这里弹（固定宽度，带消息ID + 错误原文） *@
     <UiAlertHost />
+
+    @* 右下角 AI 智能宠物：可拖动、贴边收起，能对话并按白名单动作操作页面（跳转/填表/读表格） *@
+    <AiPet Menus="Menus" />
 </div>
 
 @* 会话失效：弹窗提示 + 5 秒倒计时，然后整页跳登录页 *@
@@ -157,6 +191,14 @@
 @code {
     private UiSession? Session { get; set; }
 
+    /// <summary>
+    /// 预渲染阶段算好的外壳快照：电路启动时由框架先填好，<see cref="OnInitializedAsync"/> 第一件事就是用它
+    /// 同步渲染一帧，避免「先画成没有会话的样子、再跳回真实内容」（用户反馈的「刷新一次、界面出现两次」）。
+    /// 预渲染结束时再按真实数据回填一次，框架负责把它序列化进页面状态。
+    /// </summary>
+    [Microsoft.AspNetCore.Components.PersistentState]
+    public UiShellSnapshot? Shell { get; set; }
+
     private UiProfileOut? Profile { get; set; }
 
     private List<MenuTreeOut> Menus { get; set; } = new();
@@ -169,6 +211,13 @@
 
     /// <summary>退出登录按钮是否已点过（确认后整页跳转中，防连点重复提交）</summary>
     private bool _logoutBusy;
+
+    /// <summary>
+    /// 是否正在「主动退出登录」。置位后不再弹「登录状态已失效」弹窗：登出动作本身就会让
+    /// 服务端把本会话的接口全部判成未登录（连服务端踢连接的通知都会到），
+    /// 两条路径叠起来就是用户看到的「退出登录后又弹一个请重新登录的框」。
+    /// </summary>
+    private bool _loggingOut;
 
     /// <summary>弹窗倒计时秒数</summary>
     private int _expiredSeconds = 5;
@@ -185,6 +234,9 @@
     /// <summary>待执行「把当前菜单滚进可视区」：展开分组后要等这一帧渲染完再调 JS，否则节点还不存在</summary>
     private bool _revealMenuPending;
 
+    /// <summary>路由已经切完、等这一帧渲染完再收掉 busy.js 的导航等待（避免只靠 DOM 观察器兜底）</summary>
+    private bool _stopNavPending;
+
     /// <summary>界面名称：数据库（平台配置）里配什么就显示什么，没配就用 appsettings 的 Ui:Title</summary>
     private string TitleText => string.IsNullOrWhiteSpace(Profile?.Title) ? "管理后台" : Profile!.Title;
 
@@ -199,20 +251,27 @@
     }
 
     /// <summary>主色对应的 rgb 三元组（Bootstrap 的 rgba(var(--bs-primary-rgb), x) 要用）</summary>
-    private string PrimaryColorRgb
-    {
-        get
-        {
-            var color = PrimaryColor.TrimStart('#');
-            if (color.Length != 6)
-            {
-                return "13, 110, 253";
-            }
+    private string PrimaryColorRgb => HexToRgb(PrimaryColor);
 
-            var r = Convert.ToInt32(color[..2], 16);
-            var g = Convert.ToInt32(color.Substring(2, 2), 16);
-            var b = Convert.ToInt32(color.Substring(4, 2), 16);
+    /// <summary>#RRGGBB → "r, g, b"；格式不对回落 Bootstrap 默认蓝的 rgb</summary>
+    private static string HexToRgb(string color)
+    {
+        var hex = (color ?? string.Empty).TrimStart('#');
+        if (hex.Length != 6)
+        {
+            return "13, 110, 253";
+        }
+
+        try
+        {
+            var r = Convert.ToInt32(hex[..2], 16);
+            var g = Convert.ToInt32(hex.Substring(2, 2), 16);
+            var b = Convert.ToInt32(hex.Substring(4, 2), 16);
             return $"{r}, {g}, {b}";
+        }
+        catch (FormatException)
+        {
+            return "13, 110, 253";
         }
     }
 
@@ -253,6 +312,50 @@
     private string ProfilePath => Session?.IsPlatformUser == true ? "/admin/plat/profile" : "/admin/profile";
 
     /// <summary>
+    /// 「个人设置」页地址：同样有平台/租户两套路由（区域守卫要求平台身份只能进 /admin/plat/**）。
+    /// 与「个人信息」分开：那边改账号资料，这边改界面与提醒偏好。
+    /// </summary>
+    private string SettingsPath => Session?.IsPlatformUser == true ? "/admin/plat/settings" : "/admin/settings";
+
+    /// <summary>当前登录用户的个人设置（外壳启动时读一次，换页不重复读）</summary>
+    private SysUserSettingOutDto? UserSetting { get; set; }
+
+    /// <summary>个人设置里的主题色（未设置时为空，界面主色仍走品牌配置）</summary>
+    private string? UserThemeColor => ThemeColorMap.TryGetValue((UserSetting?.ThemeColor ?? string.Empty).Trim(), out var hex) ? hex : null;
+
+    /// <summary>生效的主色：个人设置优先，其次品牌配置</summary>
+    private string EffectivePrimaryColor => UserThemeColor ?? PrimaryColor;
+
+    /// <summary>生效主色的 rgb 三元组</summary>
+    private string EffectivePrimaryColorRgb => HexToRgb(EffectivePrimaryColor);
+
+    /// <summary>界面密度（宽松 / 紧凑）对应的根节点类名</summary>
+    private string DensityClass => string.Equals(UserSetting?.Density, "compact", StringComparison.OrdinalIgnoreCase)
+        ? "bc-density-compact"
+        : "bc-density-comfortable";
+
+    /// <summary>
+    /// 主题模式：light / dark / auto（auto = 跟随系统）。
+    /// 空值或历史脏值一律按浅色处理，与后端 SysUserSettingService.ThemeModes 白名单保持同一口径。
+    /// </summary>
+    private string ThemeMode => (UserSetting?.ThemeMode ?? string.Empty).Trim().ToLowerInvariant() switch
+    {
+        "dark" => "dark",
+        "auto" => "auto",
+        _ => "light"
+    };
+
+    /// <summary>主题色预设（与后端 SysUserSettingService.ThemeColors 白名单一一对应）</summary>
+    private static readonly Dictionary<string, string> ThemeColorMap = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["teal"] = "#0f766e",
+        ["blue"] = "#2563eb",
+        ["indigo"] = "#4f46e5",
+        ["green"] = "#059669",
+        ["graphite"] = "#475569"
+    };
+
+    /// <summary>
     /// 顶栏问号打开的操作手册：平台身份看平台手册（租户全生命周期），租户身份看租户手册（系统管理面）。
     /// 手册是随 RCL 发布的静态 HTML（`wwwroot/manual/*.html`），发布后在 `/_content/BaseCore.Admin/manual/` 下。
     /// </summary>
@@ -272,8 +375,21 @@
         SessionEvents.ProfileChanged += OnProfileChanged;
         Navigation.LocationChanged += OnLocationChanged;
 
-        Session = await SessionAccessor.GetAsync();
-        Menus = Session?.Menus ?? new List<MenuTreeOut>();
+        // 电路首帧：先用预渲染带过来的外壳数据画一帧（同步，不 await），
+        // 让侧栏/品牌/身份标签的第一帧就和预渲染一致，后面真实数据回来时内容相同、界面不再跳一下。
+        if (Shell is not null)
+        {
+            Session = Shell.ToSession();
+            Menus = Shell.Menus;
+            Profile = Shell.ToProfile();
+        }
+
+        var liveSession = await SessionAccessor.GetAsync();
+        if (liveSession is not null)
+        {
+            Session = liveSession;
+            Menus = liveSession.Menus ?? new List<MenuTreeOut>();
+        }
 
         // 导航树是登录时缓存的，删/改菜单后不重拉就会“删掉的菜单刷新后还在”：
         // 每次布局初始化（＝整页刷新）按当前身份重取一次并回写会话。
@@ -281,13 +397,84 @@
 
         // 租户身份要读“本租户”的品牌：只取平台行会让租户管理员改完自己的配置后，
         // 外壳仍显示平台名称（用户报的“租户配置显示的还是平台配置”就是这个原因）。
-        Profile = await LoadBrandAsync();
+        // 读不到时保留预渲染带过来的品牌，别把已经画对的界面再抹回默认值。
+        Profile = await LoadBrandAsync() ?? Profile;
+
+        // 个人设置（主题色 / 界面密度 / 默认首页 / 列表分页）：随外壳初始化读一次，
+        // 页面内保存后走 SessionEvents.ProfileChanged 重新拉（见 OnProfileChanged），不用每次导航都请求。
+        UserSetting = await LoadUserSettingAsync();
+        UiUserPrefs.Apply(UserSetting);
+        await ApplyUserHomeAsync();
 
         // 首页页签固定存在且不可关闭：进来第一屏就是它
         TabService.SetHome(HomePath, "首页");
         RegisterCurrentTab();
         // 深链接直接打开某个二级页面时，左侧要停在它所在的分组上（分组被收起过就展开）
         RevealMenuInSidebar();
+
+        // 把外壳数据存进组件状态：预渲染阶段存下来给交互式电路首帧用；电路里再存一次是为了
+        // 断线重连时也有数据可恢复（重连会基于上一次持久化的状态重建组件）。
+        if (Session is not null)
+        {
+            Shell = UiShellSnapshot.From(Session, Profile);
+        }
+    }
+
+    /// <summary>是否已按「个人设置 → 默认首页」跳转过（本次外壳实例只做一次，避免用户点首页又被弹走）</summary>
+    private bool _userHomeApplied;
+
+    /// <summary>已经写到 &lt;html&gt; 上的主题模式（避免每帧都做一次 JS 互操作）</summary>
+    private string? _appliedThemeMode;
+
+    /// <summary>读取当前登录用户的个人设置；失败返回 null——偏好读不到不能挡住后台</summary>
+    private async Task<SysUserSettingOutDto?> LoadUserSettingAsync()
+    {
+        try
+        {
+            var result = await Api.PostAsync<SysUserSettingOutDto>("/api/SysUserSetting/Load");
+            return result.Succeeded ? result.Data : null;
+        }
+#pragma warning disable CA1031 // 老版本后端没有这个接口时也只降级，不能让外壳起不来
+        catch (Exception)
+#pragma warning restore CA1031
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// 按个人设置的「默认首页」落地：只在本次外壳启动、且当前正好停在身份首页时跳一次。
+    /// 平台身份不能跳租户页、租户身份不能跳平台页（区域守卫会把越界的请求弹到 /admin/denied）。
+    /// </summary>
+    private async Task ApplyUserHomeAsync()
+    {
+        if (_userHomeApplied)
+        {
+            return;
+        }
+
+        _userHomeApplied = true;
+
+        var target = (UserSetting?.HomePath ?? string.Empty).Trim();
+        if (target.Length == 0)
+        {
+            return;
+        }
+
+        var current = "/" + Navigation.ToBaseRelativePath(Navigation.Uri).TrimEnd('/');
+        if (!string.Equals(current, HomePath, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(target, HomePath, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        var targetIsPlat = target.StartsWith("/admin/plat", StringComparison.OrdinalIgnoreCase);
+        if (targetIsPlat == (Session?.IsPlatformUser == true))
+        {
+            Navigation.NavigateTo(target);
+        }
+
+        await Task.CompletedTask;
     }
 
     /// <summary>
@@ -296,11 +483,40 @@
     /// </summary>
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        // 主题模式：head 里的脚本已经按服务端偏好上过色（首帧不闪），
+        // 这里在交互式运行时兜一次 —— 「跟随系统」要重新解析，个人设置保存后（ProfileChanged → 重渲染）也走这里。
+        if (!string.Equals(_appliedThemeMode, ThemeMode, StringComparison.Ordinal))
+        {
+            _appliedThemeMode = ThemeMode;
+            try
+            {
+                await JS.InvokeVoidAsync("bcTheme.apply", ThemeMode);
+            }
+            catch (JSException)
+            {
+                // 静态 SSR / 脚本还没加载：head 那份脚本已经处理过，忽略即可
+            }
+        }
+
         // 先把上一轮导航排队的「菜单定位」做掉：分组在这帧之前才展开，节点现在才存在
         if (_revealMenuPending)
         {
             _revealMenuPending = false;
             await RevealActiveMenuAsync();
+        }
+
+        // 路由切换后的新页面已经渲染到 DOM：通知 busy.js 收掉导航等待（原来只靠 MutationObserver）。
+        if (_stopNavPending)
+        {
+            _stopNavPending = false;
+            try
+            {
+                await BusyJs.InvokeVoidAsync("bcBusy.routeDone");
+            }
+            catch (Exception ex) when (ex is JSException or InvalidOperationException or NotSupportedException)
+            {
+                // 静态 SSR / 电路断开：没有遮罩可收，忽略
+            }
         }
 
         if (!firstRender || _socketConnected)
@@ -352,7 +568,7 @@
                 return;
             }
 
-            if (token.IsCancellationRequested || _expiredOpen)
+            if (token.IsCancellationRequested || _expiredOpen || _loggingOut)
             {
                 continue;
             }
@@ -460,6 +676,11 @@
         => _ = InvokeAsync(async () =>
         {
             Session = await SessionAccessor.GetFreshAsync() ?? Session;
+
+            // 个人设置保存后由「个人设置」页触发同一个事件：重读偏好，主题色/密度立即生效，不用刷新整页
+            UserSetting = await LoadUserSettingAsync();
+            UiUserPrefs.Apply(UserSetting);
+
             StateHasChanged();
         });
 
@@ -528,15 +749,51 @@
     private void OnLocationChanged(object? sender, LocationChangedEventArgs args)
         => _ = InvokeAsync(async () =>
         {
+            if (GuardArea())
+            {
+                return;
+            }
+
             RegisterCurrentTab();
             // 点右边页签过来的：左侧对应的一级模块如果被收起过，先展开，再把高亮项滚进可视区
             RevealMenuInSidebar();
+            _stopNavPending = true;
             StateHasChanged();
 
             // .bc-content 是布局里长期存在的滚动容器：SPA 切换页签只换子内容，不会自动回到顶部，
             // 上一页滚过之后切过来，新页会以“已经滚下去”的形态出现（用户反馈的“整体往上移动”）。
             await ResetContentScrollAsync();
         });
+
+    /// <summary>
+    /// 区域守卫（SPA 版）：服务端那条区域守卫只在整页请求时执行，Blazor 交互式路由
+    /// （<c>Nav.NavigateTo</c>、页签切换、宠物跳转）不会再发一次文档请求，
+    /// 于是租户身份能被带到 <c>/admin/plat/**</c> 这种平台页面上（2026-11-22 用户反馈：
+    /// 租户登录后用 AI 宠物跳到了平台配置页）。这里按会话身份校正区域，越界直接送 <c>/admin/denied</c>。
+    /// </summary>
+    private bool GuardArea()
+    {
+        if (Session is null)
+        {
+            return false;
+        }
+
+        var relative = "/" + Navigation.ToBaseRelativePath(Navigation.Uri);
+        var target = relative.Split('?')[0].Split('#')[0].TrimEnd('/');
+        if (target.Length == 0 || target.StartsWith("/admin/denied", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var pageIsPlatform = target.StartsWith("/admin/plat", StringComparison.OrdinalIgnoreCase);
+        if (pageIsPlatform == Session.IsPlatformUser)
+        {
+            return false;
+        }
+
+        Navigation.NavigateTo(pageIsPlatform ? "/admin/denied?plat=1" : "/admin/denied", replace: true);
+        return true;
+    }
 
     /// <summary>
     /// 让左侧菜单跟上当前页面：展开当前路由所在的整条分组链，并标记待渲染后滚动定位。
@@ -683,7 +940,30 @@
         }
 
         _logoutBusy = true;
+        _loggingOut = true;
+
+        // 告诉页面脚本「这次退出是用户自己点的」：服务端在登出时会顺手把本会话的所有连接踢下线
+        // （同会话的其它页签确实该看到「本页即将退出」），但本页马上要整页跳走，
+        // 再弹一个「登录状态已失效，请重新登录」的遮罩就是用户反馈的那个多余弹窗。
+        await MarkSelfLogoutAsync();
+
         Navigation.NavigateTo("/admin/logout", forceLoad: true);
+    }
+
+    /// <summary>
+    /// 在页面脚本里标记「本次是主动退出登录」：internal-socket.js 收到 forceLogout、
+    /// MainLayout 的会话失效弹窗都按这个标记跳过，避免退出登录时又冒一个「请重新登录」的遮罩。
+    /// </summary>
+    private async Task MarkSelfLogoutAsync()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("bcMarkSelfLogout");
+        }
+        catch (Exception)
+        {
+            // 脚本还没加载 / 电路已断开：标记失败不影响登出本身（最坏情况是遮罩照旧弹一次）
+        }
     }
 
     private void RegisterCurrentTab()
@@ -777,6 +1057,13 @@
             return "外部页面";
         }
 
+        // 业务系统在 AddBaseCoreAdmin 里登记的中文名（PMCase 的「医案录入」「方剂组成」等）。
+        // 这些页面带主键/查询参数，菜单里只有列表页，落不到上面的菜单匹配；没有这张表就会显示成路径串。
+        if (UiPageTitles.TryResolve(path, out var registeredTitle))
+        {
+            return registeredTitle;
+        }
+
         return FallbackTitles.TryGetValue(path, out var title) ? title : path.TrimStart('/');
     }
 
@@ -868,6 +1155,9 @@
         // 平台身份走 /admin/plat/profile（区域守卫要求平台区在 /admin/plat 下），两个地址共用同一个页面
         ["/admin/profile"] = "个人信息",
         ["/admin/plat/profile"] = "个人信息",
+        // 个人设置同样只在顶栏头像下拉里进；平台身份走 /admin/plat/settings
+        ["/admin/settings"] = "个人设置",
+        ["/admin/plat/settings"] = "个人设置",
         ["/admin/plat/tenant-audit"] = "租户审核",
         ["/admin/sys/operation-log"] = "操作日志",
         ["/admin/plat/operation-log"] = "平台操作日志",
@@ -890,7 +1180,7 @@
                 return;
             }
 
-            if (_expiredOpen)
+            if (_expiredOpen || _loggingOut)
             {
                 return;
             }
@@ -898,6 +1188,15 @@
             // 强制下线「自己」时，SignalR 的 forceLogout 覆盖层（internal-socket.js）与这次 401 几乎同时到达：
             // 覆盖层那边已经在倒计时跳登录页，这里不能再叠第二个弹窗。
             if (await IsSessionEndShownAsync())
+            {
+                return;
+            }
+
+            // 「本电路没有会话」还有第二种成因，而且会话其实是好的：在匿名页（登录页）上用增强导航
+            // 进了后台，电路身份在创建时就固定成匿名，所有接口都被判未登录（真实现象：登录态下再打开
+            // 登录页 → 点「继续」→ 空菜单 + 本弹窗，随后把有效会话一起登出）。
+            // 这时整页重载一次就能自愈（新电路在预渲染阶段带身份）；15 秒内只重载一次，避免真失效时刷屏。
+            if (await TryRecoverByReloadAsync())
             {
                 return;
             }
@@ -943,6 +1242,24 @@
             "/admin/logout?expired=1" + (isPlatformArea ? "&plat=1" : string.Empty),
             forceLoad: true,
             replace: true);
+    }
+
+    /// <summary>
+    /// 会话失效时先尝试「整页重载自愈」：只有本电路的会话 ID 拿不到（匿名电路 / 陈旧页签）才会走到这里，
+    /// 而浏览器里的登录 Cookie 往往是好的，重载一次就能恢复，比直接登出（把有效会话一起清掉）友好得多。
+    /// 重载由 <c>layout.js</c> 的 <c>window.bcSessionRecover</c> 执行，并在 sessionStorage 里限流（15 秒一次）。
+    /// </summary>
+    private async Task<bool> TryRecoverByReloadAsync()
+    {
+        try
+        {
+            return await JS.InvokeAsync<bool>("bcSessionRecover");
+        }
+        catch (Exception ex) when (ex is JSException or InvalidOperationException or NotSupportedException)
+        {
+            // 脚本没加载 / 电路已在销毁：退回原来的登出流程
+            return false;
+        }
     }
 
     /// <summary>是否已经有「会话失效」提示在显示（JS 覆盖层或本组件的弹窗）</summary>

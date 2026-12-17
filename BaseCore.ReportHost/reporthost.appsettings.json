@@ -3,6 +3,9 @@
     "Enabled": false,
     "Urls": "http://127.0.0.1:5499",
     "BaseCoreBaseUrl": "http://127.0.0.1:5199",
+    // 浏览器跳回主应用用的地址（/api/host-info 下发给 app.js）：留空 = 按请求现算（同站子应用/反代前缀都不用配）；
+    // 只有报表服务拆成独立端口或独立域名对外、请求里读不出主应用站点时才写死，如 "http://ywz136147.top"
+    "BrowserBaseUrl": "",
     "TimeoutSeconds": 120
   },
   "Logging": {

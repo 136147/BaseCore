@@ -20,6 +20,18 @@ public sealed class MessagingOptions
     /// <summary>应用名（写入消息头 AppId，便于在 RabbitMQ 管理台分辨来源）。</summary>
     public string AppName { get; set; } = "BaseCore";
 
+    /// <summary>
+    /// 队列/交换机名字空间（多套部署共用同一个 RabbitMQ 时用来隔离）。
+    /// </summary>
+    /// <remarks>
+    /// <para>为空时依次回落：顶层 <c>AppCode</c> → <see cref="AppName"/>；全为空则不加前缀（与老部署的队列名完全一致）。</para>
+    /// <para>生效形式：本部署所有队列、交换机、路由键统一变成 <c>{名字空间}.原名</c>，例如
+    /// <c>basecore.log</c> → <c>BaseCoreDemo.basecore.log</c>。两套部署只要这个值不同，就不会抢同一条队列。</para>
+    /// <para><b>租户不进名字空间</b>：一套部署服务全部租户，消费者是共享的，租户已在消息载荷的 TenantId 里；
+    /// 把租户塞进队列名只会让消费者按租户翻倍，并不会多隔离出什么。</para>
+    /// </remarks>
+    public string Namespace { get; set; } = string.Empty;
+
     /// <summary>工作节点编号（Maomi.MQ 用于区分多实例；同一应用各实例给不同值）。</summary>
     public int WorkId { get; set; } = 1;
 

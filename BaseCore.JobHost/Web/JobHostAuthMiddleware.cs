@@ -281,7 +281,7 @@ public sealed class JobHostAuthMiddleware
              <body style="font-family:system-ui,'Microsoft YaHei',sans-serif;padding:48px;line-height:1.8">
                <h2>未授权</h2>
                <p>{System.Net.WebUtility.HtmlEncode(message)}</p>
-               <p><a href="/">前往登录页</a></p>
+               <p><a href="./">前往登录页</a></p>
              </body></html>
              """);
     }

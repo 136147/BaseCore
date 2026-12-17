@@ -63,6 +63,32 @@ namespace BaseCore.DBCore.Method
         #endregion
 
         /// <summary>
+        /// 目标库里是否已经有底座的核心表。
+        /// </summary>
+        /// <remarks>
+        /// 用途：<c>AInitDB.txt</c> 只证明「这个输出目录曾经初始化过某个库」，换库/重建库后它仍然在，
+        /// 单看它会让全量建表被跳过。这里用三张最基础的表做哨兵（用户/系统配置/租户），
+        /// 缺任意一张就按「没初始化过」处理。探测失败（连不上库等）同样按未初始化处理，
+        /// 让后面的全量初始化去给出真正的错误信息，而不是静默跳过。
+        /// </remarks>
+        private static bool CoreTablesInitialized()
+        {
+            try
+            {
+                using var probeDb = ConnInit.GetDbNew();
+
+                return probeDb.DbMaintenance.IsAnyTable("SYS_USER", false)
+                       && probeDb.DbMaintenance.IsAnyTable("SYS_CONFIG", false)
+                       && probeDb.DbMaintenance.IsAnyTable("SYS_TENANT", false);
+            }
+            catch (Exception ex)
+            {
+                LogSaveHelper.LogSaveError(ex, "[降级] 检查核心表是否存在失败，按未初始化处理");
+                return false;
+            }
+        }
+
+        /// <summary>
         /// 品牌配置迁移：把旧版散落在 SYS_PLAT_CONFIG（平台）与 SYS_CONFIG（各租户）里的
         /// ui.title / ui.logo / ui.footer / ui.primaryColor 四行键值，合成 SYS_BRANDING 的一行。
         /// </summary>
@@ -182,6 +208,190 @@ namespace BaseCore.DBCore.Method
                 CreatedTime = DateTime.Now,
                 IsEnabled = true
             }).ExecuteCommand();
+        }
+
+        /// <summary>
+        /// 品牌配置出厂值（幂等）：平台 / 默认租户 / 模板租户各补一行，只在对应作用域还没有行时插入。
+        /// </summary>
+        /// <remarks>
+        /// <para>为什么需要：新库没有历史上的 <c>PLAT_CONFIG</c> / <c>SYS_CONFIG</c> 的 <c>ui.*</c> 键值行，
+        /// <see cref="MigrateBranding"/> 无事可迁，<c>SYS_BRANDING</c> 就是空表 —— 平台配置页打开一片空白，
+        /// 界面只能落到代码里的兜底值（改品牌也无处可存）。</para>
+        /// <para>幂等口径：按作用域（平台 / 租户编码）判重，已有行一律不动 —— 用户改过的品牌不能被启动覆盖。
+        /// 模板租户也补一行，新开租户按模板租户拷贝配置时才带得上品牌。</para>
+        /// </remarks>
+        private static void EnsureBrandingSeeds(ISqlSugarClient db)
+        {
+            if (!db.DbMaintenance.IsAnyTable("SYS_BRANDING", false))
+            {
+                return;
+            }
+
+            var existing = db.Queryable<SysBranding>()
+                .IgnoreAllFilters()
+                .Where(x => !x.IsDeleted)
+                .ToList();
+
+            bool Has(int scope, string tenantCode) => existing.Any(x => x.Scope == scope
+                && string.Equals(x.TenantId ?? string.Empty, tenantCode, StringComparison.OrdinalIgnoreCase));
+
+            var seeded = 0;
+
+            // 平台：平台后台的品牌（界面标题、主色）
+            if (!Has(BrandingScope.Platform, BrandingScope.PlatformTenantCode))
+            {
+                InsertBrandingRow(db, BrandingScope.Platform, BrandingScope.PlatformTenantCode, new (string?, string?)[]
+                {
+                    ("ui.title", "平台管理"),
+                    ("ui.footer", "BaseCore © 2026"),
+                    ("ui.primaryColor", "#3980ea")
+                });
+                seeded++;
+            }
+
+            // 默认租户：登录后租户后台的品牌
+            var defaultCode = DBConfigHelper.DefaultCode;
+            if (!string.IsNullOrWhiteSpace(defaultCode) && !Has(BrandingScope.Tenant, defaultCode))
+            {
+                InsertBrandingRow(db, BrandingScope.Tenant, defaultCode, new (string?, string?)[]
+                {
+                    ("ui.title", "租户管理"),
+                    ("ui.footer", "BaseCore © 2026"),
+                    ("ui.primaryColor", "#0d6efd")
+                });
+                seeded++;
+            }
+
+            // 模板租户：新开租户按模板租户拷贝配置，品牌跟着带过去
+            if (!Has(BrandingScope.Tenant, TenantInitService.TemplateTenantCode))
+            {
+                InsertBrandingRow(db, BrandingScope.Tenant, TenantInitService.TemplateTenantCode, new (string?, string?)[]
+                {
+                    ("ui.title", "租户管理"),
+                    ("ui.footer", "BaseCore © 2026"),
+                    ("ui.primaryColor", "#0d6efd")
+                });
+                seeded++;
+            }
+
+            if (seeded > 0)
+            {
+                LogSaveHelper.LogSysData($"补齐品牌配置出厂值 {seeded} 行", "DBInit");
+            }
+        }
+
+        /// <summary>
+        /// 平台菜单按编码去重（幂等）：同一租户下同 <c>code</c> 出现多行时合并成一行。
+        /// </summary>
+        /// <remarks>
+        /// <para>重复来源（2026-11 实测）：空库首次启动时 <c>DBSeedService.EnsurePlatformOpsMenus</c> 先按编码
+        /// 建出「运维管理」分组与它的页签，随后 <c>InitSysData</c> 里的历史硬编码 Id 种子（<c>InitPlatMenu</c>）
+        /// 又盲插一份 —— 同一个 code 在 PLATFORM 下就有了两行：导航重复、角色授权弹窗勾一处另一处不生效、
+        /// 按钮显隐按错行判断。</para>
+        /// <para>保留哪一行：优先「被角色授权引用最多」的行（授权按菜单 Id 关联，留着被引用的那行最省事）；
+        /// 相同则页面/分组优于按钮；再相同保留 Id 最小的（历史硬编码行，按钮种子与平台角色种子引用的就是它）。</para>
+        /// <para>合并动作：子行 <c>mstid</c> 从多余行改挂到保留行；<c>plat_role_permission</c> 里指向多余行的授权
+        /// 改挂保留行（同一角色已有该行就跳过，避免撞唯一键）；多余行与多余授权都**软删**（留痕，可人工恢复）。</para>
+        /// </remarks>
+        private static void MergeDuplicatePlatformMenus(ISqlSugarClient db)
+        {
+            var rows = db.Queryable<PlatMenu>()
+                .IgnoreAllFilters()
+                .Where(x => !x.IsDeleted)
+                .ToList();
+
+            if (rows.Count == 0)
+            {
+                return;
+            }
+
+            var duplicateGroups = rows
+                .GroupBy(x => (Tenant: (x.TenantId ?? string.Empty).Trim(),
+                               Code: (x.Code ?? string.Empty).Trim().ToLowerInvariant()))
+                .Where(g => g.Count() > 1)
+                .ToList();
+
+            if (duplicateGroups.Count == 0)
+            {
+                return;
+            }
+
+            var hasGrantTable = db.DbMaintenance.IsAnyTable("PLAT_ROLE_PERMISSION", false);
+            var grants = hasGrantTable
+                ? db.Queryable<PlatRolePermission>()
+                    .IgnoreAllFilters()
+                    .Where(x => !x.IsDeleted)
+                    .ToList()
+                : new List<PlatRolePermission>();
+
+            var grantCounts = grants
+                .GroupBy(x => x.MenuId)
+                .ToDictionary(g => g.Key, g => g.Count());
+
+            var merged = 0;
+            foreach (var group in duplicateGroups)
+            {
+                var ordered = group
+                    .OrderByDescending(x => grantCounts.TryGetValue(x.Id, out var count) ? count : 0)
+                    .ThenBy(x => x.Type == SysMenuEnum.Button ? 1 : 0)
+                    .ThenBy(x => x.Id)
+                    .ToList();
+
+                var keep = ordered[0];
+                foreach (var extra in ordered.Skip(1))
+                {
+                    // 子行（页签/按钮）改挂到保留行
+                    db.Updateable<PlatMenu>()
+                        .SetColumns(x => x.MstId == keep.Id)
+                        .Where(x => x.MstId == extra.Id)
+                        .ExecuteCommand();
+
+                    // 角色授权改挂到保留行（同一角色已有该行就跳过）
+                    if (hasGrantTable)
+                    {
+                        foreach (var grant in grants.Where(x => x.MenuId == extra.Id))
+                        {
+                            var already = grants.Any(x => x.MenuId == keep.Id
+                                && x.MstId == grant.MstId
+                                && string.Equals(x.TenantId ?? string.Empty, grant.TenantId ?? string.Empty,
+                                    StringComparison.OrdinalIgnoreCase));
+                            if (already)
+                            {
+                                continue;
+                            }
+
+                            db.Insertable(new PlatRolePermission
+                            {
+                                Id = YitIdHelper.NextId(),
+                                MenuId = keep.Id,
+                                MstId = grant.MstId,
+                                TenantId = grant.TenantId,
+                                OrgId = grant.OrgId,
+                                CreatedId = grant.CreatedId,
+                            }).ExecuteCommand();
+                        }
+
+                        db.Updateable<PlatRolePermission>()
+                            .SetColumns(x => x.IsDeleted == true)
+                            .Where(x => x.MenuId == extra.Id)
+                            .ExecuteCommand();
+                    }
+
+                    // 多余行软删（保留数据，误合并可人工恢复）
+                    db.Updateable<PlatMenu>()
+                        .SetColumns(x => x.IsDeleted == true)
+                        .Where(x => x.Id == extra.Id)
+                        .ExecuteCommand();
+
+                    merged++;
+                }
+            }
+
+            if (merged > 0)
+            {
+                LogSaveHelper.LogSysData(
+                    $"合并重复平台菜单 {merged} 行（按编码保留被授权引用的那一行，其余软删）", "DBInit");
+            }
         }
 
         /// <summary>

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using BaseCore.Shared;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -144,7 +145,8 @@ public sealed class JobHostLaunchService : IHostedService, IDisposable
     {
         var arguments = new List<string> { "--JobHost:Enabled=true" };
 
-        var urls = GetString("PublicUrl");
+        // 监听地址与对外地址分开：PublicUrl 可能带固定段（/job），不能当 listen url 传给 Kestrel。
+        var urls = SideHostPaths.ListenUrls(_configuration, SideHostPaths.JobSection, SideHostPaths.JobDefaultOrigin);
         if (!string.IsNullOrWhiteSpace(urls))
         {
             arguments.Add($"--JobHost:Urls={urls}");
@@ -154,6 +156,24 @@ public sealed class JobHostLaunchService : IHostedService, IDisposable
         if (!string.IsNullOrWhiteSpace(apiBaseUrl))
         {
             arguments.Add($"--JobHost:ApiBaseUrl={apiBaseUrl}");
+        }
+
+        // 调度服务自己的登录页会把账号密码代理回 BaseCore 的 /api/auth/login，
+        // 「会话是否还有效」也要回问 /api/Auth/Session；宿主换端口/换域名而这里不跟着变，
+        // 表现就是「调度服务页面登录不了」。所以与 PrintHost/ReportHost 一样显式透传。
+        var baseCoreBaseUrl = GetString("BaseCoreBaseUrl");
+        if (!string.IsNullOrWhiteSpace(baseCoreBaseUrl))
+        {
+            arguments.Add($"--JobHost:BaseCoreBaseUrl={baseCoreBaseUrl}");
+        }
+
+        // 验签配置随宿主走：下游（如 PMCase）用 HS256 对称密钥，与 BaseCore 仓库里的
+        // RS256 公钥 jwt.json 不是一回事；不跟着传，调度服务页面拿到的令牌一律「签名不正确」。
+        // 相对路径按子进程的程序目录（contentRoot）解析，所以 "..\jwt.json" 指父目录那份。
+        var jwtFile = GetString("JwtFile");
+        if (!string.IsNullOrWhiteSpace(jwtFile))
+        {
+            arguments.Add($"--JobHost:JwtFile={jwtFile}");
         }
 
         var token = GetString("Token");

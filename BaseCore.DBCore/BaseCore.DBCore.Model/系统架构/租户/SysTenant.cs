@@ -43,6 +43,21 @@ namespace BaseCore.DBCore.Model
         public string? Host { get; set; }
 
         /// <summary>
+        /// 所属物料行业（存 PLAT_MATERIAL_INDUSTRY.Code，空 = 未指定）
+        /// </summary>
+        /// <remarks>
+        /// <para>租户使用公共物料信息（物料主数据、物料分类、物料属性）时按这个行业做默认过滤：
+        /// 一个租户一个主行业（如中医药 TCM、电子装配 EL），不是多选；确实跨行业经营的租户先留空，
+        /// 后续要放开时再改成关联表，不在这一列上塞逗号分隔的多值。</para>
+        /// <para>存的是行业编码（大写），不是行业主键：物料的 <c>IndustryCode</c> 也是编码，
+        /// 过滤时两边能直接比较；服务层保存前会校验编码在「公共数据 · 物料行业」里存在且启用。</para>
+        /// <para>这是“默认过滤条件”而不是硬约束：租户仍可看到其它行业的公共数据（平台维护的公共主表），
+        /// 只是物料选择弹窗默认落在本行业上、允许手动切换。</para>
+        /// </remarks>
+        [SugarColumn(Length = 50, IsNullable = true, ColumnDescription = "所属物料行业编码")]
+        public string? MaterialIndustryCode { get; set; }
+
+        /// <summary>
         /// 状态
         /// </summary>
         /// <remarks>

@@ -107,7 +107,8 @@ public sealed class MqJobLogConsumer(
             };
 
             publisher
-                .PublishAsync(JobLogQueueNames.DeadLetterExchange, JobLogQueueNames.DeadLetterRoutingKey, deadLetter, NoProperties, CancellationToken.None)
+                // 与 MqLogConsumer 同理：默认交换机保持空，路由键（=死信队列名）过名字空间。
+                .PublishAsync(MqNaming.Exchange(JobLogQueueNames.DeadLetterExchange), MqNaming.RoutingKey(JobLogQueueNames.DeadLetterRoutingKey), deadLetter, NoProperties, CancellationToken.None)
                 .GetAwaiter()
                 .GetResult();
         }

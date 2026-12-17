@@ -5,7 +5,7 @@
     画布坐标用 px；拖拽与缩放事件通过回调交给设计器处理，渲染器本身不保存状态。
 *@
 <div class="bc-canvas-viewport @(DesignMode ? "is-design" : null)">
-    <div class="bc-canvas"
+    <div class="bc-canvas @CanvasClass"
          style="@CanvasStyle"
          @ref="_canvasRef"
          data-bc-canvas="1">
@@ -34,6 +34,9 @@
     [Inject] private IJSRuntime JS { get; set; } = default!;
 
     [Parameter] public ReportCanvasSpec? Spec { get; set; }
+
+    /// <summary>整页背景 JSON（SysReport.BackgroundDef）；为空按默认浅色网格</summary>
+    [Parameter] public string? BackgroundDef { get; set; }
 
     [Parameter] public ReportRunResult? Result { get; set; }
 
@@ -67,9 +70,14 @@
         {
             var width = Spec?.Canvas.Width > 0 ? Spec.Canvas.Width : 1000;
             var height = Spec?.Canvas.Height > 0 ? Spec.Canvas.Height : 600;
-            return $"width:{width}px;height:{height}px;--bc-canvas-grid:{Spec?.Canvas.Grid ?? 8}px;";
+            /* 背景拼在同一串内联样式里：默认背景返回空串（浅色渐变 + 网格由 .bc-canvas.is-default-bg 给，
+               见 CanvasClass），图片背景覆盖掉网格，无背景则透明。 */
+            return $"width:{width}px;height:{height}px;--bc-canvas-grid:{Spec?.Canvas.Grid ?? 8}px;"
+                + ReportBackgroundSpec.Parse(BackgroundDef).Css();
         }
     }
+
+    private string CanvasClass => ReportBackgroundSpec.Parse(BackgroundDef).CanvasClass;
 
     private static string ItemStyle(ReportCanvasItem item)
         => $"left:{item.X}px;top:{item.Y}px;width:{item.W}px;height:{item.H}px;z-index:{item.Z};";

@@ -327,7 +327,7 @@
      */
     function barcodeUrl(el, data) {
         var content = barcodeContent(el, data);
-        var url = '/api/print/barcode?kind=' + encodeURIComponent(str(el && el.kind) || 'qr') +
+        var url = 'api/print/barcode?kind=' + encodeURIComponent(str(el && el.kind) || 'qr') +
             '&content=' + encodeURIComponent(content) +
             '&scale=' + encodeURIComponent(String((el && el.scale) || 4)) +
             '&height=' + encodeURIComponent(String((el && el.height) || 80));

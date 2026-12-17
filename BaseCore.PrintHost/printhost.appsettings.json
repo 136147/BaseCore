@@ -13,6 +13,10 @@
     "Urls": "http://127.0.0.1:5399",
     "PublicUrl": "http://127.0.0.1:5399",
     "BaseCoreBaseUrl": "http://127.0.0.1:5199",
+    // 浏览器跳回主应用用的地址：留空 = 按请求现算（同站子应用/反代前缀都不用配）；
+    // 只有打印服务拆成独立端口或独立域名对外、请求里读不出主应用站点时才写死，如 "http://ywz136147.top"
+    // （独立端口对外时它也决定跨站样式表 /_content/** 从哪取，所以要写浏览器能访问的地址）
+    "BrowserBaseUrl": "",
     "JwtFile": "jwt.json",
     "PollSeconds": 5,
     "PendingBatchSize": 20,

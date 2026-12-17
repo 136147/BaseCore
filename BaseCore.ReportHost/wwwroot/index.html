@@ -29,8 +29,11 @@
             }
         })();
     </script>
-    <link rel="stylesheet" href="/reporthost.css" />
-    <link rel="stylesheet" href="/designer.css" />
+    <!-- 资源地址一律写相对路径：本宿主既可能挂在站点根（http://host:5499/），
+         也可能挂在 IIS 的子应用 /report 下（http://host:8888/report/）。
+         写死 /app.js 这种站点根绝对路径，子应用下会 404（根上根本没有这个文件）。 -->
+    <link rel="stylesheet" href="reporthost.css" />
+    <link rel="stylesheet" href="designer.css" />
 </head>
 <body>
 <!-- 嵌入形态的「返回系统」：脚本开的标签页能关就关（app.js 处理），关不掉再退回后台报表列表。 -->
@@ -70,8 +73,8 @@
 
 <div class="rh-toast" id="rh-toast" hidden></div>
 
-<script src="/app.js"></script>
-<script src="/designer.js"></script>
-<script src="/wizard.js"></script>
+<script src="app.js"></script>
+<script src="designer.js"></script>
+<script src="wizard.js"></script>
 </body>
 </html>

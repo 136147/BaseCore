@@ -1,0 +1,236 @@
+@page "/admin/plat/ops/print"
+@inject UiApiClient Api
+@inject UiSessionAccessor SessionAccessor
+@inject IConfiguration Configuration
+@inject IJSRuntime JS
+@inject UiToastService Toast
+
+<PageTitle>打印模板（全租户）</PageTitle>
+
+@*
+    平台「运维管理 → 打印模板」：与租户侧 /admin/sys/print 是同一套后端
+    （SysPrintTemplate 控制器 + SYS_PRINT_TEMPLATE 元数据，权限码同口径 sys_print_template:*），差别只有两点：
+    1. 平台身份不过租户过滤器，所以能看到所有租户的模板，列里多一个「归属」；
+    2. 「新增模板」必须指定落到哪个租户 —— 模板是按租户隔离的，平台令牌本身没有租户，
+       所以页头放一个「归属租户」下拉，选中后把它当打印服务的「工作租户」带过去（?tenant=），
+       设计器保存时服务端按工作租户写 TenantId。
+
+    不要为它单开 PlatPrintTemplate 控制器：一旦按租户拆分，「设计 / 预览 / 复制」的转发口径必然与
+    租户侧漂移（打印服务只认一套 X-Print-Tenant 语义）。
+*@
+<div class="bc-card">
+    <div class="bc-page-titles">
+        <h3>新增模板</h3>
+        <InfoHint Text="模板按租户隔离：先选归属租户，再进打印服务设计器建模板，保存后归属就是该租户。" />
+    </div>
+    <div class="bc-form-row">
+        <label>归属租户</label>
+        <select class="form-control" @bind="_newTenantId">
+            <option value="">请选择归属租户…</option>
+            @foreach (var choice in _tenantOptions.Choices)
+            {
+                <option value="@choice.Key">@choice.Value</option>
+            }
+        </select>
+        <button type="button" class="btn btn-primary"
+                disabled="@(string.IsNullOrWhiteSpace(_newTenantId))"
+                @onclick="OpenNewTemplateAsync">新增模板</button>
+    </div>
+</div>
+
+@*
+    「归属」列：跨租户总览时只显示 TenantId 编码分不清是谁的，所以多一列「归属」+ 同名查询下拉：
+    实体列仍是 tenantId（网格查询行只认真实列），显示名走 CellTemplates，候选走 FilterOptionSources。
+*@
+<EntityCrud Title="打印模板（全租户）"
+            Description="跨租户查看 SYS_PRINT_TEMPLATE 元数据；模板正文 .rtpf 由打印服务的网页设计器生成。「设计 / 预览打印 / 复制」会把该行的归属租户一并带给打印服务。"
+            Controller="SysPrintTemplate"
+            Entity="SysPrintTemplate"
+            PermissionPrefix="sys_print_template"
+            SearchField="code"
+            SearchPlaceholder="按编码模糊查询（列头筛选可查名称/分类/标题/类型）"
+            DeleteAction="Dels"
+            PageSize="20"
+            AllowCreate="false"
+            AllowEdit="false"
+            Fields="@_columns"
+            FilterOptionSources="@_tenantOptions.Filters"
+            CellTemplates="@_cellTemplates"
+            RowActions="@Actions" />
+
+@code {
+    /// <summary>实际列规格：平台页在最前面插「归属」，其余与租户侧打印模板列一致。</summary>
+    private string[] _columns = [];
+
+    /// <summary>「归属」列的下拉候选与显示名映射（平台项 + 所有租户）。</summary>
+    private TenantOptions _tenantOptions = TenantOptions.Empty;
+
+    /// <summary>页头「新增模板」选中的归属租户（空 = 还没选）。</summary>
+    private string? _newTenantId;
+
+    private readonly Dictionary<string, RenderFragment<Dictionary<string, JsonElement>>> _cellTemplates = new();
+
+    private static readonly string[] BaseColumns =
+    {
+        "code|编码", "name|名称", "category|分类", "title|标题",
+        // 类型列用字典：列表显示「网页打印 / 蓝牙打印」，表头筛选行也是同一个字典下拉
+        "templateType|类型|select|||||dict:PRINT_TEMPLATE_TYPE",
+        "version|版本", "fileSize|文件大小", "createdTime|创建时间"
+    };
+
+    /// <summary>打印服务站点地址（与菜单/应用配置同源，取不到回落到本机 5399）</summary>
+    private string PrintHostBase => SideHostPaths.PublicBase(
+        Configuration,
+        SideHostPaths.PrintSection,
+        SideHostPaths.Print,
+        SideHostPaths.PrintDefaultOrigin);
+
+    /// <summary>操作列：设计（打开独立设计界面）/ 预览打印 / 复制</summary>
+    private RenderFragment<Dictionary<string, JsonElement>> Actions => row =>
+        @<div class="bc-row-actions">
+            <button type="button" class="btn btn-sm btn-outline-primary"
+                    @onclick="() => OpenAsync(row, true)">设计</button>
+            <button type="button" class="btn btn-sm btn-outline-secondary"
+                    @onclick="() => OpenAsync(row, false)">预览打印</button>
+            <button type="button" class="btn btn-sm btn-outline-secondary"
+                    @onclick="() => CopyTemplateAsync(row)">复制</button>
+        </div>;
+
+    /// <inheritdoc />
+    protected override async Task OnInitializedAsync()
+    {
+        _columns = new[] { "tenantId|归属|select" }.Concat(BaseColumns).ToArray();
+        _cellTemplates[UiTenantOptions.Column] = row => @<text>
+            <span class="bc-tenant-badge">@_tenantOptions.Label(ReadText(row, "tenantName"), ReadText(row, UiTenantOptions.Column))</span>
+        </text>;
+
+        // 候选复用控制器自己的 Tenants 动作（TenantScopeLabels.OptionsAsync）：平台项 + 所有未删除租户
+        _tenantOptions = await UiTenantOptions.LoadAsync(Api, "/api/SysPrintTemplate/Tenants");
+    }
+
+    /// <summary>
+    /// 「新增模板」：不弹后台表单，直接打开打印服务的设计器（new=1），并把选中的归属租户带过去。
+    /// </summary>
+    /// <remarks>
+    /// 保存链路是「设计器 → PrintHost /api/print/templates/save → 转发到 BaseCore /api/SysPrintTemplate/Add」，
+    /// PrintHost 把 <c>?tenant=</c> 记成工作租户（<c>bc_printhost_tenant</c> Cookie），转发时带
+    /// <c>X-Print-Tenant</c>，服务端 Add 就落到该租户（见 SysPrintTemplateService.AddAsync 的 TenantId 赋值）。
+    /// </remarks>
+    private async Task OpenNewTemplateAsync()
+    {
+        var tenantId = _newTenantId?.Trim();
+        if (string.IsNullOrEmpty(tenantId))
+        {
+            Toast.Show("请先选择归属租户，再新增模板。", UiToastLevel.Info, 3);
+            return;
+        }
+
+        var token = await ReadSessionTokenAsync();
+        if (token is null)
+        {
+            return;
+        }
+
+        var url = PrintHostBase + "/design?new=1&embed=1&tenant=" + Uri.EscapeDataString(tenantId)
+                  + "#Token=" + Uri.EscapeDataString(token);
+        await JS.InvokeVoidAsync("open", url, "_blank");
+    }
+
+    /// <summary>
+    /// 复制模板：服务端克隆元数据 + 正文并另存一份 .rtpf 文件，新编码由服务端生成（源编码 + 4 位随机）。
+    /// </summary>
+    private async Task CopyTemplateAsync(Dictionary<string, JsonElement> row)
+    {
+        var code = ReadText(row, "code");
+        if (string.IsNullOrWhiteSpace(code))
+        {
+            Toast.Show("这一行没有模板编码，无法复制。", UiToastLevel.Info, 3);
+            return;
+        }
+
+        // 平台身份能看到所有租户的行：把行的 tenantId 一并提交，
+        // 服务端才不会按 Code 命中别的租户的同名模板（CopyAsync 用 X-Print-Tenant 或请求体租户收窄）
+        var tenantId = ReadText(row, "tenantId");
+        var result = await Api.PostAsync<JsonElement>("/api/SysPrintTemplate/Copy", new { code, tenantId });
+        if (!result.Succeeded)
+        {
+            Toast.Show(string.IsNullOrWhiteSpace(result.Message) ? "复制模板失败，请稍后重试。" : result.Message,
+                UiToastLevel.Danger, 4);
+            return;
+        }
+
+        var newCode = string.Empty;
+        if (result.Data.ValueKind == JsonValueKind.Object
+            && result.Data.TryGetProperty("code", out var newCodeValue))
+        {
+            newCode = UiFieldCatalog.RawOf(newCodeValue);
+        }
+
+        Toast.Show(string.IsNullOrWhiteSpace(newCode) ? "模板已复制。" : $"模板已复制：{newCode}", UiToastLevel.Success, 3);
+    }
+
+    /// <summary>
+    /// 取当前后台会话的令牌（服务端会话里就有，页面 JS 拿不到）。
+    /// 打印服务用它换自己的加密 Cookie；取不到就让用户回登录页，别打开一个必然 401 的界面。
+    /// </summary>
+    private async Task<string?> ReadSessionTokenAsync()
+    {
+        var session = await SessionAccessor.GetAsync();
+        if (session is null || string.IsNullOrWhiteSpace(session.Token))
+        {
+            Toast.Show("登录状态已失效，请重新登录后再打开打印服务。", UiToastLevel.Danger, 4);
+            return null;
+        }
+
+        return session.Token;
+    }
+
+    /// <summary>
+    /// 打开打印服务页面（设计器 / 预览），把该行的归属租户当工作租户带过去。
+    /// </summary>
+    /// <param name="row">网格行（必须有 code）</param>
+    /// <param name="designer">true = 模板设计器（embed=1，隐藏页头/退出登录）；false = 预览打印</param>
+    private async Task OpenAsync(Dictionary<string, JsonElement> row, bool designer)
+    {
+        var code = ReadText(row, "code");
+        if (string.IsNullOrWhiteSpace(code))
+        {
+            Toast.Show("这一行没有模板编码，无法打开打印服务。", UiToastLevel.Info, 3);
+            return;
+        }
+
+        // 令牌走 fragment：不进服务端日志、不发 Referer，打印服务读到后立刻抹掉再换 Cookie
+        var token = await ReadSessionTokenAsync();
+        if (token is null)
+        {
+            return;
+        }
+
+        var query = "?code=" + Uri.EscapeDataString(code);
+        // 平台身份进打印服务时，这一行的租户就是「工作租户」：列表/保存/复制/删除都收窄到它
+        var tenantId = ReadText(row, "tenantId");
+        if (!string.IsNullOrWhiteSpace(tenantId))
+        {
+            query += "&tenant=" + Uri.EscapeDataString(tenantId);
+        }
+
+        var fragment = "#Token=" + Uri.EscapeDataString(token);
+        var url = designer
+            ? PrintHostBase + "/design" + query + "&embed=1" + fragment
+            : PrintHostBase + "/list" + query + "&preview=1&embed=1" + fragment;
+
+        await JS.InvokeVoidAsync("open", url, "_blank");
+    }
+
+    /// <summary>取单元格文本（取不到返回 null）</summary>
+    private static string? ReadText(Dictionary<string, JsonElement> row, string name)
+    {
+        if (!row.TryGetValue(name, out var value))
+        {
+            return null;
+        }
+
+        var raw = UiFieldCatalog.RawOf(value);
+        return string.IsNullOrWhiteSpace(raw) ? null : raw;
+    }
+}

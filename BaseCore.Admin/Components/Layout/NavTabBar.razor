@@ -30,8 +30,28 @@
 </div>
 
 @code {
+    /// <summary>
+    /// 预渲染阶段记下的页签，随页面状态块带进交互式电路。
+    /// </summary>
+    /// <remarks>
+    /// 预渲染与电路是两个 DI 作用域，<see cref="UiTabService"/> 是 Scoped：不带上这份快照，
+    /// 电路首帧的页签集合就是空的，页签条会先整条消失再长回来（用户反馈的「首页标签闪两次」）。
+    /// </remarks>
+    [Microsoft.AspNetCore.Components.PersistentState]
+    public List<UiTab>? TabSnapshot { get; set; }
+
     /// <summary>页签变化时重绘（切页、关页都会触发）</summary>
-    private void OnTabsChanged() => _ = InvokeAsync(StateHasChanged);
+    private void OnTabsChanged()
+    {
+        // 预渲染阶段随时把最新页签存进快照：SetHome 是在 MainLayout 的异步初始化里调的，
+        // 可能晚于本组件的 OnInitialized，只在初始化时存会漏掉首页页签。
+        if (!RendererInfo.IsInteractive)
+        {
+            TabSnapshot = Tabs.Tabs.ToList();
+        }
+
+        _ = InvokeAsync(StateHasChanged);
+    }
 
     /// <summary>
     /// 页签被关掉：把这个页面的「网格现场」连带浏览器里的查询条件快照一起清掉。
@@ -70,6 +90,13 @@
 
     protected override void OnInitialized()
     {
+        // 电路刚建立：先把预渲染时的页签补回来，首帧才和 HTML 一致（否则页签条会闪一下）
+        Tabs.Restore(TabSnapshot);
+        if (!RendererInfo.IsInteractive)
+        {
+            TabSnapshot = Tabs.Tabs.ToList();
+        }
+
         Tabs.Changed += OnTabsChanged;
         Tabs.Closed += OnTabsClosed;
     }

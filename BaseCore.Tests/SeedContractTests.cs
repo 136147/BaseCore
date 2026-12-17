@@ -48,16 +48,17 @@ public class SeedContractTests
     }
 
     [Fact]
-    public void Platform_menu_seed_has_19_nodes_3_dirs_16_tabs()
+    public void Platform_menu_seed_has_20_nodes_3_dirs_17_tabs()
     {
         var dirs = Regex.Matches(PlatBody, @"Type = SysMenuEnum\.Menu").Count;
         var tabs = Regex.Matches(PlatBody, @"Type = SysMenuEnum\.Tab").Count;
 
         Assert.True(dirs == 3, $"平台菜单目录 {dirs} 个（应为 3）");
         // 2026-11：平台管理新增「联表查询演示」页签（plat_join_demo，/plat/join-demo）→ 15；
-        // 同月运维管理新增「文件管理」页签（plat_ops_file，/plat/file）→ 16
-        Assert.True(tabs == 16, $"平台菜单页面 {tabs} 个（应为 16）");
-        Assert.True(dirs + tabs == 19, $"平台菜单节点合计 {dirs + tabs} 个（应为 19）");
+        // 同月运维管理新增「文件管理」页签（plat_ops_file，/plat/file）→ 16；
+        // 同月运维管理新增「打印模板」页签（plat_ops_print，/plat/ops/print）→ 17
+        Assert.True(tabs == 17, $"平台菜单页面 {tabs} 个（应为 17）");
+        Assert.True(dirs + tabs == 20, $"平台菜单节点合计 {dirs + tabs} 个（应为 20）");
     }
 
     [Fact]

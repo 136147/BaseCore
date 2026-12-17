@@ -415,6 +415,30 @@ namespace BaseCore.DBCore.ViewModel
         /// <summary>开关行的名称（系统配置页面显示用）</summary>
         public string Name { get; set; } = "设备单点登录";
     }
+
+    /// <summary>
+    /// 登录页身份切换开关（存在 SYS_CONFIG 的平台行：Code = sys.loginSwitch，TenantId = PLATFORM）
+    /// </summary>
+    /// <remarks>
+    /// 语义：登录卡右上角要不要显示「平台管理登录 / 租户用户登录」的互跳按钮。
+    /// 默认（没有配置行）不显示——对外主入口不把平台管理登录摆给所有租户用户看，
+    /// 需要时由平台管理员在「平台配置 → 登录切换」打开；平台入口本身仍然可直接输 /admin/plat-login。
+    /// 这不是实体派生类型，所以不叫 *OutDto。
+    /// </remarks>
+    public class UiLoginSwitchDto
+    {
+        /// <summary>是否在登录页显示身份切换按钮</summary>
+        public bool LoginSwitch { get; set; }
+
+        /// <summary>当前作用域标识：固定为 PLATFORM（开关只有平台一行）</summary>
+        public string? Scope { get; set; }
+
+        /// <summary>开关行的编码（固定值，便于在系统配置里找到）</summary>
+        public string Code { get; set; } = "sys.loginSwitch";
+
+        /// <summary>开关行的名称（系统配置页面显示用）</summary>
+        public string Name { get; set; } = "登录切换";
+    }
 }
 
 namespace BaseCore

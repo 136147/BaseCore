@@ -1,0 +1,94 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  BaseCore.nupkg 里随包分发的三个独立服务：
+    content\Job\    → BaseCore.JobHost.exe    （定时任务调度，JobHost:Launch=true 时由宿主拉起）
+    content\Print\  → BaseCore.PrintHost.exe  （打印服务，PrintHost:Launch=true）
+    content\Report\ → BaseCore.ReportHost.exe （报表服务，ReportHost:Launch=true）
+
+  NuGet 不会自动把 content\ 下的文件放进输出目录（PackageReference 时代 content 只做兼容），
+  所以由这个 targets 在「构建完」和「发布完」各复制一次，与 BaseCore 自己 dotnet publish 出来的
+  Job\ / Print\ / Report\ 目录形态完全一致——三个启动器都是按 <程序目录>\Job\BaseCore.JobHost.exe
+  这种相对路径找可执行文件的，下游不需要改任何路径配置。
+
+  关掉随包复制（例如只想引用框架、不需要这三个服务）：-p:BaseCoreCopySideHosts=false，
+  或在项目里显式 <BaseCoreCopySideHosts>false</BaseCoreCopySideHosts>。
+-->
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+
+  <PropertyGroup>
+    <BaseCoreCopySideHosts Condition="'$(BaseCoreCopySideHosts)' == ''">true</BaseCoreCopySideHosts>
+    <!-- build\ 的上一级就是包根，content 放在包根下 -->
+    <BaseCoreSideHostsPackageRoot>$([MSBuild]::EnsureTrailingSlash($(MSBuildThisFileDirectory)..\content))</BaseCoreSideHostsPackageRoot>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(BaseCoreCopySideHosts)' == 'true'">
+    <_BaseCoreSideHostJob Include="$(BaseCoreSideHostsPackageRoot)Job\**\*" />
+    <_BaseCoreSideHostPrint Include="$(BaseCoreSideHostsPackageRoot)Print\**\*" />
+    <_BaseCoreSideHostReport Include="$(BaseCoreSideHostsPackageRoot)Report\**\*" />
+  </ItemGroup>
+
+  <!-- 构建：落到 $(OutDir)（dotnet run / dotnet build 的目录），启动器从 AppContext.BaseDirectory 找 -->
+  <Target Name="BaseCoreCopySideHostsToOutput"
+          AfterTargets="Build"
+          Condition="'$(BaseCoreCopySideHosts)' == 'true' and '@(_BaseCoreSideHostJob)' != ''">
+    <Copy SourceFiles="@(_BaseCoreSideHostJob)"
+          DestinationFiles="@(_BaseCoreSideHostJob->'$(OutDir)Job\%(RecursiveDir)%(Filename)%(Extension)')"
+          SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(_BaseCoreSideHostPrint)"
+          DestinationFiles="@(_BaseCoreSideHostPrint->'$(OutDir)Print\%(RecursiveDir)%(Filename)%(Extension)')"
+          SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(_BaseCoreSideHostReport)"
+          DestinationFiles="@(_BaseCoreSideHostReport->'$(OutDir)Report\%(RecursiveDir)%(Filename)%(Extension)')"
+          SkipUnchangedFiles="true" />
+  </Target>
+
+  <!-- 发布：同样落一份到 $(PublishDir)（publish 目录通常与 OutDir 不同） -->
+  <Target Name="BaseCoreCopySideHostsToPublish"
+          AfterTargets="Publish"
+          Condition="'$(BaseCoreCopySideHosts)' == 'true' and '@(_BaseCoreSideHostJob)' != ''">
+    <Copy SourceFiles="@(_BaseCoreSideHostJob)"
+          DestinationFiles="@(_BaseCoreSideHostJob->'$(PublishDir)Job\%(RecursiveDir)%(Filename)%(Extension)')"
+          SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(_BaseCoreSideHostPrint)"
+          DestinationFiles="@(_BaseCoreSideHostPrint->'$(PublishDir)Print\%(RecursiveDir)%(Filename)%(Extension)')"
+          SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(_BaseCoreSideHostReport)"
+          DestinationFiles="@(_BaseCoreSideHostReport->'$(PublishDir)Report\%(RecursiveDir)%(Filename)%(Extension)')"
+          SkipUnchangedFiles="true" />
+  </Target>
+
+  <!--
+    ── MinIO 随包分发 ───────────────────────────────────────────────────────────
+    包里的 content\MinIO\ 有 minio.exe 与默认 minio.json：
+      → 构建/发布后复制到 <输出>\MinIO\minio.exe
+      → minio.json 只复制到输出根目录（MinioServerLauncher 从站点根目录/程序目录找它），
+        且【仅当输出目录里没有】时复制，绝不覆盖宿主自己的 minio.json。
+    不想要：-p:BaseCoreCopyMinio=false，或把自己 minio.json 里的 Enabled 设成 false。
+  -->
+  <ItemGroup Condition="'$(BaseCoreCopyMinio)' != 'false'">
+    <_BaseCoreMinioFiles Include="$(BaseCoreSideHostsPackageRoot)MinIO\**\*" />
+  </ItemGroup>
+
+  <Target Name="BaseCoreCopyMinioToOutput"
+          AfterTargets="Build"
+          Condition="'$(BaseCoreCopyMinio)' != 'false' and '@(_BaseCoreMinioFiles)' != ''">
+    <Copy SourceFiles="@(_BaseCoreMinioFiles)"
+          DestinationFiles="@(_BaseCoreMinioFiles->'$(OutDir)MinIO\%(RecursiveDir)%(Filename)%(Extension)')"
+          SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(BaseCoreSideHostsPackageRoot)MinIO\minio.json"
+          DestinationFiles="$(OutDir)minio.json"
+          Condition="!Exists('$(OutDir)minio.json')" />
+  </Target>
+
+  <Target Name="BaseCoreCopyMinioToPublish"
+          AfterTargets="Publish"
+          Condition="'$(BaseCoreCopyMinio)' != 'false' and '@(_BaseCoreMinioFiles)' != ''">
+    <Copy SourceFiles="@(_BaseCoreMinioFiles)"
+          DestinationFiles="@(_BaseCoreMinioFiles->'$(PublishDir)MinIO\%(RecursiveDir)%(Filename)%(Extension)')"
+          SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(BaseCoreSideHostsPackageRoot)MinIO\minio.json"
+          DestinationFiles="$(PublishDir)minio.json"
+          Condition="!Exists('$(PublishDir)minio.json')" />
+  </Target>
+
+</Project>

@@ -31,7 +31,7 @@
     function closePreviewPage() {
         window.close();
         setTimeout(function () {
-            window.location.href = '/print';
+            window.location.href = 'list';
         }, 120);
     }
 
@@ -212,7 +212,7 @@
             message: message || ''
         };
         try {
-            fetch('/api/print/logs/write', {
+            fetch('api/print/logs/write', {
                 method: 'POST',
                 credentials: 'same-origin',
                 headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
@@ -291,7 +291,7 @@
             '&pageIndex=' + state.logs.pageIndex +
             '&pageSize=' + state.logs.pageSize;
 
-        return apiGet('/api/print/logs' + query).then(function (result) {
+        return apiGet('api/print/logs' + query).then(function (result) {
             var page = result.page || {};
             state.logs.items = page.datas || page.items || [];
             state.logs.total = page.totalCount || page.total || state.logs.items.length;
@@ -419,7 +419,7 @@
 
         el('printTbody').innerHTML = '<tr><td colspan="8" class="bc-print-empty-cell">正在加载…</td></tr>';
 
-        return apiGet('/api/print/templates' + query).then(function (result) {
+        return apiGet('api/print/templates' + query).then(function (result) {
             var page = result.page || {};
             state.items = page.datas || page.items || [];
             state.total = page.totalCount || page.total || state.items.length;
@@ -899,7 +899,7 @@
      * 内容只可能是指令文本（服务端还会拒掉模板 JSON 与空内容），openFile=true 时直接打开给用户核对。
      */
     function archiveCpcl(code, job, data, openFile) {
-        return apiPost('/api/print/cpcl/test', {
+        return apiPost('api/print/cpcl/test', {
             code: code || '',
             params: data || {},
             content: job.text,
@@ -970,7 +970,7 @@
         if (!task) {
             return Promise.resolve();
         }
-        return apiPost('/api/print/tasks/complete', {
+        return apiPost('api/print/tasks/complete', {
             id: task.id,
             success: !!success,
             message: message || ''
@@ -999,14 +999,14 @@
     }
 
     function claimAndPreview(taskId) {
-        return apiPost('/api/print/tasks/claim', { id: taskId }).then(function (result) {
+        return apiPost('api/print/tasks/claim', { id: taskId }).then(function (result) {
             if (!result.task) {
                 toast('这个任务已经被其它终端认领了。', true);
                 return;
             }
             var task = result.task;
             // 认领回执只带任务行，模板正文要再取一次
-            return apiPost('/api/print/templates/payload', { code: task.templateCode }).then(function (payloadResult) {
+            return apiPost('api/print/templates/payload', { code: task.templateCode }).then(function (payloadResult) {
                 var template = payloadResult.template || {};
                 task.content = template.content || '';
                 task.templateTitle = template.title || template.name || task.templateCode;
@@ -1026,7 +1026,7 @@
         }
 
         state.polling = true;
-        apiGet('/api/print/tasks/pending?take=' + state.info.pendingBatchSize).then(function (result) {
+        apiGet('api/print/tasks/pending?take=' + state.info.pendingBatchSize).then(function (result) {
             var tasks = result.tasks || [];
             if (!tasks.length) {
                 return;
@@ -1044,7 +1044,7 @@
         var tbody = el('printTaskTbody');
         tbody.innerHTML = '<tr><td colspan="7" class="bc-print-empty-cell">正在加载…</td></tr>';
 
-        return apiGet('/api/print/tasks?status=0&pageIndex=1&pageSize=50').then(function (result) {
+        return apiGet('api/print/tasks?status=0&pageIndex=1&pageSize=50').then(function (result) {
             var page = result.page || {};
             var tasks = page.datas || page.items || [];
             if (!tasks.length) {
@@ -1094,7 +1094,7 @@
         state.cpclMode = !!asCpcl;
         // loadInfo 里带着「打印预览」开关：关掉时不留预览界面，取到正文直接打
         return loadInfo().then(function () {
-            return apiPost('/api/print/templates/payload', { code: code });
+            return apiPost('api/print/templates/payload', { code: code });
         }).then(function (result) {
             var payload = result.template || {};
             state.payload = payload;
@@ -1206,12 +1206,12 @@
             var action = button.getAttribute('data-act');
 
             if (action === 'design') {
-                window.location.href = '/design?code=' + encodeURIComponent(code);
+                window.location.href = 'design?code=' + encodeURIComponent(code);
                 return;
             }
 
             if (action === 'export') {
-                window.location.href = '/api/print/templates/export?code=' + encodeURIComponent(code);
+                window.location.href = 'api/print/templates/export?code=' + encodeURIComponent(code);
                 return;
             }
 
@@ -1224,7 +1224,7 @@
             if (action === 'copy') {                // 服务端克隆元数据 + 正文并另存一份 .rtpf；新编码由服务端生成（源编码 + 4 位随机）
                 // 带上行所属租户：平台管理员在「全部租户」视图下复制时，服务端才不会按 Code 命中别的租户的同名模板
                 var copyTenant = button.getAttribute('data-tenant') || '';
-                apiPost('/api/print/templates/copy', copyTenant ? { code: code, tenantId: copyTenant } : { code: code }).then(function (result) {
+                apiPost('api/print/templates/copy', copyTenant ? { code: code, tenantId: copyTenant } : { code: code }).then(function (result) {
                     var data = result.data || {};
                     var newCode = data.code || '';
                     toast(newCode ? '模板已复制：' + newCode : '模板已复制。');
@@ -1239,7 +1239,7 @@
                 if (!window.confirm('删除模板「' + code + '」？删除后不可恢复。')) {
                     return;
                 }
-                apiPost('/api/print/templates/delete', { ids: [button.getAttribute('data-id')] }).then(function () {
+                apiPost('api/print/templates/delete', { ids: [button.getAttribute('data-id')] }).then(function () {
                     toast('删除成功。');
                     loadTemplates();
                 }).catch(function (error) {
@@ -1434,7 +1434,7 @@
                     return;
                 }
                 var normalized = window.RtpfEngine.normalize(doc);
-                apiPost('/api/print/templates/save', {
+                apiPost('api/print/templates/save', {
                     code: normalized.name,
                     name: normalized.name,
                     category: '',
@@ -1477,7 +1477,7 @@
             return infoPromise;
         }
 
-        infoPromise = apiGet('/api/print/info').then(function (info) {
+        infoPromise = apiGet('api/print/info').then(function (info) {
             state.info.pollSeconds = info.pollSeconds || 5;
             state.info.pendingBatchSize = info.pendingBatchSize || 20;
             // 字段缺省/读取失败一律按开启处理：宁可多弹一次预览，也不要静默直接打印

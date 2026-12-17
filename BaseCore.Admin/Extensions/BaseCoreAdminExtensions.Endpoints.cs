@@ -1,4 +1,5 @@
 using BaseCore.Admin.Infrastructure;
+using BaseCore.Shared;
 using BaseCore.DBCore.ViewModel;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
@@ -123,9 +124,10 @@ namespace BaseCore.Admin.Extensions
         /// 外部应用的默认主页路径（与这几个应用在 <c>SYS_APP.HOMEPATH</c> 里的种子值一致）。
         /// </summary>
         /// <remarks>
-        /// 免登录桥只服务自带的三个页面：打印服务 <c>/print</c>（模板列表）、任务调度 <c>/jobs</c>、
-        /// 报表工作台 <c>/</c>（报表与看板列表）。要落别的深链，调用方用 <c>path=</c> 显式指定
-        /// （<see cref="NormalizeSsoTargetPath"/> 会收紧）。
+        /// 免登录桥只服务自带的三个页面：打印服务 <c>/list</c>（模板列表）、任务调度 <c>/jobs</c>、
+        /// 报表工作台 <c>/</c>（报表与看板列表，app.js 会自己归一到 <c>/reports</c>）。要落别的深链，
+        /// 调用方用 <c>path=</c> 显式指定（<see cref="NormalizeSsoTargetPath"/> 会收紧）。
+        /// 这些路径都是**服务内部路由**，前面已经由 <see cref="SideHostPaths.PublicBase"/> 带了固定段。
         /// </remarks>
         private static string ResolveSsoHomePath(string? appCode)
         {
@@ -134,12 +136,13 @@ namespace BaseCore.Admin.Extensions
                 return "/jobs";
             }
 
-            return string.Equals(appCode, "reporthost", StringComparison.OrdinalIgnoreCase) ? "/" : "/print";
+            return string.Equals(appCode, "reporthost", StringComparison.OrdinalIgnoreCase) ? "/" : "/list";
         }
 
         /// <summary>
-        /// 外部应用的站点地址：按应用编码取它自己的 PublicUrl（<c>PrintHost:PublicUrl</c> /
-        /// <c>JobHost:PublicUrl</c> / <c>ReportHost:PublicUrl</c>），没配就用本机默认端口。
+        /// 外部应用的对外基址：按应用编码取它自己的 PublicUrl，并补上固定段
+        /// （<c>PrintHost:PublicUrl</c> → <c>/print</c>、<c>JobHost:PublicUrl</c> → <c>/job</c>、
+        /// <c>ReportHost:PublicUrl</c> → <c>/report</c>），没配就用本机默认端口。
         /// </summary>
         /// <remarks>
         /// 免登录桥（<c>/admin/sso/extapp/auto</c>）用它拼目标地址；会话令牌拿不到时也用它退回该应用的登录页。
@@ -149,17 +152,33 @@ namespace BaseCore.Admin.Extensions
         /// </remarks>
         private static string ResolveSsoFallbackBase(IConfiguration configuration, string? appCode)
         {
+            return string.Equals(appCode, "jobhost", StringComparison.OrdinalIgnoreCase)
+                ? SideHostPaths.PublicBase(configuration, SideHostPaths.JobSection, SideHostPaths.Job, SideHostPaths.JobDefaultOrigin)
+                : string.Equals(appCode, "reporthost", StringComparison.OrdinalIgnoreCase)
+                    ? SideHostPaths.PublicBase(configuration, SideHostPaths.ReportSection, SideHostPaths.Report, SideHostPaths.ReportDefaultOrigin)
+                    : SideHostPaths.PublicBase(configuration, SideHostPaths.PrintSection, SideHostPaths.Print, SideHostPaths.PrintDefaultOrigin);
+        }
+
+        /// <summary>
+        /// 配置里原样的应用地址（<b>不补固定段</b>）：只用来判定「这个应用是不是本站自己」。
+        /// </summary>
+        /// <remarks>
+        /// 判定必须区分两种形态：①配置成站点根（<c>http://127.0.0.1:5199</c>）= 内部前端，后台不该拼令牌；
+        /// ②配置成同站点的子应用（<c>https://域名/print</c>，IIS 子应用）= 真的要带令牌跳过去。
+        /// 所以先看配置里有没有路径：有路径一律当外部应用；没有路径再比 host。
+        /// </remarks>
+        private static string ResolveSsoConfiguredUrl(IConfiguration configuration, string? appCode)
+        {
             var (key, fallback) = appCode switch
             {
                 var code when string.Equals(code, "jobhost", StringComparison.OrdinalIgnoreCase)
-                    => ("JobHost:PublicUrl", "http://127.0.0.1:5299"),
+                    => ("JobHost:PublicUrl", SideHostPaths.JobDefaultOrigin),
                 var code when string.Equals(code, "reporthost", StringComparison.OrdinalIgnoreCase)
-                    => ("ReportHost:PublicUrl", "http://127.0.0.1:5499"),
-                _ => ("PrintHost:PublicUrl", "http://127.0.0.1:5399")
+                    => ("ReportHost:PublicUrl", SideHostPaths.ReportDefaultOrigin),
+                _ => ("PrintHost:PublicUrl", SideHostPaths.PrintDefaultOrigin)
             };
             var configured = configuration[key];
-            var value = string.IsNullOrWhiteSpace(configured) ? fallback : configured.Trim();
-            return value.TrimEnd('/');
+            return (string.IsNullOrWhiteSpace(configured) ? fallback : configured.Trim()).TrimEnd('/');
         }
 
         /// <summary>
@@ -194,6 +213,14 @@ namespace BaseCore.Admin.Extensions
             }
 
             if (!trimmed.StartsWith(prefix + "/", StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+
+            // 后台根地址（/admin、/admin/）没有页面：把它当回跳目标只会得到一张 404。
+            // 守卫以前会给根地址带上 returnUrl=%2Fadmin%2F，登录成功后照做就 404；
+            // 现在两边都收口——这里当「没传」，守卫那边直接把根地址改投首页。
+            if (trimmed.TrimEnd('/').Equals(prefix, StringComparison.OrdinalIgnoreCase))
             {
                 return null;
             }

@@ -131,6 +131,12 @@ public class SysReportService
             data.ParamDef = current.ParamDef;
         }
 
+        // 背景定义只有 null 才算「本次没提交」——空串是显式清空（恢复默认背景），不能拿库里的值把清空顶回来
+        if (data.BackgroundDef is null)
+        {
+            data.BackgroundDef = current.BackgroundDef;
+        }
+
         var error = await NormalizeAsync(data);
         if (error.Length > 0)
         {
@@ -1078,6 +1084,11 @@ public class SysReportService
             return $"行级权限规则不合法：{rowScopeError}";
         }
 
+        if (!TryNormalizeBackground(data.BackgroundDef, out var backgroundError))
+        {
+            return backgroundError;
+        }
+
         if (!ReportScope.TryValidate(data.ColumnScopeDef, out var columnScopeError))
         {
             return $"列级权限规则不合法：{columnScopeError}";
@@ -1115,6 +1126,92 @@ public class SysReportService
     }
 
     /// <summary>
+    /// 背景定义白名单校验：<c>{mode:"default|image|none", url, fileId, fit}</c>。
+    /// <para>
+    /// 不校验的话，前端随便塞一个 <c>background:url(javascript:…)</c> 之类的东西就会进到运行页和大屏的
+    /// CSS 里（那些页面有匿名分享链接）；这里只允许站内路径或 http(s)、只允许三种填充方式。
+    /// </para>
+    /// </summary>
+    private static bool TryNormalizeBackground(string? json, out string error)
+    {
+        error = string.Empty;
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return true;
+        }
+
+        JsonDocument document;
+        try
+        {
+            document = JsonDocument.Parse(json);
+        }
+        catch (JsonException ex)
+        {
+            error = $"背景定义不是合法 JSON：{ex.Message}";
+            return false;
+        }
+
+        using (document)
+        {
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                error = "背景定义必须是 JSON 对象。";
+                return false;
+            }
+
+            var mode = root.TryGetProperty("mode", out var modeElement) && modeElement.ValueKind == JsonValueKind.String
+                ? modeElement.GetString()?.Trim().ToLowerInvariant()
+                : "default";
+            if (mode is not ("default" or "image" or "none"))
+            {
+                error = "背景模式只能是 default / image / none。";
+                return false;
+            }
+
+            if (root.TryGetProperty("fit", out var fitElement) && fitElement.ValueKind == JsonValueKind.String)
+            {
+                var fit = fitElement.GetString()?.Trim().ToLowerInvariant();
+                if (fit is not ("cover" or "contain" or "repeat"))
+                {
+                    error = "背景填充方式只能是 cover / contain / repeat。";
+                    return false;
+                }
+            }
+
+            if (mode != "image")
+            {
+                return true;
+            }
+
+            var url = root.TryGetProperty("url", out var urlElement) && urlElement.ValueKind == JsonValueKind.String
+                ? urlElement.GetString()?.Trim()
+                : null;
+            if (string.IsNullOrWhiteSpace(url))
+            {
+                error = "选择图片背景时必须提供图片地址。";
+                return false;
+            }
+
+            if (url.Length > 512)
+            {
+                error = "背景图片地址太长（不能超过 512 个字符）。";
+                return false;
+            }
+
+            if (!url.StartsWith('/')
+                && !url.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+                && !url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            {
+                error = "背景图片地址必须是站内路径（/api/…）或 http(s) 地址。";
+                return false;
+            }
+
+            return true;
+        }
+    }
+
+    /// <summary>
     /// 是否是合法 JSON
     /// </summary>
     private static bool IsJson(string text, out string error)
@@ -1144,6 +1241,7 @@ public class SysReportService
         row.ColumnDef = data.ColumnDef;
         row.ChartDef = data.ChartDef;
         row.CanvasDef = data.CanvasDef;
+        row.BackgroundDef = data.BackgroundDef;
         row.ParamDef = data.ParamDef;
         row.RowScopeDef = data.RowScopeDef;
         row.ColumnScopeDef = data.ColumnScopeDef;

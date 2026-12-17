@@ -1,0 +1,82 @@
+@page "/admin/plat/public-data/category"
+@using BaseCore.Admin.Components.Shared
+@inject UiApiClient Api
+
+@*
+    公共数据 · 物料分类：左右结构（需求原文「做成左右结构，好操作」）。
+    - 左边是分类树（同一个 PlatMaterialCategory / PLAT_MATERIAL_CATEGORY），选中节点后右边只列它的**直接下级**；
+      层级用 mstId（MstId）表达，根是「顶级分类」；行业在分类行上（IndustryCode），树里不按行业分组。
+    - 右边仍是通用 CRUD：新增/编辑/删除、导入导出、垃圾站都和原来的单表页一致，
+      只是列表范围被 FixedFilters 收窄成「当前选中分类的下级」。
+    - 行业一致性与“父分类不能跨行业/不能挂到自己下级”由 PlatMaterialCategoryService 校验，界面不重复算。
+    - 树节点显示名称用 name，图标留空（分类没有 icon 列），编码只用于搜索关键字。
+    - 「行业」列的查询行是按行业表数据做的下拉（UiIndustryOptions），与物料信息 / 物料属性两页同一口径；
+      树页面的右网格是 TreeDetailPanel 内部建的，所以候选与格子模板都经该组件透传下来。
+*@
+<TreeDetailPanel Title="公共数据 · 物料分类"
+                 Description="左上选分类树定位层级，右侧维护当前分类的直接下级；物料分类按行业归集（行业留空 = 通用），子分类的行业必须与父分类一致。"
+                 Controller="PlatMaterialCategory"
+                 Entity="PlatMaterialCategory"
+                 PermissionPrefix="plat_material_category"
+                 SearchField="name"
+                 SearchPlaceholder="按分类名称 / 编码模糊查询"
+                 PageSize="20"
+                 Fields="@Columns"
+                 FormFields="@EditFields"
+                 FilterOptionSources="@_industryOptions.Filters"
+                 CellTemplates="@_cellTemplates"
+                 TransferCode="plat_material_category"
+                 TreeTitle="物料分类树"
+                 TreeController="PlatMaterialCategory"
+                 TreeNameField="name"
+                 TreeIconField=""
+                 TreeParentField="mstId"
+                 ParentFilterField="mstId"
+                 RootLabel="顶级分类"
+                 RootIcon="fa-solid fa-folder-tree"
+                 CurrentLabelPrefix="当前分类" />
+
+@code {
+    /// <summary>
+    /// 列表列：父分类不再是“原始树的上级”，所以列表里用 parentName 只作参考；
+    /// 行业列是筛选/校验的关键信息（空 = 通用分类）。
+    /// 「行业」写成 select 让查询行渲染成下拉，候选来自 FilterOptionSources（不能拉完再换列类型：
+    /// EntityCrud 只在首帧 BuildFields，Fields 之后再变不会重建字段）。
+    /// </summary>
+    private static readonly string[] Columns =
+    {
+        "code|分类编码", "name|分类名称", "industryCode|行业|select",
+        "parentName|父分类|custom", "orderNo|排序号", "isEnabled|是否启用|bool", "remark|备注"
+    };
+
+    /// <summary>
+    /// 表单字段：父分类可改（把分类挂到别的层级），行业可改但要与父分类一致；
+    /// 排序号控制同一层级下的先后，描述/备注只给人看。
+    /// </summary>
+    private static readonly string[] EditFields =
+    {
+        "code|分类编码|text||required", "name|分类名称|text||required",
+        "industryCode|所属行业|select|||PlatMaterialIndustry:code:name",
+        "mstId|父分类|select|||PlatMaterialCategory:id:name",
+        "orderNo|排序号|number", "description|描述|textarea", "remark|备注|textarea",
+        "isEnabled|是否启用|bool"
+    };
+
+    /// <summary>行业下拉候选（公共数据 · 行业包），拉不到就是空实例（查询行下拉只剩「全部」）。</summary>
+    private IndustryOptions _industryOptions = IndustryOptions.Empty;
+
+    /// <summary>「行业」列的格子文案：显示行业名称，空编码是「通用」（该分类不限定行业）。</summary>
+    private readonly Dictionary<string, RenderFragment<Dictionary<string, JsonElement>>> _cellTemplates = new();
+
+    protected override async Task OnInitializedAsync()
+    {
+        _cellTemplates[UiIndustryOptions.Column] = row => @<text>@IndustryLabelOf(row)</text>;
+        _industryOptions = await UiIndustryOptions.LoadAsync(Api);
+    }
+
+    private string IndustryLabelOf(Dictionary<string, JsonElement> row)
+    {
+        var code = row.TryGetValue(UiIndustryOptions.Column, out var value) ? UiFieldCatalog.RawOf(value)?.Trim() : null;
+        return UiIndustryOptions.LabelOf(_industryOptions, code, "通用");
+    }
+}

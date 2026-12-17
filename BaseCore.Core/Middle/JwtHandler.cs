@@ -521,6 +521,10 @@ namespace BaseCore.Core.Middle
             ["File.List"] = ["file:list"],
             ["File.Get"] = ["file:list"],
             ["File.Del"] = ["file:del"],
+            // 报表/看板背景图：设计器与报表工作台都要传，按报表的「修改」权限放行（不额外开 file:upload，
+            // 否则每一份报表角色都得再勾一个文件按钮）。删旧图同理——两者都只动 bizType=report-bg 的文件。
+            ["File.UploadReportBackground"] = ["sys_report:upd"],
+            ["File.DelReportBackground"] = ["sys_report:upd"],
             ["SysUser.ChangePassword"] = ["sys_user:upd"],
             // 读「某账号已分配的角色」是编辑表单 / 角色弹窗的辅助读取，按 list 校验，
             // 否则有修改权但没有“分配角色”权的管理员会打不开用户编辑表单。
@@ -575,6 +579,9 @@ namespace BaseCore.Core.Middle
             ["UiJobRuntime.Toggle"] = ["sys_job:setstatus"],
             // 设备单点登录（一台设备只允许登录一个账户）只有平台一个作用域，所以只认平台配置的权限码
             ["UiDeviceSingleLogin.Save"] = ["plat_config:device_single_login", "sys_config:upd"],
+            // 登录页身份切换按钮开关（sys.loginSwitch @ PLATFORM）：与登录验证码同属「登录页自身展示」，
+            // 复用已有的 plat_config:login_captcha 按钮，不新增菜单种子（也就不会动自检的按钮计数）。
+            ["UiLoginSwitch.Save"] = ["plat_config:login_captcha"],
             // 默认密码 / JWT 超时：同一张卡片会出现在「系统配置」（sys_config:upd）、
             // 「平台基础数据」（模板租户的系统配置，也是 sys_config:upd）和「平台配置」（plat_config:brand）
             ["UiSecuritySetting.Save"] = ["sys_config:upd", "plat_config:brand"],
@@ -699,6 +706,9 @@ namespace BaseCore.Core.Middle
         private static readonly HashSet<string> SelfServiceControllers = new(StringComparer.OrdinalIgnoreCase)
         {
             "UiGrid", "UiQueryPref", "UiDict", "UiProfile",
+            // 个人设置（主题/密度/默认首页/提醒/自动锁屏）：只读写当前登录用户自己那一行，
+            // 每个能登录的人都该能调，没有对应的管理菜单可授权。
+            "SysUserSetting",
             // 个人头像上传：文件以 BizType=avatar 落库并写回当前用户那一行，
             // 普通账号没有 file:upload 权限也得能换自己的头像，所以整类免校验。
             "UiAvatar",
@@ -711,6 +721,8 @@ namespace BaseCore.Core.Middle
         {
             "UiBranding.Load", "UiBranding.LoadTenant",
             "UiLoginSetting.Load",
+            // 登录页身份切换开关：平台配置页首屏就问一次（只读一个布尔，不涉及任何租户数据）
+            "UiLoginSwitch.Load",
             "UiTenantSetting.Load", "UiTenantSetting.IsSingleLoginEnabledAsync",
             // 消息中心顶栏通知栏与「我的消息」：每个登录用户都要拉自己的未读数、点开时标已读，
             // 这些接口只操作当前登录用户自己的数据（服务内部按 HttpContextHelper.UserId 过滤），
@@ -728,6 +740,12 @@ namespace BaseCore.Core.Middle
             // 属于界面公用查询，没有对应的管理菜单可单独授权。管理页（SysNumberRule）的
             // add/upd/del 以及 Preview/Generate 仍然各要各的权限码。
             "SysNumberRule.List",
+            // AI 智能宠物：每个登录用户都要看「开没开」并跟它对话，宠物只操作当前浏览器页面
+            // 与自己的会话（服务端无历史、无落库），没有对应的管理菜单可授权；
+            // 平台配置里的 AI 设置（LoadSettings/SaveSettings/Test）仍要 plat_config:ai。
+            "UiAi.Status", "UiAi.Ask",
+            // 语音输入：平台与租户都要用（识别走本地模型，不涉及平台配置读写），与对话入口同口径免校验
+            "UiAiVoice.Status", "UiAiVoice.Transcribe",
         };
 
         /// <summary>

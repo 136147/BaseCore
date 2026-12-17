@@ -93,6 +93,18 @@ namespace BaseCore.Files.Domain
             /// 区域（可空）
             /// </summary>
             public string? Region { get; set; }
+
+            /// <summary>
+            /// 对外访问前缀（拼在 fileKey 前面），默认空 = 返回 MinIO 预签名地址
+            /// <para>
+            /// 填 <c>/api/file/stream</c> 时改成「由本站点流式输出」：浏览器只访问站点自己的地址，
+            /// 完全不需要能直连 MinIO。适合「MinIO 只监听 127.0.0.1 / 站点只有一个公网入口
+            /// （IIS 反向代理、单端口隧道）」的部署形态——那种形态下无法把 MinIO 挂在站点的子路径上，
+            /// 因为 MinIO 不支持子路径部署，S3 SigV4 的规范请求路径里带着桶名，代理剥掉前缀后签名必错。
+            /// 代价是文件字节要经过应用进程转发（受 MaxSizeMB 约束），换来的是桶可以保持私有、MinIO 不出网。
+            /// </para>
+            /// </summary>
+            public string? PublicBaseUrl { get; set; }
         }
     }
 

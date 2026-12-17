@@ -4,7 +4,9 @@
 @inject UiBrandProvider Brand
 @inject UiToastService Toast
 @inject UiSessionAccessor SessionAccessor
+@inject UiFoldState Fold
 @inject NavigationManager Navigation
+@inject IJSRuntime JS
 
 @*
     平台配置页只保留品牌设置：品牌存在独立表 SYS_BRANDING 的平台行（Scope=0 / TenantId=PLATFORM），
@@ -12,6 +14,12 @@
     原来下半部分那张 PLAT_CONFIG 键值网格（Code + Value + GroupName）已经没用了——品牌搬走后表里没有其它平台级配置，
     留着只会让人误以为品牌也在这张表里，故整块移除。
 *@
+@{
+    // 渲染期预热（见 PrimeBrandFromCache 的注释）：让品牌卡的输入框首帧就是真实值，不再「数据后到」
+    PrimeBrandFromCache();
+    // 渲染期恢复卡片展开状态（见 RestoreFoldState 的注释）：切页签回来不会又收起来
+    RestoreFoldState();
+}
 <div class="bc-card bc-brand-setting">
     <div class="bc-page-head">
         @* 标题和说明按钮必须包进 .bc-page-titles：h2 是块级元素，裸放会把感叹号挤到下一行 *@
@@ -119,17 +127,539 @@
 <MessageChannelCard Title="平台配置 · 消息渠道（全局默认）" Scope="platform" />
 
 @*
-    功能开关集中在这一张卡里：登录验证码、单点登录、设备单点登录、垃圾站。
+    AI 助手：厂家 / 接口地址 / 模型 / 密钥 / 温度，全部写 SYS_CONFIG 的平台行（TenantId=PLATFORM），
+    与「登录验证码」「功能开关」同一套存取约定；密钥只在保存时上行、读回时永远打码。
+    配好之后后台右下角会出现智能宠物（MainLayout 里的 <AiPet />），所有登录用户都能和它对话。
+*@
+<div class="bc-card bc-ai-setting">
+    <div class="bc-page-head">
+        <div class="bc-page-titles">
+            <h2>平台配置 · AI 助手</h2>
+            <InfoHint Text="给右下角的网页智能宠物配一个模型。支持 DeepSeek（默认）以及任何 OpenAI 兼容接口；每次对话都是全新的，不保存上下文，聊完即忘。宠物只能做三件事：跳转页面、按字段标题填表单、读当前列表，删数据/执行 SQL/改源码都不在它的能力里。" />
+        </div>
+        <div class="bc-page-actions">
+            @* 展开/收起：默认折叠，点开才占版面（设置项多，整页不折起来太长） *@
+            <button type="button" class="btn btn-outline-secondary" data-ai-toggle
+                    @onclick="ToggleAiExpanded"
+                    aria-expanded="@(_aiExpanded ? "true" : "false")"
+                    title="@(_aiExpanded ? "收起 AI 助手设置" : "展开 AI 助手设置")">
+                @(_aiExpanded ? "收起" : "展开")
+            </button>
+            @if (_aiExpanded)
+            {
+                <button type="button" class="btn btn-outline-secondary" @onclick="ReloadAiAsync" disabled="@(!_canAi || _aiSaving)">重新读取</button>
+                @if (_canAi)
+                {
+                    <button type="button" class="btn btn-outline-secondary" @onclick="TestAiAsync" disabled="@(_aiTesting || _aiSaving)">
+                        @(_aiTesting ? "测试中…" : "测试连接")
+                    </button>
+                    <button type="button" class="btn btn-primary" @onclick="SaveAiAsync" disabled="@_aiSaving">
+                        @(_aiSaving ? "保存中…" : "保存 AI 设置")
+                    </button>
+                }
+            }
+        </div>
+    </div>
+
+    @if (!_aiExpanded)
+    {
+        <div class="bc-muted" data-ai-collapsed>
+            AI 助手默认折叠：点右上角「展开」查看并修改厂家、接口地址、模型、密钥、温度与语音输入。
+        </div>
+    }
+
+    @if (_aiExpanded)
+    {
+
+    @* 开关统一走「功能开关」卡那套 .bc-switch-grid / .bc-switch-item 版式，
+       不要塞进 .bc-form-row 里（label + 开关 + 长文案挤在一行，换行后很难看）。 *@
+    <div class="bc-switch-grid">
+        <div class="bc-switch-item">
+            <label class="bc-switch">
+                <input type="checkbox" data-ai-enabled checked="@_aiEnabled" disabled="@(!_canAi || _aiSaving)"
+                       @onchange="e => _aiEnabled = e.Value is bool b && b" />
+                <span class="bc-switch-track"><span class="bc-switch-thumb"></span></span>
+                <span class="bc-switch-text">启用 AI 对话</span>
+            </label>
+            <InfoHint Text="关闭后右下角的宠物仍在（本地命令、读页面、整理表格不依赖大模型），只是不能对话和按字段填表。" />
+        </div>
+        @* 语音输入也做成同一款开关（2026-11-25）：以前它是个裸 .bc-switch，
+           没有 .bc-switch-track，CSS 把原生复选框藏了之后整行看起来是空的——用户根本找不到开在哪。 *@
+        <div class="bc-switch-item">
+            <label class="bc-switch">
+                <input type="checkbox" data-ai-voice checked="@_aiVoiceEnabled" disabled="@(!_canAi || _aiSaving)"
+                       @onchange="e => _aiVoiceEnabled = e.Value is bool b && b" />
+                <span class="bc-switch-track"><span class="bc-switch-thumb"></span></span>
+                <span class="bc-switch-text">启用语音输入</span>
+            </label>
+            <InfoHint Text="本机离线识别（Vosk 中文模型，已随程序发布）：录音只在服务器内存里转成文字，不入库、不上云。关掉后宠物里的麦克风变灰。" />
+        </div>
+    </div>
+
+    @* 表单列宽统一（.bc-ai-form 见 app.css）：标签列固定宽度、控件列吃满剩余宽度，
+       控件左边缘全部对齐；「输入框 + 按钮 / 说明」的两行用 .bc-ai-inline 包一层，
+       不这么包的话按钮会把输入框挤短，看着就像控件没对齐。 *@
+    <div class="bc-ai-form">
+        <div class="bc-form-row">
+            <label>AI 厂家</label>
+            <select class="form-select" value="@_aiProvider" disabled="@(!_canAi || _aiSaving)" @onchange="OnAiProviderChangedAsync">
+                @foreach (var provider in _aiProviders)
+                {
+                    <option value="@provider.Id">@provider.Label</option>
+                }
+            </select>
+        </div>
+
+        <div class="bc-form-row">
+            <label>接口地址</label>
+            <input class="form-control" @bind="_aiBaseUrl" disabled="@(!_canAi || _aiSaving)"
+                   placeholder="例如：https://api.deepseek.com（OpenAI 兼容根地址，末尾不要写 /chat/completions）" />
+        </div>
+
+        @* 模型：输入框 + datalist（点开就是下拉，也可以手填厂家没返回的模型） *@
+        <div class="bc-form-row">
+            <label>模型</label>
+            <div class="bc-ai-inline">
+                <input class="form-control" list="bc-ai-model-options" @bind="_aiModel" disabled="@(!_canAi || _aiSaving)"
+                       placeholder="点右侧「拉取模型」从厂家读取，也可以直接填写模型名" />
+                <datalist id="bc-ai-model-options">
+                    @foreach (var model in _aiModels)
+                    {
+                        <option value="@model"></option>
+                    }
+                </datalist>
+                <button type="button" class="btn btn-sm btn-outline-secondary bc-ai-inline-btn" data-ai-load-models
+                        disabled="@(!_canAi || _aiSaving || _aiModelLoading)" @onclick="OpenAiModelPickerAsync">
+                    @(_aiModelLoading ? "拉取中…" : "拉取模型")
+                </button>
+            </div>
+        </div>
+
+        <div class="bc-form-row">
+            <label>密钥</label>
+            <div class="bc-ai-inline">
+                <input class="form-control" type="password" autocomplete="new-password"
+                       @bind="_aiApiKey" disabled="@(!_canAi || _aiSaving)"
+                       placeholder="@AiKeyPlaceholder" />
+                @if (_canAi)
+                {
+                    <button type="button" class="btn btn-sm btn-outline-secondary bc-ai-inline-btn"
+                            disabled="@(_aiSaving || !_aiHasApiKey)" @onclick="ClearAiKeyAsync">清空密钥</button>
+                }
+            </div>
+        </div>
+
+        <div class="bc-form-row bc-ai-hint">
+            <label></label>
+            <span class="bc-muted">留空表示不修改已保存的密钥；密钥只存在服务端 SYS_CONFIG（最多 100 个字符），界面读回时一律打码。@_aiKeyHint</span>
+        </div>
+
+        @if (!string.IsNullOrWhiteSpace(_aiModelHint))
+        {
+            <div class="bc-form-row bc-ai-hint">
+                <label></label>
+                <span class="bc-muted" data-ai-model-hint>@_aiModelHint</span>
+            </div>
+        }
+
+        <div class="bc-form-row">
+            <label>温度</label>
+            <div class="bc-ai-inline">
+                <input class="form-control bc-ai-temp" type="number" step="0.1" min="0" max="2"
+                       @bind="_aiTemperature" disabled="@(!_canAi || _aiSaving)" />
+                <span class="bc-muted">0 更稳定、1 更发散；后台操作类场景建议 0.2 ~ 0.4。</span>
+            </div>
+        </div>
+
+        @* 语音输入：离线识别（本机 Vosk 模型），不把录音发到云端。开关在上面的 .bc-switch-grid 里，
+           这里只留「换模型」的入口——模型随程序一起发布，所以默认留空即可 *@
+        <div class="bc-form-row">
+            <label>语音模型</label>
+            <div class="bc-ai-inline">
+                <input class="form-control" @bind="_aiVoiceModelPath" disabled="@(!_canAi || _aiSaving)"
+                       placeholder="留空 = 用随程序发布的 vosk-model-small-cn-0.22；换模型才填绝对目录" />
+            </div>
+        </div>
+
+        <div class="bc-form-row bc-ai-hint">
+            <label></label>
+            <span class="bc-muted" data-ai-voice-hint>
+                @if (_aiVoiceAvailable)
+                {
+                    <text>模型已就绪：@_aiVoiceMessage 录音只在服务器内存里转成文字，不入库、不上云。</text>
+                }
+                else if (!string.IsNullOrWhiteSpace(_aiVoiceMessage))
+                {
+                    <text>@_aiVoiceMessage</text>
+                }
+                else
+                {
+                    <text>模型已随程序发布（程序目录下的 vosk-model-small-cn-0.22），目录留空就能用；要换模型才填路径，目录里应有 am / conf / graph 三个子目录。</text>
+                }
+            </span>
+        </div>
+
+        <div class="bc-form-row">
+            <label>生效范围</label>
+            <span class="bc-muted">
+                @if (!_canAi)
+                {
+                    <text>当前账号没有「平台配置 · AI 助手」权限，只能查看卡片不能修改。</text>
+                }
+                else if (_aiHasApiKey)
+                {
+                    <text>已配置密钥（@_aiKeyMasked），保存后立即对全站智能宠物生效，不需要重启。</text>
+                }
+                else
+                {
+                    <text>还没有配置密钥：宠物会显示在右下角，但只有配好密钥才能对话。</text>
+                }
+            </span>
+        </div>
+    </div>
+    }
+</div>
+
+
+@*
+    模型选择弹窗（2026-11-24 改版：上一版「模型名输入框 + 筛选框 + 列表 + 用这个模型」操作割裂、版面也乱）。
+    改版口径 ——
+    ① 搜索框置顶并自动聚焦：↑↓ 移动高亮、Enter 确认、Esc 关闭，全程不用鼠标；
+    ② 点一行只是「选中」（高亮），真正生效要点底部「使用这个模型」；「取消」/Esc/点遮罩都不改动已保存的模型；
+    ③ 「正在用」与「已选」两个标签分开显示，不会再分不清哪个已经生效；
+    ④ 列表自己滚动、底部常驻当前值与候选计数，按钮不会跟着滚出视野；
+    ⑤ 没有候选（没配密钥、厂家不返回）时仍可在下面直接手输模型名 —— 面板不会只剩一个空框。
+*@
+@if (_aiModelPickerOpen)
+{
+    <div class="bc-modal-mask" @onclick="CloseAiModelPicker">
+        <div class="bc-modal bc-ai-model-modal" @onclick:stopPropagation="true">
+            <div class="bc-modal-head">
+                <div class="bc-ai-model-head">
+                    <h3>选择模型</h3>
+                    <div class="bc-ai-model-sub">
+                        <span class="bc-ai-model-provider">@AiProviderLabel</span>
+                        <span class="bc-ai-model-url" title="@_aiBaseUrl">
+                            @(string.IsNullOrWhiteSpace(_aiBaseUrl) ? "（还没填接口地址）" : _aiBaseUrl)
+                        </span>
+                    </div>
+                </div>
+                <button type="button" class="btn btn-link" @onclick="CloseAiModelPicker">关闭</button>
+            </div>
+
+            <div class="bc-modal-body bc-ai-model-body">
+                <div class="bc-ai-model-toolbar">
+                    <div class="bc-ai-model-search">
+                        <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                        <input class="form-control" @ref="_aiModelSearchRef"
+                               @bind="_aiModelKeyword" @bind:event="oninput"
+                               @onkeydown="OnAiModelSearchKeyDown"
+                               placeholder="搜索模型名（↑↓ 选择，Enter 确认，Esc 关闭）" />
+                        @if (!string.IsNullOrWhiteSpace(_aiModelKeyword))
+                        {
+                            <button type="button" class="bc-ai-model-clear" title="清空搜索"
+                                    @onclick="ClearAiModelKeyword">×</button>
+                        }
+                    </div>
+                    <button type="button" class="btn btn-sm btn-outline-secondary bc-ai-model-refresh"
+                            disabled="@_aiModelLoading" @onclick="LoadModelsAsync">
+                        @(_aiModelLoading ? "拉取中…" : "重新拉取")
+                    </button>
+                </div>
+
+                @if (!string.IsNullOrWhiteSpace(_aiModelHint))
+                {
+                    <div class="bc-ai-model-hint" data-ai-model-hint title="@_aiModelHint">@_aiModelHint</div>
+                }
+
+                @if (_aiModelLoading)
+                {
+                    <div class="bc-ai-model-empty bc-ai-model-loading">
+                        <span class="bc-ai-model-spinner" aria-hidden="true"></span>
+                        正在向厂家读取模型列表…
+                    </div>
+                }
+                else if (_aiModels.Count == 0)
+                {
+                    <div class="bc-ai-model-empty">
+                        <div>
+                            没有拿到候选模型。可以直接在下面填模型名（DeepSeek 现在用 <code>deepseek-flash</code>）。
+                        </div>
+                        <div class="bc-ai-model-empty-tip">想看完整列表：先把密钥填好并保存，再点「重新拉取」。</div>
+                    </div>
+                }
+                else if (AiModelChoices.Count == 0)
+                {
+                    <div class="bc-ai-model-empty">没有匹配「@_aiModelKeyword」的模型，清空搜索或直接在下面手输。</div>
+                }
+                else
+                {
+                    <div class="bc-ai-model-list" data-ai-model-list>
+                        @for (var i = 0; i < AiModelChoices.Count; i++)
+                        {
+                            var modelIndex = i;
+                            var model = AiModelChoices[modelIndex];
+                            var isCurrent = string.Equals(model, _aiModel, StringComparison.OrdinalIgnoreCase);
+                            var isPicked = string.Equals(model, _aiModelDraft, StringComparison.OrdinalIgnoreCase);
+                            var isCursor = modelIndex == _aiModelIndex;
+                            <button type="button"
+                                    class="bc-ai-model-item @(isPicked ? "is-picked" : null) @(isCursor ? "is-cursor" : null)"
+                                    data-model-index="@modelIndex"
+                                    @onclick="() => PickAiModel(model)"
+                                    @onmouseenter="() => _aiModelIndex = modelIndex">
+                                <span class="bc-ai-model-name">@model</span>
+                                <span class="bc-ai-model-tags">
+                                    @if (isCurrent)
+                                    {
+                                        <span class="bc-ai-model-tag">正在用</span>
+                                    }
+                                    @if (isPicked)
+                                    {
+                                        <span class="bc-ai-model-tag is-picked">已选</span>
+                                    }
+                                </span>
+                            </button>
+                        }
+                    </div>
+                }
+
+                @* 手输任何时候都在：厂家没返回的新模型、没配密钥的时候都能直接写 *@
+                <div class="bc-ai-model-manual">
+                    <label for="bc-ai-model-draft">或直接输入模型名</label>
+                    <input id="bc-ai-model-draft" class="form-control" @bind="_aiModelDraft"
+                           placeholder="例如 deepseek-flash" />
+                </div>
+            </div>
+
+            <div class="bc-modal-foot bc-ai-model-foot">
+                <div class="bc-ai-model-foot-info">
+                    <span>
+                        正在用：<code>@(string.IsNullOrWhiteSpace(_aiModel) ? "（还没选）" : _aiModel)</code>
+                    </span>
+                    @* 选了但还没确认时把「已选」也摆出来，否则用户看不出点的那一行到底有没有生效 *@
+                    @if (!string.IsNullOrWhiteSpace(_aiModelDraft) &&
+                         !string.Equals(_aiModelDraft, _aiModel, StringComparison.OrdinalIgnoreCase))
+                    {
+                        <span class="bc-ai-model-foot-picked">
+                            已选：<code>@_aiModelDraft</code>
+                        </span>
+                    }
+                    @if (_aiModels.Count > 0)
+                    {
+                        <span class="bc-ai-model-foot-count">候选 @AiModelChoices.Count / @_aiModels.Count</span>
+                    }
+                </div>
+                <div class="bc-ai-model-foot-actions">
+                    <button type="button" class="btn btn-outline-secondary" @onclick="CloseAiModelPicker">取消</button>
+                    <button type="button" class="btn btn-primary" data-ai-model-confirm @onclick="ConfirmAiModel"
+                            disabled="@string.IsNullOrWhiteSpace(_aiModelDraft)">
+                        使用这个模型
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+@*
+    Elasticsearch：设置存进系统配置（SYS_CONFIG 的平台行），appsettings 的 Elasticsearch 段只当「没配过时的备用值」。
+    卡片做五件事 —— 改设置并保存（开关/地址/索引/账号/超时/分页，保存后立刻生效、不用重启站点）、
+    看状态、测试连接、建立索引、关键字检索试跑：
+    ①没装 ES / 开关关着时整卡显示「未启用」，不发请求、不报错；
+    ②所有结果都是「不抛异常」的回显，连不上也只是红字说明，页面照旧能用；
+    ③权限码 ui_elasticsearch:settings|save|status|test|ensure_index|search，按钮按码显隐（后端还会再校平台身份）。
+*@
+<div class="bc-card bc-es-setting">
+    <div class="bc-page-head">
+        <div class="bc-page-titles">
+            <h2>平台配置 · Elasticsearch</h2>
+            <InfoHint Text="开关、地址、索引名、账号、超时与分页都存进系统配置（SYS_CONFIG 平台行），保存后立即生效、不用重启站点；appsettings 的 Elasticsearch 段只当「没有在这个页面上配过」时的备用值。启用后可作为操作日志、接口日志、物料全文检索的落地存储。" />
+        </div>
+        <div class="bc-page-actions">
+            @* 展开/收起：默认折叠（运维设置项多，折起来页面才不至于一屏放不下别的卡） *@
+            <button type="button" class="btn btn-outline-secondary" data-es-toggle
+                    @onclick="ToggleEsExpanded"
+                    aria-expanded="@(_esExpanded ? "true" : "false")"
+                    title="@(_esExpanded ? "收起 Elasticsearch 设置" : "展开 Elasticsearch 设置")">
+                @(_esExpanded ? "收起" : "展开")
+            </button>
+            @if (_esExpanded)
+            {
+                @if (_canEsSave)
+                {
+                    <button type="button" class="btn btn-primary" data-es-save
+                            @onclick="SaveEsSettingsAsync" disabled="@_esSaving">
+                        @(_esSaving ? "保存中…" : "保存设置")
+                    </button>
+                }
+                <button type="button" class="btn btn-outline-secondary" data-es-reload
+                        @onclick="ReloadEsStatusAsync" disabled="@(!_canEsStatus || _esBusy)">
+                    @(_esBusy ? "读取中…" : "刷新状态")
+                </button>
+                @if (_canEsTest)
+                {
+                    <button type="button" class="btn btn-outline-secondary" data-es-test
+                            @onclick="TestEsAsync" disabled="@_esBusy">
+                        测试连接
+                    </button>
+                }
+                @if (_canEsEnsure)
+                {
+                    <button type="button" class="btn btn-outline-secondary" data-es-ensure
+                            @onclick="EnsureEsIndexAsync" disabled="@_esBusy">
+                        建立索引
+                    </button>
+                }
+            }
+        </div>
+    </div>
+
+    @if (!_esExpanded)
+    {
+        <div class="bc-muted" data-es-collapsed>
+            Elasticsearch 默认折叠：点右上角「展开」查看并修改开关、地址、索引名、账号、超时与分页，以及状态、测试连接与关键字检索。
+        </div>
+    }
+
+    @if (_esExpanded)
+    {
+
+    <div class="bc-ai-form">
+        @* 启用开关用「功能开关」卡同款 .bc-switch（.bc-switch-item 的圆角框），
+           但塞进表单的第一行：左边线靠 .bc-form-row 的标签列自动对齐，别再给 .bc-switch-grid 补魔法内边距 *@
+        <div class="bc-form-row">
+            <label>启用</label>
+            <div class="bc-ai-inline">
+                <div class="bc-switch-item">
+                    <label class="bc-switch">
+                        <input type="checkbox" data-es-enabled checked="@_esEnabled" disabled="@(!_canEsSave || _esSaving)"
+                               @onchange="OnEsEnabledChangedAsync" />
+                        <span class="bc-switch-track"><span class="bc-switch-thumb"></span></span>
+                        <span class="bc-switch-text">启用 Elasticsearch</span>
+                    </label>
+                    <InfoHint Text="和「功能开关」一个手感：拨一下就保存。关掉后所有 ES 调用直接回「未启用」，不会去连端口（日志检索、物料全文检索都跳过）。地址/索引/账号这些改完再点上面的「保存设置」，立即生效、不用重启站点。" />
+                </div>
+            </div>
+        </div>
+        <div class="bc-form-row">
+            <label>地址</label>
+            <div class="bc-ai-inline">
+                <input class="form-control" data-es-url @bind="_esUrlInput" disabled="@(!_canEsSave || _esSaving)"
+                       placeholder="@(_esFallbackUrl)" />
+            </div>
+        </div>
+        <div class="bc-form-row">
+            <label>索引名</label>
+            <div class="bc-ai-inline">
+                <input class="form-control" data-es-index @bind="_esIndexInput" disabled="@(!_canEsSave || _esSaving)"
+                       placeholder="@(_esFallbackIndexName)" />
+            </div>
+        </div>
+        <div class="bc-form-row">
+            <label>用户名 / 口令</label>
+            <div class="bc-ai-inline">
+                <input class="form-control" data-es-username @bind="_esUsernameInput" disabled="@(!_canEsSave || _esSaving)"
+                       placeholder="关闭安全认证时留空" />
+                <input class="form-control" type="password" data-es-password @bind="_esPasswordInput" disabled="@(!_canEsSave || _esSaving)"
+                       placeholder="@(_esHasPassword ? "已配置，留空表示不修改" : "未配置")" />
+            </div>
+        </div>
+        <div class="bc-form-row">
+            <label>超时 / 分页</label>
+            <div class="bc-ai-inline">
+                <input class="form-control" type="number" min="1" max="120" data-es-timeout @bind="_esTimeoutInput" disabled="@(!_canEsSave || _esSaving)" />
+                <span class="bc-muted">秒</span>
+                <input class="form-control" type="number" min="1" max="200" data-es-pagesize @bind="_esPageSizeInput" disabled="@(!_canEsSave || _esSaving)" />
+                <span class="bc-muted">条/页</span>
+            </div>
+        </div>
+        <div class="bc-form-row">
+            <label>配置文件备用值</label>
+            <span class="bc-muted" data-es-fallback>
+                @(string.IsNullOrWhiteSpace(_esFallbackUrl) ? "（未配置）" : _esFallbackUrl)
+                ·
+                @(string.IsNullOrWhiteSpace(_esFallbackIndexName) ? "（未配置）" : _esFallbackIndexName)
+                （库里没存过的项才会用到）
+            </span>
+        </div>
+        <div class="bc-form-row">
+            <label>状态</label>
+            <span class="bc-muted" data-es-status>@_esMessage</span>
+        </div>
+        <div class="bc-form-row">
+            <label>地址 / 索引</label>
+            <span class="bc-muted">
+                @(string.IsNullOrWhiteSpace(_esUrl) ? "（还没有读取）" : _esUrl)
+                ·
+                @(string.IsNullOrWhiteSpace(_esIndexName) ? "（索引名未取到）" : _esIndexName)
+                @if (!string.IsNullOrWhiteSpace(_esVersion))
+                {
+                    <text>（ES @_esVersion）</text>
+                }
+                @if (_esIndexExists)
+                {
+                    <text>· @_esDocumentCount 条文档</text>
+                }
+            </span>
+        </div>
+        <div class="bc-form-row">
+            <label>关键字检索</label>
+            <div class="bc-ai-inline">
+                <input class="form-control" data-es-keyword @bind="_esKeyword" disabled="@(!_canEsSearch || _esSearching)"
+                       placeholder="留空 = 按最近写入返回（用来确认索引里到底有没有数据）" />
+                <button type="button" class="btn btn-sm btn-outline-secondary bc-ai-inline-btn" data-es-search
+                        @onclick="SearchEsAsync" disabled="@(!_canEsSearch || _esSearching)">
+                    @(_esSearching ? "检索中…" : "检索")
+                </button>
+            </div>
+        </div>
+
+        @if (!string.IsNullOrWhiteSpace(_esSearchHint))
+        {
+            <div class="bc-ai-model-hint" data-es-hint>@_esSearchHint</div>
+        }
+
+        @if (_esHits.Count > 0)
+        {
+            <div class="bc-es-hits">
+                @foreach (var hit in _esHits)
+                {
+                    <div class="bc-es-hit">
+                        <div class="bc-es-hit-head">
+                            <span class="bc-es-hit-id">@hit.Id</span>
+                            @if (hit.Score is not null)
+                            {
+                                <span class="bc-es-hit-score">@hit.Score.Value.ToString("0.###")</span>
+                            }
+                            <span class="bc-es-hit-index">@hit.Index</span>
+                        </div>
+                        <div class="bc-es-hit-fields">
+                            @foreach (var field in hit.Fields.Take(10))
+                            {
+                                <span class="bc-es-hit-field"><b>@field.Key</b>@(string.IsNullOrEmpty(field.Value) ? "（空）" : "=" + field.Value)</span>
+                            }
+                        </div>
+                    </div>
+                }
+            </div>
+        }
+    </div>
+    }
+</div>
+
+
+@*
+    功能开关集中在这一张卡里：登录验证码、单点登录、设备单点登录、登录切换、垃圾站。
     每项的长说明收进感叹号（InfoHint），以后再加开关只往 .bc-switch-grid 里塞一格，
     不会像以前那样「一个开关一张卡」，页面越加越长。
-    四个开关都写系统配置的平台行（SYS_CONFIG.TenantId=PLATFORM），只作用于平台管理员账号本身；
+    这些开关都写系统配置的平台行（SYS_CONFIG.TenantId=PLATFORM），只作用于平台管理员账号本身与登录页；
     各租户自己的开关在「租户配置 → 功能开关」里，互不影响。
 *@
 <div class="bc-card bc-tenant-switch">
     <div class="bc-page-head">
         <div class="bc-page-titles">
             <h2>平台配置 · 功能开关</h2>
-            <InfoHint Text="四个开关都写系统配置的平台行（SYS_CONFIG.TenantId=PLATFORM），只作用于平台管理员账号本身；各租户自己的开关在「租户配置 → 功能开关」里，互不影响。" />
+            <InfoHint Text="这些开关都写系统配置的平台行（SYS_CONFIG.TenantId=PLATFORM），只作用于平台管理员账号本身与登录页；各租户自己的开关在「租户配置 → 功能开关」里，互不影响。" />
         </div>
         <div class="bc-page-actions">
             <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="ReloadSwitchesAsync">重新读取</button>
@@ -165,6 +695,16 @@
                 <span class="bc-switch-text">设备单点登录</span>
             </label>
             <InfoHint Text="一台设备只允许登录一个账户：同一台设备换账户登录时，旧账户的界面会弹出「这台设备已登录其他账号」并自动退出。取消勾选后，同设备可同时登录平台账号与租户账号。平台级开关，对所有账户生效。" />
+        </div>
+
+        <div class="bc-switch-item">
+            <label class="bc-switch">
+                <input type="checkbox" data-platform-login-switch checked="@_loginSwitch" disabled="@(!_canLoginSwitch || _loginSwitchSaving)"
+                       @onchange="OnLoginSwitchChangedAsync" />
+                <span class="bc-switch-track"><span class="bc-switch-thumb"></span></span>
+                <span class="bc-switch-text">登录切换</span>
+            </label>
+            <InfoHint Text="打开：租户登录页与平台登录页（/admin/plat-login）右上角都显示「平台管理登录 / 租户用户登录」互跳按钮，两条入口可以互相切换；关闭（默认）：登录页不显示该按钮，平台登录只能直接输入 /admin/plat-login。平台级开关，对所有登录页生效。" />
         </div>
 
         @* 垃圾站（软删除恢复）：平台作用域自己一行开关（SYS_CONFIG 的 sys.recycle @ PLATFORM），与各租户自己的开关互不影响 *@
@@ -203,27 +743,148 @@
     private bool _deviceSingleLogin = true;
     private bool _deviceSingleLoginSaving;
 
-    // 按钮级权限：品牌保存 / 验证码开关 / 单点登录开关 / 设备单点登录开关（平台配置页四处写操作各管各的）
+    // 登录页身份切换按钮开关（SYS_CONFIG 平台行 sys.loginSwitch @ PLATFORM）：默认关＝登录页不显示互跳按钮
+    private bool _loginSwitch;
+    private bool _loginSwitchSaving;
+
+    // 按钮级权限：品牌保存 / 验证码开关 / 单点登录开关 / 设备单点登录开关 / 登录切换开关（平台配置页各处写操作各管各的）
     private bool _canBrand;
     private bool _canCaptcha;
     private bool _canSingleLogin;
     private bool _canDeviceSingleLogin;
+    private bool _canLoginSwitch;
 
     // 垃圾站开关（SYS_CONFIG 平台行 sys.recycle @ PLATFORM）：组件自己读写，页面只负责「重新读取」与权限
     private RecycleBinSwitch? _recycleSwitch;
     private bool _canRecycle;
+
+    // AI 助手（SYS_CONFIG 平台行 ai.*）：厂家 / 接口地址 / 模型 / 密钥 / 温度
+    private bool _canAi;
+    private bool _aiEnabled = true;
+    private string _aiProvider = "deepseek";
+    private string _aiBaseUrl = string.Empty;
+    private string _aiModel = string.Empty;
+    private string _aiApiKey = string.Empty;
+    private string _aiKeyMasked = string.Empty;
+    private bool _aiHasApiKey;
+    private string _aiKeyHint = string.Empty;
+    private decimal _aiTemperature = 0.3m;
+    private bool _aiVoiceEnabled;
+    private string _aiVoiceModelPath = string.Empty;
+    private bool _aiVoiceAvailable;
+    private string _aiVoiceMessage = string.Empty;
+    private List<UiAiProviderItem> _aiProviders = new();
+    private bool _aiSaving;
+    private bool _aiTesting;
+
+    /// <summary>
+    /// AI 助手卡片是否展开。默认折叠（2026-11-24 用户要求「平台配置 · AI 助手默认折叠」）：
+    /// 这张卡的设置项多（厂家/地址/模型/密钥/温度/语音），整页一进来全摊开会把下面的卡片挤到很远。
+    /// 折叠只影响显示，设置仍按权限在页面加载时读好，点「展开」就能看到最新值。
+    /// </summary>
+    private bool _aiExpanded;
+
+    /// <summary>「拉取模型」得到的候选（datalist 选项）；为空时模型框照旧可以手填</summary>
+    private List<string> _aiModels = new();
+    private bool _aiModelLoading;
+    private string _aiModelHint = string.Empty;
+
+    /// <summary>
+    /// 模型选择弹窗：点「拉取模型」立刻打开（先把「拉取中」画出来），拉到的候选点一行选中、点「使用这个模型」才生效。
+    /// 弹窗里同时给一个可手输的模型框 —— 厂家没返回的新模型（如 <c>deepseek-flash</c>）、还没配密钥时都能直接用。
+    /// </summary>
+    private bool _aiModelPickerOpen;
+    private string _aiModelKeyword = string.Empty;
+
+    /// <summary>
+    /// 弹窗里「本次选中」的模型（还没确认）。与 <see cref="_aiModel"/> 分开：
+    /// 弹窗里点来点去不该立刻改掉已保存的模型，点「取消」要能原样退出。
+    /// </summary>
+    private string _aiModelDraft = string.Empty;
+
+    /// <summary>键盘高亮到第几行（-1 = 没有高亮，交由鼠标）</summary>
+    private int _aiModelIndex = -1;
+
+    /// <summary>弹窗打开后要聚焦搜索框：渲染完成才能聚焦，所以用一个标记在 OnAfterRenderAsync 里做</summary>
+    private bool _focusAiModelSearch;
+
+    private ElementReference _aiModelSearchRef;
+
+    /// <summary>弹窗里按关键字筛过的候选模型</summary>
+    private List<string> AiModelChoices => string.IsNullOrWhiteSpace(_aiModelKeyword)
+        ? _aiModels
+        : _aiModels.Where(x => x.Contains(_aiModelKeyword.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
+
+    /// <summary>弹窗标题行用：当前厂家的中文名（下拉没取到就退回厂家 Id）</summary>
+    private string AiProviderLabel
+        => _aiProviders.FirstOrDefault(x => string.Equals(x.Id, _aiProvider, StringComparison.OrdinalIgnoreCase))?.Label ?? _aiProvider;
+
+    /// <summary>密钥框的占位文案：已配置时显示打码值，告诉用户「留空就不改」</summary>
+    private string AiKeyPlaceholder => _aiHasApiKey ? $"{_aiKeyMasked}（留空表示不修改）" : "粘贴厂家的 API Key";
+
+    // ================= Elasticsearch 运维卡 =================
+    // 设置读写两个码（settings/save），运维动作四个码（status/test/ensure_index/search），后端再校一次平台身份。
+
+    private bool _canEsSettings;
+    private bool _canEsSave;
+    private bool _canEsStatus;
+    private bool _canEsTest;
+    private bool _canEsEnsure;
+    private bool _canEsSearch;
+
+    /// <summary>状态/测试/建索引共用：防止连点</summary>
+    private bool _esBusy;
+
+    /// <summary>设置保存中</summary>
+    private bool _esSaving;
+
+    /// <summary>
+    /// Elasticsearch 卡片是否展开。默认折叠（2026-11-24 用户要求「平台配置 · Elasticsearch 默认折叠」）：
+    /// 这张卡是运维向的（开关/地址/索引/账号/超时/分页 + 状态 + 检索），平时不需要占版面。
+    /// 折叠只影响显示；状态与设置在页面加载时照旧按权限读一次，点「展开」即可看到。
+    /// </summary>
+    private bool _esExpanded;
+
+    /// <summary>展开状态是否已经从 <see cref="UiFoldState"/> 恢复过（渲染期调用，只恢复一次）</summary>
+    private bool _foldRestored;
+
+    // 编辑框里的值（与「状态」里的 _esUrl/_esIndexName 分开：后者是后端实际在用的，前者是还没保存的）
+    private bool _esEnabled;
+    private string _esUrlInput = string.Empty;
+    private string _esIndexInput = string.Empty;
+    private string _esUsernameInput = string.Empty;
+    private string _esPasswordInput = string.Empty;
+    private bool _esHasPassword;
+    private int _esTimeoutInput = 10;
+    private int _esPageSizeInput = 20;
+    private string _esFallbackUrl = string.Empty;
+    private string _esFallbackIndexName = string.Empty;
+
+    private bool _esSearching;
+    private string _esMessage = "还没有读取状态。";
+    private string _esUrl = string.Empty;
+    private string _esIndexName = string.Empty;
+    private string? _esVersion;
+    private bool _esConnected;
+    private bool _esIndexExists;
+    private long _esDocumentCount;
+
+    private string _esKeyword = string.Empty;
+    private string _esSearchHint = string.Empty;
+    private List<UiEsDocumentOut> _esHits = new();
 
     /// <summary>验证码开关的说明（平台还没有独立配置行时补一句来源）</summary>
     private string CaptchaHint => _loginInherited
         ? "打开：登录页显示验证码图片，输错或过期时页内提示并自动换一张；关闭：只校验账号密码。平台还没有独立配置行，当前取值来自 appsettings 的 Security:LoginCaptcha。"
         : "打开：登录页显示验证码图片，输错或过期时页内提示并自动换一张，不清空已填内容；关闭：登录页不再显示验证码，只校验账号密码。";
 
-    /// <summary>「功能开关」卡的一次性重新读取：四个开关各走各的接口</summary>
+    /// <summary>「功能开关」卡的一次性重新读取：各开关各走各的接口</summary>
     private async Task ReloadSwitchesAsync()
     {
         await ReloadCaptchaAsync();
         await ReloadSingleLoginAsync();
         await ReloadDeviceSingleLoginAsync();
+        await ReloadLoginSwitchAsync();
         await ReloadRecycleAsync();
     }
 
@@ -248,8 +909,94 @@
            && color.Trim()[0] == '#'
            && color.Trim().Skip(1).All(Uri.IsHexDigit);
 
+    /// <summary>AI 助手 / Elasticsearch 两张卡的展开状态键（配合 <see cref="UiFoldState"/>）</summary>
+    private const string AiFoldName = "config:ai";
+
+    /// <summary>Elasticsearch 卡的展开状态键</summary>
+    private const string EsFoldName = "config:es";
+
+    /// <summary>
+    /// 渲染期恢复两张卡的展开状态。
+    /// </summary>
+    /// <remarks>
+    /// 切页签在 Blazor 里会把本页组件整个拆掉重建，字段都回初始值，所以「刚展开的卡片切回来又收起来」。
+    /// 状态存在 <see cref="UiFoldState"/>（按电路 + 路由），同步读取、不发请求，首帧就是对的；
+    /// 关掉页签时由 NavTabBar 连网格现场一起清掉，下次打开仍是默认折叠。
+    /// </remarks>
+    private void RestoreFoldState()
+    {
+        if (_foldRestored)
+        {
+            return;
+        }
+
+        _foldRestored = true;
+        _aiExpanded = Fold.IsExpanded(AiFoldName);
+        _esExpanded = Fold.IsExpanded(EsFoldName);
+    }
+
+    /// <summary>展开 / 收起 AI 助手设置（记住状态，切页签回来还是展开的）</summary>
+    private void ToggleAiExpanded()
+    {
+        _aiExpanded = !_aiExpanded;
+        Fold.SetExpanded(AiFoldName, _aiExpanded);
+    }
+
+    /// <summary>展开 / 收起 Elasticsearch 设置（记住状态，切页签回来还是展开的）</summary>
+    private void ToggleEsExpanded()
+    {
+        _esExpanded = !_esExpanded;
+        Fold.SetExpanded(EsFoldName, _esExpanded);
+    }
+
+    /// <summary>品牌是否已经从缓存里预热过（预热只填一次，之后以「重新读取」/保存的结果为准）</summary>
+    private bool _brandPrimed;
+
+    /// <summary>
+    /// 渲染期把已经拿到的品牌填进输入框。
+    /// </summary>
+    /// <remarks>
+    /// 不能放在 <c>OnInitialized</c> 里：外壳（MainLayout）加载品牌要 <c>await</c>，而 Blazor 在每个 await
+    /// 之后就渲染一次，本页的 <c>OnInitialized</c> 往往在品牌回来之前就跑完了（那时缓存还是 null），
+    /// 之后也不会再补 —— 表现就是这张卡先空着、等 /api/UiBranding/Load 回来才填上，像「数据延迟」。
+    /// 放到渲染期（标记里 <c>@{ }</c> 调用）就能在输出输入框之前把值填好，预渲染 HTML 与电路首帧都是真实值。
+    /// </remarks>
+    private void PrimeBrandFromCache()
+    {
+        if (_brandPrimed)
+        {
+            return;
+        }
+
+        var cached = Brand.Peek();
+        if (cached is null)
+        {
+            return;
+        }
+
+        _brandPrimed = true;
+        _title = cached.Title ?? string.Empty;
+        _logo = cached.Logo ?? string.Empty;
+        _footer = cached.Footer ?? string.Empty;
+        _primaryColor = cached.PrimaryColor ?? string.Empty;
+    }
+
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        // 选择模型弹窗刚打开：把光标放进搜索框（只能在渲染完成之后聚焦）
+        if (_focusAiModelSearch)
+        {
+            _focusAiModelSearch = false;
+            try
+            {
+                await _aiModelSearchRef.FocusAsync();
+            }
+            catch (Exception)
+            {
+                // 弹窗被别处关掉时元素已经不在，聚焦失败不影响选择
+            }
+        }
+
         if (!firstRender || _loaded)
         {
             return;
@@ -266,16 +1013,51 @@
         _canDeviceSingleLogin = await Permissions.CanAsync("plat_config", "device_single_login")
             || await Permissions.CanAsync("sys_config", "upd");
 
+        // 登录切换按钮：接口侧只认 plat_config:login_captcha（与验证码开关共用同一颗按钮，见 JwtHandler）
+        _canLoginSwitch = await Permissions.CanAsync("plat_config", "login_captcha");
+
         // 垃圾站：接口侧权限码是 ui_recycle:setenabled（服务端 JwtHandler 会再校一次），超管恒为 true
         _canRecycle = await Permissions.CanAsync("ui_recycle", "setenabled")
             || await Permissions.CanAsync("plat_config", "upd");
 
-        await ReloadAsync();
-        await ReloadHomePathOptionsAsync();
-        await ReloadCaptchaAsync();
-        await ReloadSingleLoginAsync();
-        await ReloadDeviceSingleLoginAsync();
-        await ReloadRecycleAsync();
+        // AI 助手：LoadSettings 本身就要 plat_config:ai（服务端映射过），没权限连读取都别发
+        _canAi = await Permissions.CanAsync("plat_config", "ai");
+
+        // Elasticsearch 卡片：设置读写 + 四个运维动作各一个权限码，没有状态的账号不发任何请求
+        _canEsSettings = await Permissions.CanAsync("ui_elasticsearch", "settings");
+        _canEsSave = await Permissions.CanAsync("ui_elasticsearch", "save");
+        _canEsStatus = await Permissions.CanAsync("ui_elasticsearch", "status");
+        _canEsTest = await Permissions.CanAsync("ui_elasticsearch", "test");
+        _canEsEnsure = await Permissions.CanAsync("ui_elasticsearch", "ensure_index");
+        _canEsSearch = await Permissions.CanAsync("ui_elasticsearch", "search");
+
+        // 各卡片的数据互不依赖，并发读取：串行执行时后面几张卡要等前面全部回来
+        // （ES 连不上时状态接口要等超时，品牌卡会被它拖住，看起来就是「数据慢半拍」）
+        var loads = new List<Task>
+        {
+            ReloadAsync(),
+            ReloadHomePathOptionsAsync(),
+            ReloadCaptchaAsync(),
+            ReloadSingleLoginAsync(),
+            ReloadDeviceSingleLoginAsync(),
+            ReloadLoginSwitchAsync(),
+            ReloadRecycleAsync()
+        };
+
+        if (_canAi)
+        {
+            loads.Add(ReloadAiAsync());
+        }
+        if (_canEsSettings)
+        {
+            loads.Add(LoadEsSettingsAsync());
+        }
+        if (_canEsStatus)
+        {
+            loads.Add(ReloadEsStatusAsync());
+        }
+
+        await Task.WhenAll(loads);
         StateHasChanged();
     }
 
@@ -285,6 +1067,594 @@
         if (_recycleSwitch is not null)
         {
             await _recycleSwitch.ReloadAsync();
+        }
+    }
+
+    // ================= Elasticsearch 运维卡 =================
+
+    /// <summary>
+    /// 读取 ES 设置：值来自库里的系统配置，appsettings 只当没配过时的备用值；
+    /// 口令只回「是否已配置」，明文永远不出服务端。
+    /// </summary>
+    private async Task LoadEsSettingsAsync()
+    {
+        var result = await Api.PostAsync<UiEsSettingsOut>("/api/UiElasticsearch/LoadSettings", new Dictionary<string, object?>());
+        if (!result.Succeeded || result.Data is null)
+        {
+            Toast.Danger(result.Message ?? "读取 Elasticsearch 设置失败。");
+            return;
+        }
+
+        ApplyEsSettings(result.Data);
+    }
+
+    private void ApplyEsSettings(UiEsSettingsOut data)
+    {
+        _esEnabled = data.Enabled;
+        _esUrlInput = data.Url;
+        _esIndexInput = data.IndexName;
+        _esUsernameInput = data.Username;
+        _esPasswordInput = string.Empty;
+        _esHasPassword = data.HasPassword;
+        _esTimeoutInput = data.TimeoutSeconds;
+        _esPageSizeInput = data.PageSize;
+        _esFallbackUrl = data.FallbackUrl;
+        _esFallbackIndexName = data.FallbackIndexName;
+    }
+
+    /// <summary>
+    /// 启用开关（与「功能开关」卡同一套 .bc-switch、同一套手感：一拨就落库，不用再点保存）。
+    /// 落库时把表单里的地址/索引/账号/超时/分页一起带上，避免出现「开关开了但地址还是旧的」。
+    /// </summary>
+    private async Task OnEsEnabledChangedAsync(ChangeEventArgs e)
+    {
+        _esEnabled = e.Value is bool value && value;
+        if (!_canEsSave)
+        {
+            return;
+        }
+
+        await SaveEsSettingsAsync();
+    }
+
+    /// <summary>
+    /// 保存 ES 设置：写进系统配置平台行，保存后立即生效（服务端每次调用都现取配置，不缓存到进程启动时）。
+    /// 口令留空 = 不修改。
+    /// </summary>
+    private async Task SaveEsSettingsAsync()
+    {
+        if (!_canEsSave || _esSaving)
+        {
+            return;
+        }
+
+        _esSaving = true;
+        try
+        {
+            var result = await Api.PostAsync<UiEsSettingsOut>("/api/UiElasticsearch/SaveSettings", new Dictionary<string, object?>
+            {
+                ["enabled"] = _esEnabled,
+                ["url"] = _esUrlInput?.Trim() ?? string.Empty,
+                ["indexName"] = _esIndexInput?.Trim() ?? string.Empty,
+                ["username"] = _esUsernameInput?.Trim() ?? string.Empty,
+                ["password"] = _esPasswordInput?.Trim() ?? string.Empty,
+                ["timeoutSeconds"] = _esTimeoutInput,
+                ["pageSize"] = _esPageSizeInput
+            });
+
+            if (!result.Succeeded || result.Data is null)
+            {
+                Toast.Danger(result.Message ?? "保存 Elasticsearch 设置失败。");
+                return;
+            }
+
+            ApplyEsSettings(result.Data);
+            Toast.Success("Elasticsearch 设置已保存，立即生效。");
+
+            // 设置变了就重新拉一次状态，用户不用再点「刷新状态」
+            if (_canEsStatus)
+            {
+                await ReloadEsStatusAsync();
+            }
+        }
+        finally
+        {
+            _esSaving = false;
+        }
+    }
+
+    /// <summary>读取 ES 状态：没启用时后端直接回 Enabled=false 的说明，根本不会去连 9200。</summary>
+    private async Task ReloadEsStatusAsync()
+    {
+        if (!_canEsStatus || _esBusy)
+        {
+            return;
+        }
+
+        _esBusy = true;
+        try
+        {
+            var result = await Api.PostAsync<UiEsStatusOut>("/api/UiElasticsearch/Status", new Dictionary<string, object?>());
+            if (!result.Succeeded || result.Data is null)
+            {
+                _esMessage = result.Message ?? "读取 Elasticsearch 状态失败。";
+                Toast.Danger(_esMessage);
+                return;
+            }
+
+            ApplyEsStatus(result.Data);
+        }
+        finally
+        {
+            _esBusy = false;
+        }
+    }
+
+    private void ApplyEsStatus(UiEsStatusOut status)
+    {
+        _esMessage = status.Message;
+        _esUrl = status.Url;
+        _esIndexName = status.IndexName;
+        _esVersion = status.Version;
+        _esConnected = status.Connected;
+        _esIndexExists = status.IndexExists;
+        _esDocumentCount = status.DocumentCount;
+    }
+
+    /// <summary>只 Ping：确认端口通、认证对（不改任何东西）</summary>
+    private async Task TestEsAsync()
+    {
+        if (!_canEsTest || _esBusy)
+        {
+            return;
+        }
+
+        _esBusy = true;
+        try
+        {
+            var result = await Api.PostAsync<UiEsStatusOut>("/api/UiElasticsearch/Test", new Dictionary<string, object?>());
+            if (!result.Succeeded || result.Data is null)
+            {
+                Toast.Danger(result.Message ?? "测试 Elasticsearch 连接失败。");
+                return;
+            }
+
+            ApplyEsStatus(result.Data);
+            if (result.Data.Connected)
+            {
+                Toast.Success("Elasticsearch 连接正常。");
+            }
+            else
+            {
+                Toast.Show(_esMessage, UiToastLevel.Info, 6);
+            }
+        }
+        finally
+        {
+            _esBusy = false;
+        }
+    }
+
+    /// <summary>建索引（幂等）：已存在时后端只回一句「没有重复创建」，不会清数据。</summary>
+    private async Task EnsureEsIndexAsync()
+    {
+        if (!_canEsEnsure || _esBusy)
+        {
+            return;
+        }
+
+        _esBusy = true;
+        try
+        {
+            var result = await Api.PostAsync<UiEsStatusOut>("/api/UiElasticsearch/EnsureIndex", new Dictionary<string, object?>());
+            if (!result.Succeeded || result.Data is null)
+            {
+                Toast.Danger(result.Message ?? "建立索引失败。");
+                return;
+            }
+
+            ApplyEsStatus(result.Data);
+            Toast.Show(_esMessage, UiToastLevel.Info, 6);
+        }
+        finally
+        {
+            _esBusy = false;
+        }
+    }
+
+    /// <summary>关键字检索试跑：空关键字按最近写入返回，用来确认索引里到底有没有数据。</summary>
+    private async Task SearchEsAsync()
+    {
+        if (!_canEsSearch || _esSearching)
+        {
+            return;
+        }
+
+        _esSearching = true;
+        try
+        {
+            var result = await Api.PostAsync<UiEsSearchOut>("/api/UiElasticsearch/Search", new Dictionary<string, object?>
+            {
+                ["keyword"] = _esKeyword?.Trim() ?? string.Empty,
+                ["page"] = 1,
+                ["size"] = 20
+            });
+
+            if (!result.Succeeded || result.Data is null)
+            {
+                _esSearchHint = result.Message ?? "检索失败。";
+                _esHits = new();
+                Toast.Danger(_esSearchHint);
+                return;
+            }
+
+            _esSearchHint = result.Data.Message;
+            _esHits = result.Data.Items ?? new();
+            if (!result.Data.Succeeded)
+            {
+                Toast.Show(_esSearchHint, UiToastLevel.Info, 6);
+            }
+        }
+        finally
+        {
+            _esSearching = false;
+        }
+    }
+
+    /// <summary>读取 AI 设置：接口把密钥换成打码值返回，界面永远拿不到明文</summary>
+    private async Task ReloadAiAsync()
+    {
+        if (!_canAi)
+        {
+            return;
+        }
+
+        var result = await Api.PostAsync<UiAiSettingOut>("/api/UiAi/LoadSettings", new Dictionary<string, object?>());
+        if (!result.Succeeded || result.Data is null)
+        {
+            Toast.Danger(result.Message ?? "读取 AI 设置失败。");
+            return;
+        }
+
+        ApplyAiSettings(result.Data);
+    }
+
+    /// <summary>把接口回显按到页面上（密钥框清空，靠占位文案提示「留空不改」）</summary>
+    private void ApplyAiSettings(UiAiSettingOut data)
+    {
+        _aiEnabled = data.Enabled;
+        _aiProvider = string.IsNullOrWhiteSpace(data.Provider) ? "deepseek" : data.Provider;
+        _aiBaseUrl = data.BaseUrl ?? string.Empty;
+        _aiModel = data.Model ?? string.Empty;
+        _aiKeyMasked = data.ApiKeyMasked ?? string.Empty;
+        _aiHasApiKey = data.HasApiKey;
+        _aiKeyHint = data.KeyHint ?? string.Empty;
+        _aiTemperature = data.Temperature;
+        _aiApiKey = string.Empty;
+
+        if (data.Providers is { Count: > 0 })
+        {
+            _aiProviders = data.Providers;
+        }
+    }
+
+    /// <summary>切厂家：接口地址/模型带出该厂家的默认值（用户手改过就尊重手改，不再覆盖）</summary>
+    private async Task OnAiProviderChangedAsync(ChangeEventArgs args)
+    {
+        var id = args.Value?.ToString() ?? string.Empty;
+        _aiProvider = id;
+
+        var provider = _aiProviders.FirstOrDefault(x => string.Equals(x.Id, id, StringComparison.Ordinal));
+        if (provider is not null)
+        {
+            _aiBaseUrl = provider.BaseUrl;
+            _aiModel = provider.Model;
+        }
+
+        // 换厂家后旧的模型列表已经不适用了，清掉免得下拉里串台
+        _aiModels.Clear();
+        _aiModelHint = string.Empty;
+
+        await Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// 拉取模型列表：走厂家 OpenAI 兼容的 <c>GET {BaseUrl}/models</c>。
+    /// 表单上还没保存的值一起带上（密钥留空就用已保存的那个）；
+    /// 拉不到不报错，把原因显示在模型框下面，用户照样能手填。
+    /// </summary>
+    private async Task LoadModelsAsync()
+    {
+        if (!_canAi || _aiModelLoading)
+        {
+            return;
+        }
+
+        // 弹窗先立起来再发请求：按钮点下去就有「正在拉取」的反馈，不会像以前那样看着像没反应
+        _aiModelPickerOpen = true;
+        _aiModelLoading = true;
+        _aiModelHint = string.Empty;
+        StateHasChanged();
+        try
+        {
+            var result = await Api.PostAsync<UiAiModelListOut>("/api/UiAi/ListModels", new Dictionary<string, object?>
+            {
+                ["provider"] = _aiProvider,
+                ["baseUrl"] = _aiBaseUrl,
+                ["model"] = _aiModel,
+                ["apiKey"] = string.IsNullOrWhiteSpace(_aiApiKey) ? null : _aiApiKey.Trim()
+            });
+
+            if (!result.Succeeded || result.Data is null)
+            {
+                _aiModelHint = result.Message ?? "拉取模型列表失败。";
+                Toast.Danger(_aiModelHint);
+                return;
+            }
+
+            _aiModels = result.Data.Models ?? new List<string>();
+            if (string.IsNullOrWhiteSpace(_aiModel) && !string.IsNullOrWhiteSpace(result.Data.Current))
+            {
+                _aiModel = result.Data.Current;
+            }
+
+            // 「本次选中」优先保留用户已经点过/输过的值；只有还空着时才对齐到正在用的模型
+            if (string.IsNullOrWhiteSpace(_aiModelDraft))
+            {
+                _aiModelDraft = _aiModels.Contains(_aiModel, StringComparer.OrdinalIgnoreCase)
+                    ? _aiModel
+                    : _aiModels.FirstOrDefault() ?? string.Empty;
+            }
+            _aiModelIndex = AiModelChoices.FindIndex(x => string.Equals(x, _aiModelDraft, StringComparison.OrdinalIgnoreCase));
+
+            // 提示只放厂家/网关的原话（可能很长，弹窗里会截断显示）；操作键位写在搜索框占位文案里，不再重复一遍
+            _aiModelHint = result.Data.Message ?? string.Empty;
+
+            // 一个都没拉到（没配密钥、地址不通、厂家不返回）时用 Toast 说清原因：弹窗里那行字容易被忽略
+            if (_aiModels.Count == 0 && !string.IsNullOrWhiteSpace(result.Data.Message))
+            {
+                Toast.Show(result.Data.Message, UiToastLevel.Info, 6);
+            }
+        }
+        catch (Exception ex)
+        {
+            _aiModelHint = "拉取模型列表失败：" + ex.Message;
+            Toast.Danger(_aiModelHint);
+        }
+        finally
+        {
+            await UiWait.AfterResponseAsync();
+            _aiModelLoading = false;
+            StateHasChanged();
+        }
+    }
+
+    /// <summary>点「拉取模型」：先把选择弹窗打开，再在弹窗里拉列表</summary>
+    private async Task OpenAiModelPickerAsync()
+    {
+        if (!_canAi)
+        {
+            Toast.Show("当前账号没有「平台配置 · AI 助手」权限，不能修改模型。", UiToastLevel.Info, 6);
+            return;
+        }
+
+        _aiModelKeyword = string.Empty;
+        _aiModelDraft = _aiModel ?? string.Empty;
+        _aiModelIndex = -1;
+        // 弹窗一出来就把光标放在搜索框里，用户可以直接打字或按 ↑↓
+        _focusAiModelSearch = true;
+        await LoadModelsAsync();
+    }
+
+    /// <summary>弹窗里点中一行候选：只是「选中」（高亮），点底部「使用这个模型」才写回表单</summary>
+    private void PickAiModel(string model)
+    {
+        _aiModelDraft = model;
+        _aiModelIndex = AiModelChoices.IndexOf(model);
+    }
+
+    /// <summary>确认选择：把弹窗里选中的模型写回表单；没选东西时按钮是禁用的</summary>
+    private void ConfirmAiModel()
+    {
+        var picked = (_aiModelDraft ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(picked))
+        {
+            return;
+        }
+
+        _aiModel = picked;
+        CloseAiModelPicker();
+    }
+
+    /// <summary>清空搜索词（搜索框右侧的 ×）：清空后列表回到全量，光标留在搜索框里</summary>
+    private void ClearAiModelKeyword()
+    {
+        _aiModelKeyword = string.Empty;
+        _aiModelIndex = -1;
+    }
+
+    /// <summary>
+    /// 搜索框上的键盘操作：↑↓ 移动高亮、Home/End 跳到首尾、Enter 确认、Esc 关闭。
+    /// 面板只靠键盘也能选完，不用在输入框和列表之间来回切鼠标。
+    /// </summary>
+    private async Task OnAiModelSearchKeyDown(KeyboardEventArgs args)
+    {
+        switch (args.Key)
+        {
+            case "ArrowDown":
+                MoveAiModelCursor(1);
+                break;
+            case "ArrowUp":
+                MoveAiModelCursor(-1);
+                break;
+            case "Home":
+                SetAiModelCursor(0);
+                break;
+            case "End":
+                SetAiModelCursor(AiModelChoices.Count - 1);
+                break;
+            case "Enter":
+                ConfirmAiModel();
+                return;
+            case "Escape":
+                CloseAiModelPicker();
+                return;
+            default:
+                return;
+        }
+
+        await ScrollAiModelIntoViewAsync();
+    }
+
+    /// <summary>上下移动高亮（到头绕回另一头），移动时顺手把「本次选中」跟着改</summary>
+    private void MoveAiModelCursor(int delta)
+    {
+        var count = AiModelChoices.Count;
+        if (count == 0)
+        {
+            return;
+        }
+
+        var next = _aiModelIndex < 0 ? (delta > 0 ? 0 : count - 1) : _aiModelIndex + delta;
+        if (next < 0)
+        {
+            next = count - 1;
+        }
+        else if (next >= count)
+        {
+            next = 0;
+        }
+
+        SetAiModelCursor(next);
+    }
+
+    private void SetAiModelCursor(int index)
+    {
+        var choices = AiModelChoices;
+        if (choices.Count == 0)
+        {
+            return;
+        }
+
+        _aiModelIndex = Math.Clamp(index, 0, choices.Count - 1);
+        _aiModelDraft = choices[_aiModelIndex];
+    }
+
+    /// <summary>键盘移到看不见的行时把它滚进视野（列表自己滚动，不能指望浏览器默认行为）</summary>
+    private async Task ScrollAiModelIntoViewAsync()
+    {
+        if (_aiModelIndex < 0)
+        {
+            return;
+        }
+
+        try
+        {
+            await JS.InvokeVoidAsync("bcScrollAiModelIntoView", _aiModelIndex);
+        }
+        catch (Exception)
+        {
+            // JS 没加载好或弹窗已关闭都不影响选择
+        }
+    }
+
+    private void CloseAiModelPicker()
+    {
+        _aiModelPickerOpen = false;
+        _aiModelKeyword = string.Empty;
+        _aiModelIndex = -1;
+    }
+
+    private async Task SaveAiAsync()
+    {
+        _aiSaving = true;
+        try
+        {
+            var result = await Api.PostAsync<UiAiSettingOut>("/api/UiAi/SaveSettings", new Dictionary<string, object?>
+            {
+                ["enabled"] = _aiEnabled,
+                ["provider"] = _aiProvider,
+                ["baseUrl"] = _aiBaseUrl,
+                ["model"] = _aiModel,
+                // 留空 = 不修改；只有用户真填了才上行
+                ["apiKey"] = string.IsNullOrWhiteSpace(_aiApiKey) ? null : _aiApiKey.Trim(),
+                ["temperature"] = _aiTemperature,
+                ["voiceEnabled"] = _aiVoiceEnabled,
+                // 目录留空 = 不修改（服务端沿用已保存的），避免用户只想改开关却把目录清掉
+                ["voiceModelPath"] = string.IsNullOrWhiteSpace(_aiVoiceModelPath) ? null : _aiVoiceModelPath
+            });
+
+            if (!result.Succeeded || result.Data is null)
+            {
+                Toast.Danger(result.Message ?? "保存 AI 设置失败。");
+                return;
+            }
+
+            ApplyAiSettings(result.Data);
+            Toast.Success("AI 设置已保存，右下角智能宠物立即按新配置工作。");
+        }
+        catch (Exception ex)
+        {
+            Toast.Danger("保存 AI 设置失败：" + ex.Message);
+        }
+        finally
+        {
+            _aiSaving = false;
+        }
+    }
+
+    /// <summary>测试连接：用**已保存**的配置发一句最短请求（先保存再测，避免测的是还没落库的值）</summary>
+    private async Task TestAiAsync()
+    {
+        _aiTesting = true;
+        try
+        {
+            var result = await Api.PostAsync<UiAiTestOut>("/api/UiAi/Test", new Dictionary<string, object?>());
+            if (!result.Succeeded || result.Data is null)
+            {
+                Toast.Danger(result.Message ?? "测试连接失败。");
+                return;
+            }
+
+            if (result.Data.Ok)
+            {
+                Toast.Success("连接成功，模型回复：" + (string.IsNullOrWhiteSpace(result.Data.Reply) ? "（空）" : result.Data.Reply!.Trim()));
+            }
+            else
+            {
+                Toast.Danger("连接失败：" + result.Data.Message);
+            }
+        }
+        catch (Exception ex)
+        {
+            Toast.Danger("测试连接失败：" + ex.Message);
+        }
+        finally
+        {
+            _aiTesting = false;
+        }
+    }
+
+    private async Task ClearAiKeyAsync()
+    {
+        _aiSaving = true;
+        try
+        {
+            var result = await Api.PostAsync<bool>("/api/UiAi/ClearApiKey", new Dictionary<string, object?>());
+            if (!result.Succeeded || result.Data != true)
+            {
+                Toast.Danger(result.Message ?? "清空密钥失败。");
+                return;
+            }
+
+            _aiHasApiKey = false;
+            _aiKeyMasked = string.Empty;
+            _aiApiKey = string.Empty;
+            Toast.Success("密钥已清空；要恢复对话请重新填写并保存。");
+        }
+        finally
+        {
+            _aiSaving = false;
         }
     }
 
@@ -486,6 +1856,56 @@
         finally
         {
             _deviceSingleLoginSaving = false;
+        }
+    }
+
+    /// <summary>
+    /// 读取登录页身份切换按钮开关（SYS_CONFIG 平台行 sys.loginSwitch @ PLATFORM）。
+    /// 没有配置行时接口回显默认值 false（登录页不显示互跳按钮），不会补行。
+    /// </summary>
+    private async Task ReloadLoginSwitchAsync()
+    {
+        var result = await Api.PostAsync<UiLoginSwitchDto>("/api/UiLoginSwitch/Load", new Dictionary<string, object?>());
+        if (!result.Succeeded || result.Data is null)
+        {
+            Toast.Danger(result.Message ?? "读取登录切换开关失败。");
+            return;
+        }
+
+        _loginSwitch = result.Data.LoginSwitch;
+    }
+
+    /// <summary>
+    /// 切换「登录页显示身份切换按钮」：保存到平台行（sys.loginSwitch @ PLATFORM），
+    /// 登录页下一次打开就按新值显隐（登录页每次解析一次开关，不用重启）。
+    /// </summary>
+    private async Task OnLoginSwitchChangedAsync(ChangeEventArgs args)
+    {
+        var enabled = args.Value is bool value && value;
+        _loginSwitchSaving = true;
+        try
+        {
+            var result = await Api.PostAsync<bool>("/api/UiLoginSwitch/Save", new Dictionary<string, object?>
+            {
+                ["loginSwitch"] = enabled
+            });
+
+            if (!result.Succeeded || result.Data != true)
+            {
+                // 保存失败要把勾选状态改回去，否则页面会“显示已开但实际没开”
+                Toast.Danger(result.Message ?? "保存登录切换开关失败。");
+                _loginSwitch = !enabled;
+                return;
+            }
+
+            _loginSwitch = enabled;
+            Toast.Success(enabled
+                ? "已开启：登录页右上角会显示「平台管理登录 / 租户用户登录」切换按钮。"
+                : "已关闭：登录页不再显示身份切换按钮，平台登录需直接访问 /admin/plat-login。");
+        }
+        finally
+        {
+            _loginSwitchSaving = false;
         }
     }
 

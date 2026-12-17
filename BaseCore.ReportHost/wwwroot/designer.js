@@ -38,6 +38,15 @@ window.ReportDesigner = (function () {
     var HISTORY_LIMIT = 60;
     var SNAP_GAP = 6;               // 吸附判定阈值（画布坐标 px，鼠标手感约 6px/缩放）
     var DEFAULT_CANVAS = { width: 1920, height: 1080, unit: 'px', grid: 8 };
+
+    /* 背景定义（对应 SysReport.BackgroundDef 那一列，表格报表也存同一个形状）：
+       { mode: 'default' | 'image' | 'none', url, fileId, fit: 'cover' | 'contain' | 'repeat' }
+       default = 内置「浅色渐变 + 细网格」；image = 上传的图（fileId 用于换图时让服务端删旧文件）；
+       none = 不要背景（透明底，贴深色大屏的时候用）。 */
+    var DEFAULT_BG = { mode: 'default', url: '', fileId: 0, fit: 'cover' };
+    var BG_FITS = { cover: '铺满（裁切）', contain: '完整显示', repeat: '平铺' };
+    // 全屏预览层（挂 body，不参与设计器缩放/选中）；同时只允许存在一个
+    var previewOverlay = null;
     // 画布预设尺寸：照着主流大屏产品（如可视化大屏编辑器的「常见分辨率预设」）列一份常用清单，
     // 室内大屏多用 1920×1080，超大 LED 用 3840×2160，超宽拼接用 21:9 那两档。
     var CANVAS_PRESETS = [
@@ -219,7 +228,7 @@ window.ReportDesigner = (function () {
             + '      <button type="button" class="rh-btn rh-btn-sm" data-rh-savecomp title="选中一个控件存成组件；选中多个则把它们按相对位置存成一套组合，别的看板里可以直接放回来">保存为组件</button>'
             + '      <button type="button" class="rh-btn rh-btn-sm" data-rh-export title="把画布 JSON 存到本地">导出</button>'
             + '      <button type="button" class="rh-btn rh-btn-sm" data-rh-import title="导入画布 JSON">导入</button>'
-            + '      <button type="button" class="rh-btn rh-btn-sm" data-rh-preview>预览数据</button>'
+            + '      <button type="button" class="rh-btn rh-btn-sm" data-rh-preview title="按真实数据 100% 全屏预览（Esc 退出）">预览</button>'
             + '      <button type="button" class="rh-btn rh-btn-primary" data-rh-save>保存画布</button>'
             + '      <button type="button" class="rh-btn rh-btn-ghost" data-rh-back>返回列表</button>'
             + '    </div>'
@@ -245,6 +254,7 @@ window.ReportDesigner = (function () {
             + '      <div class="rh-ds-stage" data-rh-stage>'
             + '        <div class="rh-ds-holder" data-rh-holder>'
             + '          <div class="rh-ds-page" data-rh-page>'
+            + '            <div class="rh-ds-bg is-default" data-rh-bg></div>'
             + '            <div class="rh-ds-gridbg" data-rh-gridbg></div>'
             + '            <div class="rh-ds-guide is-v" data-rh-guide-v></div>'
             + '            <div class="rh-ds-guide is-h" data-rh-guide-h></div>'
@@ -285,6 +295,7 @@ window.ReportDesigner = (function () {
             stage: root.querySelector('[data-rh-stage]'),
             holder: root.querySelector('[data-rh-holder]'),
             page: root.querySelector('[data-rh-page]'),
+            bg: root.querySelector('[data-rh-bg]'),
             gridbg: root.querySelector('[data-rh-gridbg]'),
             guideV: root.querySelector('[data-rh-guide-v]'),
             guideH: root.querySelector('[data-rh-guide-h]'),
@@ -442,6 +453,70 @@ window.ReportDesigner = (function () {
 
     /* ───────── 渲染：画布 ───────── */
 
+    /* 背景解析：脏数据/老数据一律退回默认背景，不让运行页因为一段坏 JSON 白屏 */
+    function parseBg(raw) {
+        var bg = Object.assign({}, DEFAULT_BG);
+        if (!raw) { return bg; }
+        var data;
+        try {
+            data = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        } catch (error) {
+            return bg;
+        }
+        if (!data || typeof data !== 'object') { return bg; }
+        var mode = String(data.mode || 'default').toLowerCase();
+        bg.mode = (mode === 'image' || mode === 'none') ? mode : 'default';
+        bg.url = typeof data.url === 'string' ? data.url : '';
+        bg.fileId = num(data.fileId, 0);
+        var fit = String(data.fit || 'cover').toLowerCase();
+        bg.fit = Object.prototype.hasOwnProperty.call(BG_FITS, fit) ? fit : 'cover';
+        if (bg.mode === 'image' && !bg.url) { bg.mode = 'default'; }
+        return bg;
+    }
+
+    function serializeBg() {
+        var bg = state.bg || DEFAULT_BG;
+        return JSON.stringify({
+            mode: bg.mode || 'default',
+            url: bg.url || '',
+            fileId: num(bg.fileId, 0),
+            fit: bg.fit || 'cover'
+        });
+    }
+
+    /* CSS 里的 url() 要转义引号/括号/反斜杠：背景图地址一般是 /api/file/stream?fileKey=…，不能让它跑出字符串 */
+    function cssUrlText(url) {
+        return String(url || '').replace(/["'()\\\s]/g, function (ch) {
+            return '\\' + ch;
+        });
+    }
+
+    /* 背景 CSS：default 由样式表给（浅色渐变 + 细网格），这里只负责 image / none */
+    function backgroundCss(bg) {
+        var mode = (bg && bg.mode) || 'default';
+        if (mode === 'none') {
+            return 'background-image:none;background-color:transparent;';
+        }
+        if (mode !== 'image' || !bg.url) {
+            return '';
+        }
+        var url = "url('" + cssUrlText(bg.url) + "')";
+        if (bg.fit === 'repeat') {
+            return 'background-image:' + url + ';background-repeat:repeat;background-size:auto;background-position:left top;background-color:#0f172a;';
+        }
+        return 'background-image:' + url + ';background-repeat:no-repeat;background-position:center center;'
+            + 'background-size:' + (bg.fit === 'contain' ? 'contain' : 'cover') + ';background-color:#0f172a;';
+    }
+
+    function applyBackground() {
+        if (!els || !els.bg) { return; }
+        var bg = state.bg || DEFAULT_BG;
+        els.bg.classList.toggle('is-default', bg.mode === 'default');
+        els.bg.classList.toggle('is-none', bg.mode === 'none');
+        els.bg.classList.toggle('is-image', bg.mode === 'image');
+        els.bg.setAttribute('style', backgroundCss(bg));
+    }
+
     function applyCanvas() {
         var canvas = canvasOf();
         var zoom = state.zoom || 1;
@@ -455,6 +530,7 @@ window.ReportDesigner = (function () {
         if (els.gridBtn) { els.gridBtn.classList.toggle('is-on', !!state.grid); }
         if (els.snapBtn) { els.snapBtn.classList.toggle('is-on', !!state.snap); }
         if (els.zoomLabel) { els.zoomLabel.textContent = Math.round(zoom * 100) + '%'; }
+        applyBackground();
     }
 
     function renderStage() {
@@ -2200,10 +2276,17 @@ window.ReportDesigner = (function () {
         syncHead();
         try {
             var canvasDef = serializeSpec();
-            var payload = Object.assign({}, state.report, { layoutMode: targetLayout, canvasDef: canvasDef });
+            // 背景跟画布一起存：报表的 backgroundDef 列（表格报表也用它，所以不塞进 canvasDef）
+            var backgroundDef = serializeBg();
+            var payload = Object.assign({}, state.report, {
+                layoutMode: targetLayout,
+                canvasDef: canvasDef,
+                backgroundDef: backgroundDef
+            });
             await state.api('/api/SysReport/Upd', payload);
             state.report.layoutMode = targetLayout;
             state.report.canvasDef = canvasDef;
+            state.report.backgroundDef = backgroundDef;
             state.dirty = false;
             state.autoLayout = false;
             snapshot();
@@ -2266,14 +2349,48 @@ window.ReportDesigner = (function () {
             var value = preset.width + 'x' + preset.height;
             return '<option value="' + value + '">' + escSafe(preset.label) + '</option>';
         }).join('');
-        return window.RH.openModal({
+        var draftBg = Object.assign({}, state.bg || DEFAULT_BG);
+        var applied = false;
+        var bgPreviewEl = null;
+
+        function refreshBgPreview() {
+            if (!bgPreviewEl) { return; }
+            bgPreviewEl.className = 'rh-ds-bgpreview'
+                + (draftBg.mode === 'default' ? ' is-default' : (draftBg.mode === 'image' ? ' is-image' : ' is-none'));
+            bgPreviewEl.setAttribute('style', backgroundCss(draftBg));
+        }
+
+        // 背景区（组件工作室没有报表可存，不显示）
+        var bgSection = state.studio ? '' : (
+            '<div class="rh-ds-bgset">'
+            + '<div class="rh-ds-bgset-title">背景<span class="rh-form-hint">默认是「浅色渐变 + 细网格」；换成自己的图时，上一张会被删掉</span></div>'
+            + '<div class="rh-ds-bgpreview is-default" data-bg-preview></div>'
+            + '<label class="rh-check"><input type="radio" name="bgmode" value="default"' + (draftBg.mode === 'default' ? ' checked' : '') + ' /> 默认背景（浅色渐变 + 细网格）</label>'
+            + '<label class="rh-check"><input type="radio" name="bgmode" value="image"' + (draftBg.mode === 'image' ? ' checked' : '') + ' /> 自定义图片</label>'
+            + '<label class="rh-check"><input type="radio" name="bgmode" value="none"' + (draftBg.mode === 'none' ? ' checked' : '') + ' /> 无背景（透明）</label>'
+            + '<div class="rh-ds-bgrow">'
+            + '<input type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp" data-bg-file hidden />'
+            + '<button type="button" class="rh-btn rh-btn-sm" data-bg-pick>上传图片…</button>'
+            + '<button type="button" class="rh-btn rh-btn-sm" data-bg-reset>恢复默认背景</button>'
+            + '</div>'
+            + '<label class="rh-form-row"><span class="rh-form-label">填充</span><span class="rh-form-control"><select class="rh-input" name="bgfit">'
+            + Object.keys(BG_FITS).map(function (key) {
+                return '<option value="' + key + '"' + (draftBg.fit === key ? ' selected' : '') + '>' + escSafe(BG_FITS[key]) + '</option>';
+            }).join('')
+            + '</select></span></label>'
+            + '<p class="rh-form-hint" data-bg-hint></p>'
+            + '</div>'
+        );
+
+        var modal = window.RH.openModal({
             title: '画布设置',
-            width: '460px',
+            width: '520px',
             body: '<div class="rh-form">'
                 + '<label class="rh-form-row"><span class="rh-form-label">预设尺寸</span><span class="rh-form-control"><select class="rh-input" name="cp">' + presetOptions + '</select><span class="rh-form-hint">选一档常见分辨率会自动填好宽高，也可以直接改下面的数值</span></span></label>'
                 + '<label class="rh-form-row"><span class="rh-form-label">宽度</span><span class="rh-form-control"><input class="rh-input" type="number" min="200" max="8000" name="cw" value="' + canvas.width + '" /></span></label>'
                 + '<label class="rh-form-row"><span class="rh-form-label">高度</span><span class="rh-form-control"><input class="rh-input" type="number" min="200" max="8000" name="ch" value="' + canvas.height + '" /></span></label>'
                 + '<label class="rh-form-row"><span class="rh-form-label">网格</span><span class="rh-form-control"><input class="rh-input" type="number" min="2" max="40" name="cg" value="' + canvas.grid + '" /><span class="rh-form-hint">拖动/缩放按网格吸附，8 或 10 比较好用</span></span></label>'
+                + bgSection
                 + '</div>',
             footer: '<button type="button" class="rh-btn rh-btn-ghost" data-modal-close>取消</button>'
                 + '<button type="button" class="rh-btn rh-btn-primary" data-ok>应用</button>',
@@ -2291,6 +2408,76 @@ window.ReportDesigner = (function () {
                 });
                 widthEl.addEventListener('input', function () { presetEl.value = canvasPresetOf(num(widthEl.value, 0), num(heightEl.value, 0)); });
                 heightEl.addEventListener('input', function () { presetEl.value = canvasPresetOf(num(widthEl.value, 0), num(heightEl.value, 0)); });
+
+                if (!state.studio) {
+                    bgPreviewEl = root.querySelector('[data-bg-preview]');
+                    refreshBgPreview();
+                    var hintEl = root.querySelector('[data-bg-hint]');
+                    var pickBtn = root.querySelector('[data-bg-pick]');
+                    var fileEl = root.querySelector('[data-bg-file]');
+                    var fitEl = root.querySelector('[name="bgfit"]');
+                    var syncModeRadios = function () {
+                        Array.prototype.forEach.call(root.querySelectorAll('[name="bgmode"]'), function (radio) {
+                            radio.checked = radio.value === draftBg.mode;
+                        });
+                    };
+                    Array.prototype.forEach.call(root.querySelectorAll('[name="bgmode"]'), function (radio) {
+                        radio.addEventListener('change', function () {
+                            if (!radio.checked) { return; }
+                            draftBg.mode = radio.value;
+                            if (draftBg.mode === 'image' && !draftBg.url) {
+                                hintEl.textContent = '还没有图片，先点「上传图片…」。';
+                            }
+                            refreshBgPreview();
+                        });
+                    });
+                    fitEl.addEventListener('change', function () {
+                        draftBg.fit = String(fitEl.value || 'cover');
+                        refreshBgPreview();
+                    });
+                    pickBtn.addEventListener('click', function () { fileEl.click(); });
+                    fileEl.addEventListener('change', async function () {
+                        var file = fileEl.files && fileEl.files[0];
+                        fileEl.value = '';
+                        if (!file) { return; }
+                        if (typeof state.upload !== 'function') {
+                            hintEl.textContent = '当前页面不支持上传（请从报表工作台点「设计」进入）。';
+                            return;
+                        }
+                        pickBtn.disabled = true;
+                        hintEl.textContent = '上传中…';
+                        try {
+                            var saved = await state.upload(file, 0);
+                            var url = saved && (saved.url || saved.Url);
+                            var id = saved && (saved.id || saved.Id);
+                            if (!url) { throw new Error('服务端没有返回图片地址'); }
+                            // 本次弹窗里刚传过一张又没应用 → 先把那张删掉，避免反复重传出垃圾文件
+                            if (draftBg.fileId && draftBg.fileId !== num((state.bg || DEFAULT_BG).fileId, 0)
+                                && typeof state.deleteBgFile === 'function') {
+                                state.deleteBgFile(draftBg.fileId);
+                            }
+                            draftBg.url = url;
+                            draftBg.fileId = num(id, 0);
+                            draftBg.mode = 'image';
+                            syncModeRadios();
+                            hintEl.textContent = '已上传（点「应用」后用上；换图会自动删掉上一张）。';
+                            refreshBgPreview();
+                        } catch (error) {
+                            hintEl.textContent = '上传失败：' + error.message;
+                        } finally {
+                            pickBtn.disabled = false;
+                        }
+                    });
+                    root.querySelector('[data-bg-reset]').addEventListener('click', function () {
+                        draftBg.mode = 'default';
+                        draftBg.url = '';
+                        // fileId 先留着：真正删旧图放在「应用」里做，取消弹窗不能把正在用的图删掉
+                        syncModeRadios();
+                        hintEl.textContent = '已恢复默认背景（点「应用」生效，保存画布后那张图会被删掉）。';
+                        refreshBgPreview();
+                    });
+                }
+
                 root.querySelector('[data-ok]').addEventListener('click', function () {
                     var w = clamp(Math.round(num(widthEl.value, DEFAULT_CANVAS.width)), 200, 8000);
                     var h = clamp(Math.round(num(heightEl.value, DEFAULT_CANVAS.height)), 200, 8000);
@@ -2304,6 +2491,21 @@ window.ReportDesigner = (function () {
                         item.x = clamp(item.x, 0, Math.max(0, w - item.w));
                         item.y = clamp(item.y, 0, Math.max(0, h - item.h));
                     });
+                    if (!state.studio) {
+                        var previousFileId = num((state.bg || DEFAULT_BG).fileId, 0);
+                        var nextBg = Object.assign({}, draftBg);
+                        if (nextBg.mode === 'default' || nextBg.mode === 'none') {
+                            nextBg.url = '';
+                        }
+                        state.bg = nextBg;
+                        applied = true;
+                        // 换图/重置：旧的那张在这时删（只删 report-bg 业务类型，服务端会再校验一次）
+                        if (previousFileId && previousFileId !== num(nextBg.fileId, 0)
+                            && typeof state.deleteBgFile === 'function') {
+                            state.deleteBgFile(previousFileId);
+                        }
+                        applyBackground();
+                    }
                     snapshot();
                     markDirty();
                     window.RH.closeModal();
@@ -2311,6 +2513,19 @@ window.ReportDesigner = (function () {
                 });
             }
         });
+
+        // 取消/Esc 关掉弹窗：把本次刚上传、还没应用的那张图删掉
+        var timer = window.setInterval(function () {
+            if (document.body.contains(modal)) { return; }
+            window.clearInterval(timer);
+            if (applied || !state) { return; }
+            if (draftBg.fileId && draftBg.fileId !== num((state.bg || DEFAULT_BG).fileId, 0)
+                && typeof state.deleteBgFile === 'function') {
+                state.deleteBgFile(draftBg.fileId);
+            }
+        }, 250);
+
+        return modal;
     }
 
     function exportJson() {
@@ -2365,6 +2580,11 @@ window.ReportDesigner = (function () {
     // 结果按数据源编码缓存在 state.previews，画布渲染时按 data-source 各取各的 ——
     // 一块看板里「柱状图来自 A 数据集、表格来自 B 数据集」才画得出来。
     async function preview() {
+        // 组件工作室没有绑报表：没有数据可取，直接看「按当前属性渲染」的排版
+        if (state.studio) {
+            openPreviewOverlay();
+            return;
+        }
         if (!state.report) { return; }
         var wanted = {};
         (state.spec.components || []).forEach(function (item) {
@@ -2402,6 +2622,7 @@ window.ReportDesigner = (function () {
 
         renderStage();
         syncHead();
+        openPreviewOverlay();
         if (failures.length) {
             toastSafe('预览失败：' + failures.join('；'), true);
             return;
@@ -2410,6 +2631,54 @@ window.ReportDesigner = (function () {
             return (key ? datasetLabel(key) : '报表数据集') + ' ' + state.previews[key].total + ' 行';
         });
         toastSafe('预览：' + (parts.join('；') || '没有数据'));
+    }
+
+    /* ───────── 全屏预览覆盖层 ─────────
+       用户要的「预览」是「运行页长什么样」：按真实数据、100% 比例、所见即所得，Esc 退出。
+       设计器里的画布是缩放过的（fit/zoom），所以另起一层固定 1:1 的 DOM，不参与选中/拖动/吸附。 */
+
+    function openPreviewOverlay() {
+        closePreviewOverlay();
+        if (!state || !state.spec) { return; }
+        var canvas = canvasOf();
+        var bg = state.bg || DEFAULT_BG;
+        var list = (state.spec.components || []).slice().sort(compareZ);
+        var mask = document.createElement('div');
+        mask.className = 'rh-pv-mask';
+        mask.setAttribute('data-rh-preview-mask', '1');
+        mask.innerHTML = ''
+            + '<div class="rh-pv-head">'
+            + '  <b class="rh-pv-title">' + escSafe((state.report && state.report.name) || '画布预览') + '</b>'
+            + '  <span class="rh-pv-meta">' + canvas.width + '×' + canvas.height + ' · 100%'
+            + (Object.keys(state.previews || {}).length ? ' · 真实数据' : '') + '</span>'
+            + '  <span class="rh-pv-spacer"></span>'
+            + '  <button type="button" class="rh-btn rh-btn-sm" data-rh-pv-close>退出预览（Esc）</button>'
+            + '</div>'
+            + '<div class="rh-pv-scroll">'
+            + '  <div class="rh-pv-page' + (bg.mode === 'default' ? ' is-default' : '') + '" style="width:' + canvas.width + 'px;height:' + canvas.height + 'px;' + backgroundCss(bg) + '">'
+            + list.map(function (item) {
+                return '<div class="rh-pv-item" style="left:' + round(item.x) + 'px;top:' + round(item.y) + 'px;'
+                    + 'width:' + round(item.w) + 'px;height:' + round(item.h) + 'px;z-index:' + num(item.z, 1) + '">'
+                    + contentHtml(item) + '</div>';
+            }).join('')
+            + '  </div>'
+            + '</div>'
+            + '<div class="rh-pv-hint">这是运行页的实际样子（1:1）；关掉预览后继续改，改完点「保存画布」。</div>';
+        document.body.appendChild(mask);
+        mask.querySelector('[data-rh-pv-close]').addEventListener('click', closePreviewOverlay);
+        mask.addEventListener('pointerdown', function (event) {
+            if (event.target === mask) { closePreviewOverlay(); }
+        });
+        previewOverlay = mask;
+        document.body.classList.add('rh-pv-open');
+    }
+
+    function closePreviewOverlay() {
+        if (previewOverlay && previewOverlay.parentNode) {
+            previewOverlay.parentNode.removeChild(previewOverlay);
+        }
+        previewOverlay = null;
+        document.body.classList.remove('rh-pv-open');
     }
 
     /* ───────── 事件委托 ───────── */
@@ -2551,7 +2820,13 @@ window.ReportDesigner = (function () {
         if (mod) { return; }
 
         if (event.key === 'Delete' || event.key === 'Backspace') { event.preventDefault(); deleteSelected(); return; }
-        if (event.key === 'Escape') { closeMenu(); clearSelection(); return; }
+        if (event.key === 'Escape') {
+            // 预览层开着时 Esc 先关预览（别顺手把选中也清了）
+            if (previewOverlay) { closePreviewOverlay(); return; }
+            closeMenu();
+            clearSelection();
+            return;
+        }
         if (event.key === 'g' || event.key === 'G') { toggleFlag('grid'); return; }
         if (event.key === 's' || event.key === 'S') { toggleFlag('snap'); return; }
         if (event.key === ']') { zorderSelection('front'); return; }
@@ -2600,6 +2875,7 @@ window.ReportDesigner = (function () {
                 return;
             }
             state.report = report;
+            state.bg = parseBg(report.backgroundDef);
             var spec = parseSpec(report.canvasDef);
             if (!spec || !spec.components.length) {
                 spec = buildDefaultSpec(report);
@@ -2633,6 +2909,7 @@ window.ReportDesigner = (function () {
 
     async function loadStudio() {
         state.report = { code: '', name: '组件工作室', layoutMode: 1, canvasDef: null };
+        state.bg = Object.assign({}, DEFAULT_BG);
         state.spec = blankSpec();
         state.selectedIds = [];
         state.dirty = false;
@@ -2683,6 +2960,9 @@ window.ReportDesigner = (function () {
             setStatus: options.setStatus,
             onBack: options.onBack,
             report: null,
+            // 背景（默认内置渐变，可换成上传的图片）；上传函数由 app.js 注入（multipart 走它自己的 api 封装）
+            bg: Object.assign({}, DEFAULT_BG),
+            upload: options.upload || null,
             spec: null,
             selectedIds: [],
             previews: {},
@@ -2756,6 +3036,7 @@ window.ReportDesigner = (function () {
         window.clearTimeout(rulerTimer);
         if (window.__rhDesignerCleanup) { window.__rhDesignerCleanup = null; }
         hideGuides && els && els.page && hideGuides();
+        closePreviewOverlay();
         els = null;
         state = null;
     }

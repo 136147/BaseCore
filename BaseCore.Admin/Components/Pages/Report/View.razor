@@ -270,7 +270,7 @@
             @if (_report?.LayoutMode == (int)BaseCore.DBCore.Model.ReportLayoutModeEnum.Canvas && _canvas is not null)
             {
                 <div class="bc-report-canvas-card">
-                    <ReportCanvas Spec="_canvas" Result="_result" ItemResults="_itemResults" Values="_values" />
+                    <ReportCanvas Spec="_canvas" Result="_result" ItemResults="_itemResults" Values="_values" BackgroundDef="_report.BackgroundDef" />
                 </div>
             }
 
@@ -285,7 +285,8 @@
                 </div>
             }
 
-            <div class="bc-table-wrap">
+            @* 表格报表没有画布，背景直接铺在网格这一层（默认浅色渐变 / 上传的图片 / 无背景） *@
+            <div class="bc-table-wrap bc-report-bg @ReportBackgroundClass()" style="@ReportBackgroundCss()">
                 <table class="table table-sm table-hover bc-table">
                     <thead>
                         <tr>
@@ -295,6 +296,7 @@
                                 var sorted = IsSorted(column.Field);
                                 <th class="@(column.IsNumeric ? "bc-num" : null) @(sorted ? "bc-sorted" : null)"
                                     title="点击按「@ColumnLabelOf(column)」@(sorted && !_sortDescending ? "降序" : "升序")排列"
+                                    data-bc-clickable
                                     @onclick="() => SortByAsync(column.Field)">
                                     <span>@ColumnLabelOf(column)</span>
                                     @* 箭头始终占位（未排序时只是不可见）：只在排序时插入会让表头行高变化，整个网格的高度跟着跳 *@
@@ -414,6 +416,13 @@
     private readonly Dictionary<string, string> _paramMonths = new(StringComparer.OrdinalIgnoreCase);
     private ChartSpec? _chart;
     private ReportCanvasSpec? _canvas;
+
+    /// <summary>整页背景（SysReport.BackgroundDef）：看板由 ReportCanvas 自己铺，表格报表铺在网格容器上</summary>
+    private ReportBackgroundSpec ReportBackground => ReportBackgroundSpec.Parse(_report?.BackgroundDef);
+
+    private string ReportBackgroundCss() => ReportBackground.Css();
+
+    private string ReportBackgroundClass() => ReportBackground.CssClass;
     private string? _loadError;
     private string? _runError;
     private string? _printMessage;
@@ -1442,17 +1451,15 @@
         Nav.NavigateTo(prefix + "design/" + Uri.EscapeDataString(_code));
     }
 
-    /// <summary>报表服务地址（大屏由报表服务自己渲染，和打印服务的打开方式一致）。</summary>
-    private string ReportHostBase
-    {
-        get
-        {
-            var configured = Configuration["ReportHost:PublicUrl"];
-            return string.IsNullOrWhiteSpace(configured)
-                ? "http://127.0.0.1:5499"
-                : configured.TrimEnd('/');
-        }
-    }
+    /// <summary>
+    /// 报表服务对外基址（<c>ReportHost:PublicUrl</c> 补固定段 <c>/report</c>）。
+    /// 大屏页 <c>/screen/</c> 是服务内部路由，拼起来才是完整地址。
+    /// </summary>
+    private string ReportHostBase => SideHostPaths.PublicBase(
+        Configuration,
+        SideHostPaths.ReportSection,
+        SideHostPaths.Report,
+        SideHostPaths.ReportDefaultOrigin);
 
     /// <summary>
     /// 大屏：在报表服务（<c>BaseCore.ReportHost</c>）里新标签页打开，不再占用后台页面。

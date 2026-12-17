@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using BaseCore.JobHost.Data;
 using BaseCore.JobHost.Jobs;
+using BaseCore.Shared;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Hosting;
@@ -55,14 +56,14 @@ public static class JobHostEndpoints
     /// <summary>注册页面与接口。</summary>
     public static void MapJobHostEndpoints(this WebApplication app)
     {
-        app.MapGet("/", (IHostEnvironment env, IOptions<JobHostOptions> options) =>
-            Results.Content(LoadPage(env, "login.html", options.Value), "text/html; charset=utf-8"));
+        app.MapGet("/", (IHostEnvironment env, IOptions<JobHostOptions> options, HttpContext context) =>
+            Results.Content(LoadPage(env, "login.html", options.Value, context), "text/html; charset=utf-8"));
 
-        app.MapGet("/login", (IHostEnvironment env, IOptions<JobHostOptions> options) =>
-            Results.Content(LoadPage(env, "login.html", options.Value), "text/html; charset=utf-8"));
+        app.MapGet("/login", (IHostEnvironment env, IOptions<JobHostOptions> options, HttpContext context) =>
+            Results.Content(LoadPage(env, "login.html", options.Value, context), "text/html; charset=utf-8"));
 
-        app.MapGet("/jobs", (IHostEnvironment env, IOptions<JobHostOptions> options) =>
-            Results.Content(LoadPage(env, "jobs.html", options.Value), "text/html; charset=utf-8"));
+        app.MapGet("/jobs", (IHostEnvironment env, IOptions<JobHostOptions> options, HttpContext context) =>
+            Results.Content(LoadPage(env, "jobs.html", options.Value, context), "text/html; charset=utf-8"));
 
         app.MapGet("/health", () => Results.Json(new { ok = true, service = "BaseCore.JobHost", time = DateTimeOffset.Now }));
 
@@ -154,7 +155,7 @@ public static class JobHostEndpoints
         {
             ok = true,
             message = "登录成功",
-            redirect = "/jobs",
+            redirect = JobsPath(context),
             tenantId = identity.TenantId,
             userName = identity.UserName
         });
@@ -221,15 +222,30 @@ public static class JobHostEndpoints
     }
 
     /// <summary>退出登录：清 Cookie，然后回统一登录入口退出后台会话。</summary>
-    private static IResult Logout(HttpContext context, JobHostTokenCookie cookie, IOptions<JobHostOptions> options)
+    private static IResult Logout(HttpContext context, JobHostTokenCookie cookie, JobHostJwtValidator validator, IOptions<JobHostOptions> options)
     {
+        // 退出前先看一眼这个令牌是不是平台管理员（2026-11-28 修「平台身份退出后落到租户登录页」）：
+        // 后台的 GET /admin/logout 若在会话已经失效时被访问，身份读不出来，只会按默认送去 /admin/login。
+        var token = cookie.Read(context);
+        var isPlatformUser = false;
+        if (!string.IsNullOrWhiteSpace(token))
+        {
+            var (valid, principal, _) = validator.Validate(token);
+            isPlatformUser = valid && JobHostJwtValidator.IsPlatformUser(principal);
+        }
+
         cookie.Clear(context);
 
         // 登录入口是统一的（BaseCore 后台），退出也只能退在那边：这里只清本服务 Cookie，
         // 后台的 Cookie 与界面会话还在，停在应用登录页会被「应用编码直进」立刻签回来，看起来像没退出。
         // 所以让浏览器去后台的 GET /admin/logout——它会退掉统一会话，再停在统一登录页
         // （带 ?app=jobhost，重新登录后还是回到任务调度）。
-        var redirect = ResolveBaseCoreUrl(options.Value) + "/admin/logout?app=jobhost";
+        // 地址按「用户从哪个途径进来」算（2026-11-28）：同源时给站内相对路径，配置里的回环地址不发给浏览器，
+        // 否则从域名/局域网地址进来的人一退出就落到了 http://127.0.0.1:8888。
+        // &plat=1 只在平台身份时追加：后台那边已经没身份可读，靠它才知道该回 /admin/plat-login。
+        var redirect = BrowserBaseCoreUrl(context, options.Value)
+            + "/admin/logout?app=jobhost"
+            + (isPlatformUser ? "&plat=1" : string.Empty);
         return Results.Json(new { ok = true, message = "已退出登录", redirect });
     }
 
@@ -480,6 +496,12 @@ public static class JobHostEndpoints
         }
     }
 
+    /// <summary>
+    /// 登录后要跳的任务页地址：固定形态是 <c>{PathBase}/jobs</c>（/job/jobs）。
+    /// 直接写 "/jobs" 会在子应用部署下跳到站点根。
+    /// </summary>
+    private static string JobsPath(HttpContext context) => $"{context.Request.PathBase}/jobs";
+
     private static IResult Unauthorized() =>
         Results.Json(new { ok = false, message = "未登录或登录已过期，请刷新页面重新登录。" }, statusCode: StatusCodes.Status401Unauthorized);
 
@@ -568,7 +590,15 @@ public static class JobHostEndpoints
         return value is { ValueKind: JsonValueKind.String } ? value.Value.GetString() : null;
     }
 
-    private static string LoadPage(IHostEnvironment environment, string fileName, JobHostOptions options)
+    /// <summary>
+    /// 读 <c>Pages/&lt;file&gt;</c>，并把 <c>{{BASECORE_BASE_URL}}</c> 换成浏览器能用的 BaseCore 地址。
+    /// </summary>
+    /// <remarks>
+    /// 用 <see cref="BrowserBaseCoreUrl"/> 而不是配置原值：配置里的 <c>BaseCoreBaseUrl</c> 是给服务端进程内调用
+    /// （登录代理、会话校验）准备的绝对地址，部署侧通常写 <c>http://127.0.0.1:8888</c>；原样发给浏览器的话，
+    /// 用户从域名/局域网地址进来时，登录页自动跳转、jobs.html 的 <c>_content</c> 样式与「退出登录」都会跑去本机回环地址。
+    /// </remarks>
+    private static string LoadPage(IHostEnvironment environment, string fileName, JobHostOptions options, HttpContext context)
     {
         var root = environment.ContentRootPath ?? AppContext.BaseDirectory;
         var path = Path.Combine(root, "Pages", fileName);
@@ -581,7 +611,27 @@ public static class JobHostEndpoints
         }
 
         var html = File.ReadAllText(path, Encoding.UTF8);
-        var baseUrl = ResolveBaseCoreUrl(options);
-        return html.Replace("{{BASECORE_BASE_URL}}", baseUrl, StringComparison.Ordinal);
+        return html.Replace("{{BASECORE_BASE_URL}}", BrowserBaseCoreUrl(context, options), StringComparison.Ordinal);
     }
+
+    /// <summary>
+    /// 发给浏览器的 BaseCore 站点基地址（可能是空串 = 当前站点根）：同源相对优先，回环配置不往浏览器送。
+    /// </summary>
+    /// <remarks>
+    /// 与 PrintHost 共用 <see cref="SideHostPaths.BrowserBase"/> 一份判定：配置 origin 与当前请求同源、
+    /// 或配置写的是本机回环而请求不是，都返回站内根路径；只有配置真的指向另一个域名时才用绝对地址。
+    /// 服务端进程内调用（<see cref="ResolveBaseCoreUrl"/>）仍用配置的绝对地址，两者不要混。
+    /// <para>
+    /// <c>JobHost:BrowserBaseUrl</c> 是部署侧逃生口：调度服务拆成独立端口/独立域名对外、请求里读不出主应用站点时写死它，
+    /// 留空则完全按请求现算（同站子应用、反代前缀都不用配）。
+    /// </para>
+    /// </remarks>
+    private static string BrowserBaseCoreUrl(HttpContext context, JobHostOptions options)
+        => SideHostPaths.BrowserBase(
+            options.BaseCoreBaseUrl,
+            "http://127.0.0.1:5199",
+            context.Request.Scheme,
+            context.Request.Host.Value,
+            context.Request.PathBase.Value,
+            options.BrowserBaseUrl);
 }

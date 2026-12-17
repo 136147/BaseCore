@@ -1,0 +1,201 @@
+@*
+    可搜索的字典下拉（EntityCrud 表单用；任何「取值 + 文案」两列的候选都能用）。
+
+    为什么不再用原生 <select>：
+    - 字典项一多（计量单位 25 项）就只能在长列表里用鼠标找，中文名又没法用键盘首字母定位
+      —— 输入「千克」「kg」都应该能直接筛到，原生 select 两者都做不到；
+    - 原生 select 的下拉面板高度由浏览器算，不展开就看不到有哪些项，展开就是一大片；
+    - 选项里要同时露出「中文名 + 编码」（升 L / 毫升 ML、个 PCS / 台 UNIT），原生 select 只能写一列。
+
+    交互（与 SuggestInput 一致，共用 .bc-suggest 那套样式）：
+    - 点进输入框展开候选面板（固定限高 + 内部滚动），面板里按「文案」或「编码」做包含匹配；
+    - 输入框是筛选框：没选中过时为空，选中后显示字典文案（不是提交值）；
+    - 点选 / 回车选中第一条匹配 / Esc 收起；框内 × 清空（提交 null）；
+    - 失焦收起并丢弃筛选文字，恢复成当前选中项的文案（这个控件不接受自由文本，值只能来自字典）。
+
+    传参：Options 的 Key = 提交值（字典 Value）、Value = 显示文案（字典 Name），
+    与 UiDictController 下发的 UiDictOptionData（Value/Label）一一对应。
+*@
+<div class="bc-suggest bc-dictselect">
+    <ClearableField HasValue="@(!string.IsNullOrWhiteSpace(Value))" OnClear="ClearAsync">
+        <input class="form-control"
+               type="text"
+               value="@Text"
+               placeholder="@Placeholder"
+               autocomplete="off"
+               data-field="@Field"
+               @oninput="OnInputAsync"
+               @onfocus="OpenPanel"
+               @onblur="ClosePanel"
+               @onkeydown="OnKeyDownAsync" />
+    </ClearableField>
+
+    @if (_open)
+    {
+        <div class="bc-suggest-panel" role="listbox">
+            @if (Matches.Count == 0)
+            {
+                <div class="bc-suggest-empty">没有匹配项</div>
+            }
+            else
+            {
+                var index = -1;
+                @foreach (var option in Matches)
+                {
+                    index++;
+                    var current = option;
+                    var active = index == _activeIndex;
+                    <button type="button"
+                            class="bc-suggest-item bc-dictselect-item @(active ? "bc-dictselect-active" : null)"
+                            role="option"
+                            title="@($"{current.Value}（{current.Key}）")"
+                            @onmousedown:preventDefault
+                            @onmousedown="() => PickAsync(current)">
+                        <span class="bc-dictselect-label">@current.Value</span>
+                        <span class="bc-dictselect-code">@current.Key</span>
+                    </button>
+                }
+            }
+        </div>
+    }
+</div>
+
+@code {
+    /// <summary>表单字段名（只用于 data-field，便于排查与既有脚本定位）</summary>
+    [Parameter]
+    public string? Field { get; set; }
+
+    /// <summary>候选全集：Key = 提交值（字典 Value），Value = 显示文案（字典 Name）</summary>
+    [Parameter]
+    public IReadOnlyList<KeyValuePair<string, string>>? Options { get; set; }
+
+    /// <summary>当前选中值（字典 Value）</summary>
+    [Parameter]
+    public string? Value { get; set; }
+
+    /// <summary>选中/清空时回传</summary>
+    [Parameter]
+    public EventCallback<string?> ValueChanged { get; set; }
+
+    /// <summary>输入框占位文案</summary>
+    [Parameter]
+    public string? Placeholder { get; set; } = "输入名称或编码搜索";
+
+    private bool _open;
+
+    /// <summary>展开期间用户敲的筛选文字；null 表示没敲过（此时框里显示选中项文案）</summary>
+    private string? _search;
+
+    /// <summary>键盘高亮行（-1 = 没有高亮，回车时退化成第一条匹配）</summary>
+    private int _activeIndex = -1;
+
+    /// <summary>框里此刻要显示的文字：筛选期间显示筛选词，否则显示选中项文案</summary>
+    private string? Text => _open && _search is not null ? _search : Label;
+
+    /// <summary>当前选中值对应的文案；值不在字典里（历史脏数据/字典项被停用）时原样显示值，不留空白</summary>
+    private string? Label
+    {
+        get
+        {
+            if (string.IsNullOrWhiteSpace(Value))
+            {
+                return null;
+            }
+
+            foreach (var option in Options ?? [])
+            {
+                if (string.Equals(option.Key, Value, StringComparison.OrdinalIgnoreCase))
+                {
+                    return option.Value;
+                }
+            }
+
+            return Value;
+        }
+    }
+
+    /// <summary>按「文案包含」或「编码包含」过滤后的候选</summary>
+    private List<KeyValuePair<string, string>> Matches
+    {
+        get
+        {
+            var options = Options;
+            if (options is null || options.Count == 0)
+            {
+                return [];
+            }
+
+            var keyword = _search?.Trim();
+            if (string.IsNullOrWhiteSpace(keyword))
+            {
+                return options.ToList();
+            }
+
+            return options
+                .Where(x => (x.Value?.Contains(keyword, StringComparison.OrdinalIgnoreCase) ?? false)
+                            || (x.Key?.Contains(keyword, StringComparison.OrdinalIgnoreCase) ?? false))
+                .ToList();
+        }
+    }
+
+    private void OpenPanel()
+    {
+        _open = true;
+        _search = null;
+        _activeIndex = -1;
+    }
+
+    private void ClosePanel()
+    {
+        _open = false;
+        _search = null;
+        _activeIndex = -1;
+    }
+
+    private void OnInputAsync(ChangeEventArgs args)
+    {
+        _open = true;
+        _search = args.Value?.ToString();
+        _activeIndex = 0;
+    }
+
+    private async Task PickAsync(KeyValuePair<string, string> option)
+    {
+        ClosePanel();
+        if (!string.Equals(Value, option.Key, StringComparison.Ordinal))
+        {
+            await ValueChanged.InvokeAsync(option.Key);
+        }
+    }
+
+    private async Task ClearAsync()
+    {
+        ClosePanel();
+        await ValueChanged.InvokeAsync(null);
+    }
+
+    private async Task OnKeyDownAsync(KeyboardEventArgs args)
+    {
+        var matches = Matches;
+
+        switch (args.Key)
+        {
+            case "Escape":
+                ClosePanel();
+                return;
+
+            case "ArrowDown" when matches.Count > 0:
+                _activeIndex = _activeIndex < 0 ? 0 : Math.Min(_activeIndex + 1, matches.Count - 1);
+                return;
+
+            case "ArrowUp" when matches.Count > 0:
+                _activeIndex = _activeIndex <= 0 ? 0 : _activeIndex - 1;
+                return;
+
+            case "Enter" when _open && matches.Count > 0:
+                var picked = _activeIndex >= 0 && _activeIndex < matches.Count ? matches[_activeIndex] : matches[0];
+                await PickAsync(picked);
+                return;
+        }
+    }
+}

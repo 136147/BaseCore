@@ -116,6 +116,7 @@
         }
         finally
         {
+            await UiWait.AfterResponseAsync();
             _loading = false;
         }
     }

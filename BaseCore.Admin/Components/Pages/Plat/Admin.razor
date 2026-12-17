@@ -176,6 +176,7 @@
             _roleList = new List<string> { "查询失败：" + (result.Message ?? "未知错误") };
         }
 
+        await UiWait.AfterResponseAsync();
         _rolesLoading = false;
         StateHasChanged();
     }

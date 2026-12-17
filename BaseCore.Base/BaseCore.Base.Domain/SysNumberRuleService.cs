@@ -634,8 +634,9 @@ namespace BaseCore.DBCore.Domain
             var tenantId = HttpContextHelper.DataTenantId;
 
             // 2. 构建 Redis Key（按重置类型决定日期粒度）
+            //    2026-11：加应用前缀（AppKeyScope），同机多应用共库时不会抢同一个号段。
             var datePart = GetDatePart(now, rule.ResetType, rule.DateFormat ?? "yyyyMMdd");
-            var redisKey = $"number:seq:{tenantId}:{code}:{datePart}";
+            var redisKey = AppKeyScope.Scope($"number:seq:{tenantId}:{code}:{datePart}");
 
             // 3. 数据库侧的“已知最大裸序号”：Redis 序列键被删掉（或换了 Redis 实例/库）时用它垫底续号。
             //    不垫底的话 Lua 里的 INCRBY 会从 1 重新开始，界面表现就是“号回到 1 了”。

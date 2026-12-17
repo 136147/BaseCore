@@ -190,7 +190,7 @@
       </div>
       <nav class="bc-print-nav" aria-label="定时任务工作台">
         <div class="bc-print-tabs">
-          <a href="/jobs" class="bc-print-nav-item is-active" aria-current="page">
+          <a href="jobs" class="bc-print-nav-item is-active" aria-current="page">
             <span class="bc-print-nav-icon" aria-hidden="true">▤</span>
             <span>任务列表</span>
           </a>
@@ -338,7 +338,7 @@
               <div class="bc-job-hint">调外部系统时填完整前缀（可带路径）；留空用平台默认地址。</div>
             </label>
             <label class="field">请求地址 URL
-              <input id="fUrl" placeholder="/api/xxx 或 https://…" />
+              <input id="fUrl" placeholder="api/xxx 或 https://…" />
               <div class="bc-job-hint">以 <span class="bc-job-mono">/</span> 开头时按「服务地址」拼。</div>
             </label>
             <label class="field">HTTP 方法
@@ -555,7 +555,7 @@
       function banner(text, withLogin) {
         var box = el('banner');
         if (!text) { box.className = 'bc-job-banner'; box.innerHTML = ''; return; }
-        box.innerHTML = escapeHtml(text) + (withLogin ? ' <a href="/">前往登录页</a>' : '');
+        box.innerHTML = escapeHtml(text) + (withLogin ? ' <a href="./">前往登录页</a>' : '');
         box.className = 'bc-job-banner show';
       }
 
@@ -642,7 +642,7 @@
         var query = '?pageIndex=' + state.pageIndex + '&pageSize=' + state.pageSize;
         if (state.keyword) { query += '&keyword=' + encodeURIComponent(state.keyword); }
 
-        var data = await request('/api/jobs' + query, { method: 'GET' });
+        var data = await request('api/jobs' + query, { method: 'GET' });
 
         state.jobs = data.jobs || [];
         state.total = typeof data.total === 'number' ? data.total : state.jobs.length;
@@ -783,20 +783,20 @@
           if (act === 'copy') { openEditor(job, true); return; }
           if (act === 'delete') {
             if (!(await bcConfirm('确定要删除任务「' + ((job && job.name) || (job && job.code) || id) + '」吗？删除后调度会立即停止。', '删除'))) { return; }
-            var removed = await postJson('/api/jobs/delete', { id: id });
+            var removed = await postJson('api/jobs/delete', { id: id });
             toast(removed.message || '删除成功');
             await loadJobs();
             return;
           }
           if (act === 'toggle') {
             var enabled = target.getAttribute('data-enabled') !== '1';
-            var toggled = await postJson('/api/jobs/toggle', { id: id, enabled: enabled });
+            var toggled = await postJson('api/jobs/toggle', { id: id, enabled: enabled });
             toast(toggled.message || '已切换状态');
             await loadJobs();
             return;
           }
           if (act === 'run') {
-            var run = await postJson('/api/jobs/run', { id: id });
+            var run = await postJson('api/jobs/run', { id: id });
             toast(run.message || '已触发执行');
             setTimeout(loadJobs, 1200);
             return;
@@ -916,7 +916,7 @@
         el('editorErr').textContent = '';
 
         try {
-          var saved = await postJson('/api/jobs/save', body);
+          var saved = await postJson('api/jobs/save', body);
           toast(saved.message || '保存成功');
           closeEditor();
           await loadJobs();
@@ -945,7 +945,7 @@
         el('logsNextBtn').disabled = true;
         el('logsMask').className = 'bc-modal-mask show';
 
-        var data = await request('/api/jobs/logs?jobId=' + encodeURIComponent(id), { method: 'GET' });
+        var data = await request('api/jobs/logs?jobId=' + encodeURIComponent(id), { method: 'GET' });
         logsState.all = data.logs || [];
         renderLogs();
       }
@@ -1031,7 +1031,7 @@
       }
 
       async function useToken(token) {
-        var data = await postJson('/api/session', { token: token });
+        var data = await postJson('api/session', { token: token });
         state.token = token || '';
         try { window.sessionStorage.setItem(TOKEN_STORAGE_KEY, token); } catch (error) { /* 忽略隐私模式报错 */ }
         return data;
@@ -1055,7 +1055,7 @@
       // 所以启动时先问一次 /api/session（不给令牌就由服务端拿加密 Cookie 兜底），
       // 它内部会回问 BaseCore 的 POST /api/Auth/Session：会话被退掉时那边必定 401。
       async function verifySession(token) {
-        var data = await postJson('/api/session', token ? { token: token } : {});
+        var data = await postJson('api/session', token ? { token: token } : {});
         if (token) {
           state.token = token;
           try { window.sessionStorage.setItem(TOKEN_STORAGE_KEY, token); } catch (error) { /* 忽略隐私模式报错 */ }
@@ -1095,7 +1095,7 @@
         if (now - lastFocusCheckAt < 3000) { return; }
         lastFocusCheckAt = now;
         try {
-          await postJson('/api/session', {});
+          await postJson('api/session', {});
         } catch (error) {
           if (error && error.loggedOut) { showLoggedOut(isEmbedded()); }
         }
@@ -1148,7 +1148,7 @@
           if (!agreed) { return; }
           var target = '/login?local=1';
           try {
-            var data = await postJson('/api/logout', {});
+            var data = await postJson('api/logout', {});
             if (data && data.redirect) { target = data.redirect; }
           } catch (error) { /* 清本地会话失败也照样跳走，至少不把用户困在当前页 */ }
           // 只清本服务的 Cookie 是不够的：后台（BaseCore）的登录态还在，落在应用的登录页会被

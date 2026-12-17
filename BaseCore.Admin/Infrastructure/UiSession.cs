@@ -42,6 +42,17 @@ namespace BaseCore.Admin.Infrastructure
         /// <summary>租户名称（界面顶栏展示）</summary>
         public string? TenantName { get; set; }
 
+        /// <summary>
+        /// 租户所属物料行业编码（PLAT_MATERIAL_INDUSTRY.CODE；平台身份或租户未指定时为空）
+        /// </summary>
+        /// <remarks>
+        /// 登录时从租户行带进来，供租户侧「选物料」的页面做默认过滤：物料 / 物料分类 / 物料属性
+        /// 都按 <c>IndustryCode</c> 归集，空表示不筛（不按行业过滤，能看到平台维护的全部公共数据）。
+        /// 这是默认筛选口径、不是权限边界，所以服务端仍要按真实条件校验，别拿它当隔离条件。
+        /// 平台管理员事后改了租户行业，用户下次登录才会生效（会话里是快照）。
+        /// </remarks>
+        public string? MaterialIndustryCode { get; set; }
+
         /// <summary>设备类型（1=Web 2=Ios 3=Android 4=Pc）</summary>
         public int DeviceType { get; set; } = 1;
 

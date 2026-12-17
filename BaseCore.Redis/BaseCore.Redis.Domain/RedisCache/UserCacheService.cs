@@ -39,7 +39,7 @@ namespace BaseCore.Redis
         /// <returns></returns>
         public async Task<bool> SetMenuCache(string tenantId, decimal menuId, object value)
         {
-            var key = $"{MenuCacheKey}:{tenantId}:{menuId}";
+            var key = AppKeyScope.Scope($"{MenuCacheKey}:{tenantId}:{menuId}");
 
             var json = JSON.Serialize(value);
 
@@ -56,7 +56,7 @@ namespace BaseCore.Redis
         /// <returns></returns>
         public async Task<T?> GetMenuCache<T>(string tenantId, decimal menuId)
         {
-            var key = $"{MenuCacheKey}:{tenantId}:{menuId}";
+            var key = AppKeyScope.Scope($"{MenuCacheKey}:{tenantId}:{menuId}");
 
             var res = await GetObjectAsync<T>(key);
 
@@ -76,7 +76,7 @@ namespace BaseCore.Redis
         /// <returns></returns>
         public async Task<bool> SetMenuConfigCache(string tenantId, decimal menuId, object value)
         {
-            var key = $"{MenuConfigCacheKey}:{tenantId}:{menuId}";
+            var key = AppKeyScope.Scope($"{MenuConfigCacheKey}:{tenantId}:{menuId}");
 
             var json = JSON.Serialize(value);
 
@@ -93,7 +93,7 @@ namespace BaseCore.Redis
         /// <returns></returns>
         public async Task<T?> GetMenuConfigCache<T>(string tenantId, decimal menuId)
         {
-            var key = $"{MenuConfigCacheKey}:{tenantId}:{menuId}";
+            var key = AppKeyScope.Scope($"{MenuConfigCacheKey}:{tenantId}:{menuId}");
 
             var res = await GetObjectAsync<T>(key);
 
@@ -113,7 +113,7 @@ namespace BaseCore.Redis
         /// <returns></returns>
         public async Task<bool> SetUserMenuCache(string tenantId, string userId, object value)
         {
-            var key = $"{UserMenuCacheKey}:{tenantId}:{userId}";
+            var key = AppKeyScope.Scope($"{UserMenuCacheKey}:{tenantId}:{userId}");
 
             var json = JSON.Serialize(value);
 
@@ -130,7 +130,7 @@ namespace BaseCore.Redis
         /// <returns></returns>
         public async Task<T?> GetUserMenuCache<T>(string tenantId, string userId)
         {
-            var key = $"{UserMenuCacheKey}:{tenantId}:{userId}";
+            var key = AppKeyScope.Scope($"{UserMenuCacheKey}:{tenantId}:{userId}");
 
             var res = await GetObjectAsync<T>(key);
 
@@ -150,7 +150,7 @@ namespace BaseCore.Redis
         /// <returns></returns>
         public async Task<bool> SetRolePermisionCache(string tenantId, decimal roleId, object value)
         {
-            var key = $"{RolePermissionCacheKey}:{tenantId}:{roleId}";
+            var key = AppKeyScope.Scope($"{RolePermissionCacheKey}:{tenantId}:{roleId}");
 
             var json = JSON.Serialize(value);
 
@@ -167,7 +167,7 @@ namespace BaseCore.Redis
         /// <returns></returns>
         public async Task<T?> GetRolePermisionCache<T>(string tenantId, decimal roleId)
         {
-            var key = $"{RolePermissionCacheKey}:{tenantId}:{roleId}";
+            var key = AppKeyScope.Scope($"{RolePermissionCacheKey}:{tenantId}:{roleId}");
 
             var res = await GetObjectAsync<T>(key);
 
@@ -183,7 +183,7 @@ namespace BaseCore.Redis
         /// <returns></returns>
         public async Task<bool> SetUserPermisionCache(string tenantId, decimal userId, object value)
         {
-            var key = $"{UserPermissionCacheKey}:{tenantId}:{userId}";
+            var key = AppKeyScope.Scope($"{UserPermissionCacheKey}:{tenantId}:{userId}");
 
             var json = JSON.Serialize(value);
 
@@ -200,7 +200,7 @@ namespace BaseCore.Redis
         /// <returns></returns>
         public async Task<T?> GetUserPermisionCache<T>(string tenantId, decimal userId)
         {
-            var key = $"{UserPermissionCacheKey}:{tenantId}:{userId}";
+            var key = AppKeyScope.Scope($"{UserPermissionCacheKey}:{tenantId}:{userId}");
 
             var res = await GetObjectAsync<T>(key);
 

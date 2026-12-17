@@ -63,7 +63,7 @@
         var workTenant = info.workTenant && info.workTenant !== 'PLATFORM' ? info.workTenant : '';
         if (select.getAttribute('data-bc-loaded') !== '1') {
             select.setAttribute('data-bc-loaded', '1');
-            fetch('/api/print/tenants', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
+            fetch('api/print/tenants', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
                 .then(function (response) {
                     if (!response.ok) {
                         throw new Error(response.status === 401 ? '未登录' : '数据租户列表读取失败');
@@ -105,7 +105,7 @@
             select.disabled = true;
         }
 
-        fetch('/api/print/work-tenant', {
+        fetch('api/print/work-tenant', {
             method: 'POST',
             credentials: 'same-origin',
             headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
@@ -139,7 +139,7 @@
             return identityPromise;
         }
 
-        identityPromise = fetch('/api/print/info', {
+        identityPromise = fetch('api/print/info', {
             credentials: 'same-origin',
             headers: { 'Accept': 'application/json' }
         }).then(function (response) {
@@ -264,7 +264,7 @@
             button.disabled = true;
             var target = '/login?local=1';
             try {
-                var response = await fetch('/api/logout', { method: 'POST', credentials: 'same-origin' });
+                var response = await fetch('api/logout', { method: 'POST', credentials: 'same-origin' });
                 var data = await response.json().catch(function () { return {}; });
                 if (data && data.redirect) {
                     target = data.redirect;

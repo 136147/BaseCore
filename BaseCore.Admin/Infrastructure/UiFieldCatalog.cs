@@ -54,6 +54,17 @@ namespace BaseCore.Admin.Infrastructure
         public IReadOnlyList<string> ShowWhenValues { get; init; } = Array.Empty<string>();
 
         /// <summary>
+        /// 新建时的默认值（规格第 10 段写 <c>def:PCS</c>）。
+        /// </summary>
+        /// <remarks>
+        /// 只作用于「新增」弹窗：编辑时用库里已有的值，复制时用源行的值。
+        /// 值的写法与控件提交的值一致（select 写字典 Value，如计量单位写 <c>PCS</c>），不是显示文案。
+        /// 服务端仍要自己兜底（如 <c>PlatMaterialService.Normalize</c> 里补 PCS）：
+        /// 走接口直接调用的地方不经过这张表单。
+        /// </remarks>
+        public string? DefaultValue { get; init; }
+
+        /// <summary>
         /// 输入长度上限（来自实体列长度，0 表示未声明）；前端据此生成 maxlength，避免数据库 22001 原文透出。
         /// </summary>
         public int MaxLength { get; init; }
@@ -309,8 +320,21 @@ namespace BaseCore.Admin.Infrastructure
             };
         }
 
+        /// <summary>来源下拉声明里的「值字段」（<c>控制器:值字段:文本字段[:过滤]</c>），缺省 <c>id</c></summary>
+        public static string SourceValueFieldOf(string? source)
+        {
+            var parts = source?.Split(':', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            return parts is { Length: >= 2 } && !string.IsNullOrWhiteSpace(parts[1]) ? parts[1] : "id";
+        }
+
         /// <summary>把表单里的字符串还原成 JSON 值（数字/布尔/null 分别还原）</summary>
-        public static object? ToJsonValue(string? text, string kind)
+        /// <param name="text">表单里当前填的值</param>
+        /// <param name="kind">字段类型（text / select / number / bool…）</param>
+        /// <param name="source">
+        /// 来源下拉声明（<c>控制器:值字段:文本字段[:过滤]</c>）。值字段是 <c>id</c> 时按数字提交（雪花主键 → decimal 列），
+        /// 取 code / name 这类业务字段时一律按字符串提交（见 select 分支）。
+        /// </param>
+        public static object? ToJsonValue(string? text, string kind, string? source = null)
         {
             if (string.IsNullOrWhiteSpace(text))
             {
@@ -327,8 +351,20 @@ namespace BaseCore.Admin.Infrastructure
                 case "select":
                     // 下拉框的取值多半是枚举数字（0=未审核…），后端枚举不接受数字字符串，这里还原成数字；
                     // 不是数字的选择（如编码类）仍按字符串提交。
-                    // 例外：数据字典里「值就是 true/false」的下拉（如启用状态 ENABLE_STATUS）要还原成布尔，
+                    // 例外一：数据字典里「值就是 true/false」的下拉（如启用状态 ENABLE_STATUS）要还原成布尔，
                     // 否则 bool 列收到字符串 "false" 会绑定失败，表现就是「选了停用、保存后没变」。
+                    // 例外二：来源下拉（如 PlatMaterialIndustry:code:name）只有值字段是 id 时才是数字主键；
+                    // 取 code / name 时是业务编码，而编码本身可能全是数字（"0012"），把它数字化会让
+                    // string 列直接绑定失败 —— 线上报错
+                    // $.industryCode: The JSON value could not be converted to System.String 就是这里来的。
+                    if (!string.IsNullOrWhiteSpace(source))
+                    {
+                        return string.Equals(SourceValueFieldOf(source), "id", StringComparison.OrdinalIgnoreCase)
+                               && decimal.TryParse(text, out var referenceId)
+                            ? referenceId
+                            : text;
+                    }
+
                     if (bool.TryParse(text, out var flag))
                     {
                         return flag;
@@ -349,8 +385,10 @@ namespace BaseCore.Admin.Infrastructure
         };
 
         /// <summary>
-        /// 解析页面传来的字段规格：<c>name|标题|kind|1=正常,2=禁用|required|来源</c>。
+        /// 解析页面传来的字段规格：<c>name|标题|kind|1=正常,2=禁用|required|来源||||dict:编码</c>。
         /// 只有 name 必填，其余可省略；来源只对 multiselect 有意义（如 <c>SysRole:id:name</c>）。
+        /// 第 7 段写 <c>edit</c> = 仅编辑时显示，第 8 段 <c>dict:编码</c> = 候选取数据字典，
+        /// 第 9 段 <c>show:字段=值</c> = 条件显示，第 10 段 <c>def:值</c> = 新建时的默认值。
         /// </summary>
         public static UiFieldDefinition? Parse(string? spec)
         {
@@ -395,6 +433,12 @@ namespace BaseCore.Admin.Infrastructure
                 }
             }
 
+            // 第 10 段：def:值 → 新建时的默认值（编辑/复制不覆盖）
+            var defaultPart = parts.Length > 9 ? parts[9].Trim() : string.Empty;
+            var defaultValue = defaultPart.StartsWith("def:", StringComparison.OrdinalIgnoreCase)
+                ? defaultPart[4..].Trim()
+                : null;
+
             return new UiFieldDefinition
             {
                 Name = name,
@@ -406,7 +450,8 @@ namespace BaseCore.Admin.Infrastructure
                 EditOnly = editOnly,
                 DictType = string.IsNullOrWhiteSpace(dictType) ? null : dictType,
                 ShowWhenField = string.IsNullOrWhiteSpace(showField) ? null : showField,
-                ShowWhenValues = showValues
+                ShowWhenValues = showValues,
+                DefaultValue = string.IsNullOrEmpty(defaultValue) ? null : defaultValue
             };
         }
 

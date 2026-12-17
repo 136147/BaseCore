@@ -26,7 +26,9 @@ namespace BaseCore.DBCore.Domain
         /// </remarks>
         private static readonly (string Code, string Name, string? Path, string Icon, SysMenuEnum Type, decimal OrderNo)[] BaseDataMenus =
         {
-            ("plat_basedata", "基础数据", null, "fa-solid fa-database", SysMenuEnum.Menu, 4),
+            // 顶层排序 90 = 排在最后：基础数据是「出厂模板维护」，日常用得少，压在导航最下面是产品口径
+            // （顶层顺序统一由 EnsurePlatformTopMenuOrder 校正，改这里即可迁移老库）
+            ("plat_basedata", "基础数据", null, "fa-solid fa-database", SysMenuEnum.Menu, 90),
             ("plat_basedata_config", "系统配置", "/plat/basedata/config", "fa-solid fa-sliders", SysMenuEnum.Tab, 1),
             // 租户配置：品牌 / 安全设置 / 功能开关都是「审核通过时拷给新租户」的输入项，和系统配置一起放最前
             ("plat_basedata_tenant_config", "租户配置", "/plat/basedata/tenant-config", "fa-solid fa-palette", SysMenuEnum.Tab, 2),
@@ -638,6 +640,361 @@ namespace BaseCore.DBCore.Domain
             }
 
             return added;
+        }
+
+        /// <summary>
+        /// 补齐平台「运维管理 → 打印模板」页签 + 4 个按钮权限码（幂等）
+        /// </summary>
+        /// <remarks>
+        /// <para>
+        /// 新库由 <c>DBInit.InitPlatMenu</c> 直接种出（Id 1036 + 10361~10364），老库升级上来时没有这个入口，
+        /// 所以这里按 Code 幂等补：缺就插、软删的复活、路径/权限码就地校正。
+        /// </para>
+        /// <para>
+        /// 页签与租户侧 <c>/admin/sys/print</c> 是同一套后端（SysPrintTemplate 控制器 + SYS_PRINT_TEMPLATE 元数据），
+        /// 平台权限码同样用控制器口径 <c>sys_print_template:*</c>，不新造 <c>plat_print_template</c> 别名。
+        /// 挂「运维管理」而不是「平台管理」：模板是运行期配置，和定时任务 / 执行日志 / 文件一类。
+        /// </para>
+        /// <para>
+        /// 页签授权给所有平台角色（能在左导航看到入口），按钮留给「平台角色 → 角色授权」按需勾选，
+        /// 非超管角色的默认口径在 <see cref="DBInit.InitPlatRole"/> / 本类的 <c>PlatRoleSeeds</c> 里。
+        /// </para>
+        /// </remarks>
+        public static int EnsurePlatformPrintTemplateMenu(ISqlSugarClient db)
+        {
+            if (!db.DbMaintenance.IsAnyTable("PLAT_MENU", false))
+            {
+                return 0;
+            }
+
+            var menus = db.Queryable<PlatMenu>().IgnoreAllFilters().ToList();
+            var nextId = GetNextMenuId(db, "PLAT_MENU");
+            var added = 0;
+
+            var opsGroup = menus.FirstOrDefault(x =>
+                string.Equals(x.Code, "plat_ops", StringComparison.OrdinalIgnoreCase)
+                && string.Equals((x.TenantId ?? string.Empty).Trim(), "PLATFORM", StringComparison.OrdinalIgnoreCase)
+                && !x.IsDeleted);
+
+            if (opsGroup is null)
+            {
+                // 分组还没建出来时不要硬插到顶层：EnsurePlatformOpsMenus 先跑，下一轮启动自然会补。
+                return 0;
+            }
+
+            var tab = EnsurePlatMenuRow(db, menus, ref nextId, opsGroup.Id, "plat_ops_print", "打印模板",
+                "/plat/ops/print", "fa-solid fa-file-lines", SysMenuEnum.Tab, 6,
+                "sys_print_template:list", "全平台打印模板（SYS_PRINT_TEMPLATE 元数据）", ref added);
+
+            // 按钮编号 = 权限码把冒号换成下划线（21 字符，PLAT_MENU.Code 是 varchar(50)）
+            _ = EnsurePlatMenuRow(db, menus, ref nextId, tab.Id, "sys_print_template_list", "查询",
+                null, null, SysMenuEnum.Button, 1, "sys_print_template:list", null, ref added);
+            _ = EnsurePlatMenuRow(db, menus, ref nextId, tab.Id, "sys_print_template_add", "新增",
+                null, null, SysMenuEnum.Button, 2, "sys_print_template:add", null, ref added);
+            _ = EnsurePlatMenuRow(db, menus, ref nextId, tab.Id, "sys_print_template_upd", "修改",
+                null, null, SysMenuEnum.Button, 3, "sys_print_template:upd", null, ref added);
+            _ = EnsurePlatMenuRow(db, menus, ref nextId, tab.Id, "sys_print_template_del", "删除",
+                null, null, SysMenuEnum.Button, 4, "sys_print_template:del", null, ref added);
+
+            // 页签要能在「平台角色 → 角色授权」里被勾选到，所以给所有平台角色补一行页签；
+            // 按钮按角色口径由 PlatRoleSeeds 下发，不再一把梭全授给所有角色。
+            var tabIds = new List<decimal> { tab.Id };
+            var roles = db.Queryable<PlatRole>().IgnoreAllFilters().Where(x => !x.IsDeleted).ToList();
+            foreach (var role in roles)
+            {
+                GrantPlatMenus(db, role.Id, tabIds, role.Code ?? "PLATFORM");
+            }
+
+            if (added > 0)
+            {
+                LogSaveHelper.LogSysData($"补齐平台「打印模板」菜单 +{added} 条", "DBSeed");
+            }
+
+            return added;
+        }
+
+        /// <summary>
+        /// 补齐平台「应用更新」页签 + 6 个按钮权限码（幂等）
+        /// </summary>
+        /// <remarks>
+        /// <para>
+        /// App 更新包管理与版本检查：页签路径 <c>/admin/plat/apprelease</c>（种子里的 Path 不带 /admin，
+        /// 由侧边栏拼前缀），挂在「平台管理」（Code = plat_sys）下。
+        /// </para>
+        /// <para>
+        /// 权限码按控制器名推导口径（SysAppRelease ⇒ <c>sys_app_release:*</c>）：
+        /// List/Dels/Save 走约定动词；Load / UploadPackage / Publish 不是约定动词，
+        /// 已在 <c>DomainStartup.RegisterPermissionCodes</c> 显式登记，因此按钮必须把这六个码都承载出来，
+        /// 否则自检的「接口权限码都有菜单按钮承载」不过。
+        /// 页签授权给所有平台角色，按钮留给「平台角色 → 角色授权」按需勾选（超管直通）。
+        /// </para>
+        /// </remarks>
+        public static int EnsurePlatformAppReleaseMenu(ISqlSugarClient db)
+        {
+            if (!db.DbMaintenance.IsAnyTable("PLAT_MENU", false))
+            {
+                return 0;
+            }
+
+            var menus = db.Queryable<PlatMenu>().IgnoreAllFilters().ToList();
+            var nextId = GetNextMenuId(db, "PLAT_MENU");
+            var added = 0;
+
+            var platGroup = menus.FirstOrDefault(x =>
+                string.Equals(x.Code, "plat_sys", StringComparison.OrdinalIgnoreCase)
+                && string.Equals((x.TenantId ?? string.Empty).Trim(), "PLATFORM", StringComparison.OrdinalIgnoreCase)
+                && !x.IsDeleted);
+
+            if (platGroup is null)
+            {
+                // 一级分组还没建出来（空库首启的先后顺序）：下一轮启动再补，别硬挂到顶层。
+                return 0;
+            }
+
+            var tab = EnsurePlatMenuRow(db, menus, ref nextId, platGroup.Id, "plat_app_release", "应用更新",
+                "/plat/apprelease", "fa-solid fa-mobile-screen-button", SysMenuEnum.Tab, 8,
+                "sys_app_release:list", "App 更新包管理与版本检查（安卓 / iOS / Web）", ref added);
+
+            EnsurePlatMenuRow(db, menus, ref nextId, tab.Id, "sys_app_release_list", "查询", null, null, SysMenuEnum.Button, 1, "sys_app_release:list", null, ref added);
+            EnsurePlatMenuRow(db, menus, ref nextId, tab.Id, "sys_app_release_add", "新增", null, null, SysMenuEnum.Button, 2, "sys_app_release:add", null, ref added);
+            EnsurePlatMenuRow(db, menus, ref nextId, tab.Id, "sys_app_release_upd", "修改", null, null, SysMenuEnum.Button, 3, "sys_app_release:upd", null, ref added);
+            EnsurePlatMenuRow(db, menus, ref nextId, tab.Id, "sys_app_release_del", "删除", null, null, SysMenuEnum.Button, 4, "sys_app_release:del", null, ref added);
+            EnsurePlatMenuRow(db, menus, ref nextId, tab.Id, "sys_app_release_upload", "上传", null, null, SysMenuEnum.Button, 5, "sys_app_release:upload", null, ref added);
+            EnsurePlatMenuRow(db, menus, ref nextId, tab.Id, "sys_app_release_publish", "发布", null, null, SysMenuEnum.Button, 6, "sys_app_release:publish", null, ref added);
+
+            // 页签要能在「平台角色 → 角色授权」里被勾选到，所以给所有平台角色补一行页签。
+            var menuIds = new List<decimal> { tab.Id };
+            var roles = db.Queryable<PlatRole>().IgnoreAllFilters().Where(x => !x.IsDeleted).ToList();
+            foreach (var role in roles)
+            {
+                GrantPlatMenus(db, role.Id, menuIds, role.Code ?? "PLATFORM");
+            }
+
+            if (added > 0)
+            {
+                LogSaveHelper.LogSysData($"补齐平台「应用更新」菜单 +{added} 条", "DBSeed");
+            }
+
+            return added;
+        }
+
+        /// <summary>
+        /// 补齐平台「公共数据」一级菜单 + 4 个页签 + 每个页签的按钮权限码（幂等）
+        /// </summary>
+        /// <remarks>
+        /// <para>
+        /// 「公共数据」放的是跨行业的基础主数据（物料 / 分类 / 物料属性 / 行业包），
+        /// 数据行是全局行（TenantId 空串）：平台维护一份，所有租户按表直接读，不按租户复制。
+        /// </para>
+        /// <para>
+        /// 菜单行统一落 PLATFORM 租户（平台菜单的公约定）；按钮权限码按控制器名推导口径
+        /// （PlatMaterial ⇒ plat_material:list 等），与 JwtHandler 的权限码规则一致。
+        /// 页签授权给所有平台角色，按钮留给「平台角色 → 角色授权」按需勾选（超管直通）。
+        /// </para>
+        /// </remarks>
+        public static int EnsurePublicDataMenus(ISqlSugarClient db)
+        {
+            if (!db.DbMaintenance.IsAnyTable("PLAT_MENU", false))
+            {
+                return 0;
+            }
+
+            var menus = db.Queryable<PlatMenu>().IgnoreAllFilters().ToList();
+            var nextId = GetNextMenuId(db, "PLAT_MENU");
+            var added = 0;
+
+            // 一级分组：插在「基础数据」之后（orderNo 6）
+            var group = EnsurePlatMenuRow(db, menus, ref nextId, 0, "plat_publicdata", "公共数据",
+                null, "fa-solid fa-boxes-stacked", SysMenuEnum.Menu, 6,
+                null, "跨行业公共物料主数据：平台维护一份，所有租户共享", ref added);
+
+            var tabMaterial = EnsurePlatMenuRow(db, menus, ref nextId, group.Id, "plat_pd_material", "物料信息",
+                "/plat/public-data/material", "fa-solid fa-cube", SysMenuEnum.Tab, 1,
+                "plat_material:list", "跨行业公共物料主数据", ref added);
+
+            var tabCategory = EnsurePlatMenuRow(db, menus, ref nextId, group.Id, "plat_pd_category", "物料分类",
+                "/plat/public-data/category", "fa-solid fa-folder-tree", SysMenuEnum.Tab, 2,
+                "plat_material_category:list", "物料分类树（按行业归集）", ref added);
+
+            var tabAttr = EnsurePlatMenuRow(db, menus, ref nextId, group.Id, "plat_pd_attr", "物料属性",
+                "/plat/public-data/attr", "fa-solid fa-sliders", SysMenuEnum.Tab, 3,
+                "plat_material_attr:list", "物料扩展字段的定义（行业差异字段）", ref added);
+
+            var tabIndustry = EnsurePlatMenuRow(db, menus, ref nextId, group.Id, "plat_pd_industry", "行业包",
+                "/plat/public-data/industry", "fa-solid fa-industry", SysMenuEnum.Tab, 4,
+                "plat_material_industry:list", "行业包：一行一个行业", ref added);
+
+            // 按钮权限码：控制器 + 动作，与 JwtHandler.BuildPermissionCode 的推导口径保持一致
+            EnsurePublicDataButtons(db, menus, ref nextId, tabMaterial.Id, "plat_material", 1, ref added);
+
+            // 物料属性取值（EAV）的入口是「物料信息」行内的「属性」按钮，但接口属于另一个控制器
+            // （PlatMaterialAttrValue ⇒ plat_material_attr_value:load|save），按「主子表子控制器也要补菜单按钮」
+            // 的约定挂在物料信息页签下：否则非超管既勾不到这两个码，页面上也看不见入口。
+            EnsurePlatMenuRow(db, menus, ref nextId, tabMaterial.Id, "plat_material_attr_value_load", "属性取值·查看",
+                null, null, SysMenuEnum.Button, 5, "plat_material_attr_value:load",
+                "物料扩展属性（EAV）取值的读取", ref added);
+            EnsurePlatMenuRow(db, menus, ref nextId, tabMaterial.Id, "plat_material_attr_value_save", "属性取值·保存",
+                null, null, SysMenuEnum.Button, 6, "plat_material_attr_value:save",
+                "物料扩展属性（EAV）取值的保存", ref added);
+
+            EnsurePublicDataButtons(db, menus, ref nextId, tabCategory.Id, "plat_material_category", 1, ref added);
+            EnsurePublicDataButtons(db, menus, ref nextId, tabAttr.Id, "plat_material_attr", 1, ref added);
+            EnsurePublicDataButtons(db, menus, ref nextId, tabIndustry.Id, "plat_material_industry", 1, ref added);
+
+            // 页签（不含按钮）授权给所有平台角色，否则菜单勾不出来；按钮按角色再配
+            var tabIds = new List<decimal> { tabMaterial.Id, tabCategory.Id, tabAttr.Id, tabIndustry.Id };
+            var roles = db.Queryable<PlatRole>().IgnoreAllFilters().Where(x => !x.IsDeleted).ToList();
+            foreach (var role in roles)
+            {
+                GrantPlatMenus(db, role.Id, tabIds, role.Code ?? "PLATFORM");
+            }
+
+            if (added > 0)
+            {
+                LogSaveHelper.LogSysData($"补齐平台「公共数据」菜单 +{added} 条", "DBSeed");
+            }
+
+            return added;
+        }
+
+        /// <summary>
+        /// 给某个页签补齐 list/add/upd/del 四个按钮（缺就插，已存在则校正权限码）
+        /// </summary>
+        /// <param name="db">库连接</param>
+        /// <param name="menus">已加载的平台菜单</param>
+        /// <param name="nextId">下一个主键</param>
+        /// <param name="parentId">所属页签主键</param>
+        /// <param name="permissionPrefix">权限码前缀（控制器蛇形名）</param>
+        /// <param name="startOrder">起始排序号</param>
+        /// <param name="added">计数器</param>
+        private static void EnsurePublicDataButtons(
+            ISqlSugarClient db, List<PlatMenu> menus, ref decimal nextId, decimal parentId,
+            string permissionPrefix, int startOrder, ref int added)
+        {
+            var specs = new (string Code, string Name, string Action)[]
+            {
+                (permissionPrefix + "_list", "查询", "list"),
+                (permissionPrefix + "_add", "新增", "add"),
+                (permissionPrefix + "_upd", "修改", "upd"),
+                (permissionPrefix + "_del", "删除", "del")
+            };
+
+            var order = startOrder;
+            foreach (var spec in specs)
+            {
+                EnsurePlatMenuRow(db, menus, ref nextId, parentId, spec.Code, spec.Name,
+                    null, null, SysMenuEnum.Button, order++, $"{permissionPrefix}:{spec.Action}", null, ref added);
+            }
+        }
+
+        /// <summary>
+        /// 校正平台顶层导航的顺序（每次启动幂等执行）。
+        /// </summary>
+        /// <remarks>
+        /// <para>
+        /// 顺序口径：首页 0、租户管理 1、平台管理 2、消息中心 3（与平台管理同级、紧随其后）、日志管理 4、
+        /// 运维管理 5、公共数据 6、报表管理 25，基础数据 90 压在导航最末。
+        /// </para>
+        /// <para>
+        /// 为什么不只改建菜单的种子：<c>EnsurePlatMenuRow</c> 只在「新建行时」用传入的 OrderNo，
+        /// 已存在的行不会校正（免得用户手工调过的顺序被启动改回去）；而老库里 plat_log 是 3、plat_basedata 是 4，
+        /// 只改种子迁移不到存量库。顶层顺序属于产品口径、不是用户数据，所以单独在这里统一校正；
+        /// 只动「编码命中且已在顶层」的行，二级页签的排序不归这里管。
+        /// </para>
+        /// </remarks>
+        public static int EnsurePlatformTopMenuOrder(ISqlSugarClient db)
+        {
+            if (!db.DbMaintenance.IsAnyTable("PLAT_MENU", false))
+            {
+                return 0;
+            }
+
+            var orders = new (string Code, decimal OrderNo)[]
+            {
+                ("plat_home", 0),
+                ("plat_tenant", 1),
+                ("plat_sys", 2),
+                ("plat_msg", 3),
+                ("plat_log", 4),
+                ("plat_ops", 5),
+                ("plat_publicdata", 6),
+                ("plat_report_center", 25),
+                ("plat_basedata", 90)
+            };
+
+            var changed = 0;
+
+            foreach (var (code, orderNo) in orders)
+            {
+                // 消息中心在老库里还挂在「平台管理」下：先挪回顶层，再校正顺序
+                changed += db.Updateable<PlatMenu>()
+                    .SetColumns(x => new PlatMenu { MstId = 0 })
+                    .Where(x => x.TenantId == MessagePlatformTenant && x.Code == code
+                                && x.MstId != 0 && !x.IsDeleted)
+                    .ExecuteCommand();
+
+                changed += db.Updateable<PlatMenu>()
+                    .SetColumns(x => new PlatMenu { OrderNo = orderNo })
+                    .Where(x => x.TenantId == MessagePlatformTenant && x.Code == code
+                                && x.MstId == 0 && x.OrderNo != orderNo && !x.IsDeleted)
+                    .ExecuteCommand();
+            }
+
+            if (changed > 0)
+            {
+                LogSaveHelper.LogSysData($"校正平台顶层菜单顺序 {changed} 行", "DBSeed");
+            }
+
+            return changed;
+        }
+
+        /// <summary>
+        /// 补齐平台页签图标（幂等）：只给「图标为空」的行补 FontAwesome 图标，不覆盖用户改过的图标。
+        /// </summary>
+        /// <remarks>
+        /// <para>
+        /// 2026-11-23：平台管理下的 6 个页签（管理员管理 / 平台角色 / 平台菜单 / 平台配置 / 租户列表 / 租户审核）
+        /// 建种子时 <c>InitPlatMenu</c> 就没写 <c>Icon</c>，不是迁移丢的 —— 导航里只剩文字。
+        /// 新库靠种子（已补）即可；老库的行只在首次初始化时插过一次，所以这里每次启动按编码补一次。
+        /// </para>
+        /// <para>
+        /// 与 <see cref="EnsurePlatformTopMenuOrder"/> 同一口径：图标属于出厂观感、不是用户数据，
+        /// 但为了不把用户在「平台菜单」页改过的图标刷掉，只填空值（null / 空串）。
+        /// </para>
+        /// </remarks>
+        public static int EnsurePlatformMenuIcons(ISqlSugarClient db)
+        {
+            if (!db.DbMaintenance.IsAnyTable("PLAT_MENU", false))
+            {
+                return 0;
+            }
+
+            var icons = new (string Code, string Icon)[]
+            {
+                ("plat_admin", "fa-solid fa-user"),
+                ("plat_role", "fa-solid fa-users"),
+                ("plat_menu", "fa-solid fa-sitemap"),
+                ("plat_config", "fa-solid fa-sliders"),
+                ("plat_tenant_list", "fa-solid fa-list"),
+                ("plat_tenant_audit", "fa-solid fa-user-check")
+            };
+
+            var changed = 0;
+            foreach (var (code, icon) in icons)
+            {
+                changed += db.Updateable<PlatMenu>()
+                    .SetColumns(x => new PlatMenu { Icon = icon })
+                    .Where(x => x.TenantId == MessagePlatformTenant && x.Code == code
+                                && !x.IsDeleted && (x.Icon == null || x.Icon == ""))
+                    .ExecuteCommand();
+            }
+
+            if (changed > 0)
+            {
+                LogSaveHelper.LogSysData($"补齐平台页签图标 {changed} 行", "DBSeed");
+            }
+
+            return changed;
         }
 
         #endregion

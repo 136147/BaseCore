@@ -4,6 +4,30 @@
 (function () {
     'use strict';
 
+    // 本脚本的挂载根（以自身地址为准）：站点根部署是 http://host:5499/，IIS 子应用下是 http://host:8888/report/。
+    // 下面 api/host-info 这类取址请求不能写死站点根绝对路径，否则子应用下会打到根站点（BaseCore）去 404。
+    var APP_ROOT = (function () {
+        var script = document.currentScript;
+        if (script && script.src) { return script.src.replace(/[^/]*$/, ''); }
+        return location.origin + '/';
+    })();
+
+    // 站点挂载段（'' 或 '/report'）。统一入口后本服务固定挂在 /report 下，
+    // 所以「SPA 内部路由」（/reports、/design、/wizard…）的地址一律要先拼上它，
+    // 判视图时也要先把它剥掉——否则 /report/design 会被当成陌生路径、页面内跳转也会跳出子应用。
+    var APP_BASE = (function () {
+        try { return new URL(APP_ROOT).pathname.replace(/\/+$/, ''); } catch (error) { return ''; }
+    })();
+
+    // 当前地址在 SPA 内部的路由（去掉挂载段），供视图判定使用。
+    function currentRoute() {
+        var path = location.pathname || '/';
+        if (APP_BASE && (path === APP_BASE || path.indexOf(APP_BASE + '/') === 0)) {
+            path = path.slice(APP_BASE.length) || '/';
+        }
+        return path;
+    }
+
     var RH = window.RH = {
         state: {
             token: '',
@@ -33,6 +57,27 @@
     var statusEl = document.getElementById('rh-status');
     var toastEl = document.getElementById('rh-toast');
     var navEl = document.getElementById('rh-nav');
+
+    // 嵌入形态（后台点「设计 / 新建」开的新标签页）没有页头，「返回系统」原来是一个 fixed 浮层压在
+    // 右上角，会盖住列表工具条（组件库 / 新建报表 / 新建看板）和设计器工具条右侧的按钮；做成占一整行
+    // 又白占高度。现在把它挂进当前页签自己那一行工具条的最右边：不占额外一行，也不会遮挡任何按钮。
+    var exitNode = null;
+
+    function placeExitButton() {
+        exitNode = exitNode || document.getElementById('rh-exit');
+        if (!exitNode) { return; }
+        if (!isEmbedded()) {
+            exitNode.classList.remove('is-placed');
+            return;
+        }
+        // 设计器 / 报表列表 / 数据集 / 组件库 / 向导各自的工具条，按优先级取第一个
+        var host = document.querySelector('.rh-ds-tools')
+            || document.querySelector('.bc-print-tools')
+            || document.querySelector('.rh-toolbar');
+        if (!host) { return; }
+        exitNode.classList.add('is-placed');
+        if (host.lastElementChild !== exitNode) { host.appendChild(exitNode); }
+    }
 
     // 布局只有两类（2026-11）：「图表(1)」从来没有可用的设计入口、选它建出来的报表永远没有图；
     // 「类 Excel(3)」那套单元格模板问题太多（合并/汇总/字段绑定都别扭），已连同设计器一起删掉。
@@ -154,15 +199,31 @@
     // 嵌入形态下的站内跳转：embed=1 只在打开时的地址里，跳到 /design、/wizard、/ 就丢了，
     // 统一从这里补回去（独立形态原样返回，页头照旧显示）。
     function pageUrl(path) {
-        if (!isEmbedded()) { return path; }
-        var hashIndex = path.indexOf('#');
-        var head = hashIndex >= 0 ? path.slice(0, hashIndex) : path;
-        var tail = hashIndex >= 0 ? path.slice(hashIndex) : '';
+        // 先补挂载段（/report），再处理嵌入模式的 embed=1；这样独立端口与子应用下的地址形态一致。
+        var target = APP_BASE + (path.charAt(0) === '/' ? path : '/' + path);
+        if (!isEmbedded()) { return target; }
+        var hashIndex = target.indexOf('#');
+        var head = hashIndex >= 0 ? target.slice(0, hashIndex) : target;
+        var tail = hashIndex >= 0 ? target.slice(hashIndex) : '';
         return head + (head.indexOf('?') >= 0 ? '&' : '?') + 'embed=1' + tail;
     }
 
     function adminBaseUrl() {
         return RH.state.baseCore || '';
+    }
+
+    /* 后台地址的两种形态（2026-11-28 修「/report/reports 打开只报登录失效、不跳登录页」）：
+       ① 独立端口/独立域名部署 → host-info 给的是绝对地址（http://127.0.0.1:5199、http://域名）；
+       ② 挂在主站点子应用下（IIS /report）→ host-info 给空串，因为主应用就在**同源的站点根**，
+          写死 scheme+host 反而会在反向代理/https 下变成混合内容。空串时 `'' + '/admin/login'`
+          就是正确的相对地址，所以「能不能跳后台」不能只看 baseCore 是否为空 —— 还要看本页是不是挂在子路径下。 */
+    function hasAdminBase() {
+        return !!adminBaseUrl() || !!APP_BASE;
+    }
+
+    // 没有可跳地址时返回空串，调用方退回「手工提示」文案
+    function adminLoginUrl() {
+        return hasAdminBase() ? adminBaseUrl() + '/admin/login?app=reporthost' : '';
     }
 
     function reportListPath() {
@@ -175,7 +236,7 @@
         setTimeout(function () {
             if (window.closed) { return; }
             var base = adminBaseUrl();
-            if (base) {
+            if (hasAdminBase()) {
                 location.href = base + reportListPath();
             } else {
                 toast('请从后台「报表管理」列表重新打开本页。', true);
@@ -205,6 +266,37 @@
 
     /* ───────── 接口 ───────── */
 
+    /* 会话还活着吗？后台对「没有令牌」回 401、对「令牌过期/伪造」回 403（Furion 的 AppAuthorizeHandler 走 Forbid），
+       而「有令牌但没这个权限」同样是 403 —— 光看状态码分不出来。所以 403 时拿令牌问一次自己的资料：
+       连 /api/UiProfile/Load 都取不到，才判定会话失效，回后台登录页；能取到就说明是权限不足，照原样报错。 */
+    var sessionAlivePromise = null;
+    function sessionAlive() {
+        if (!RH.state.token) { return Promise.resolve(false); }
+        if (sessionAlivePromise) { return sessionAlivePromise; }
+        sessionAlivePromise = fetch('/api/UiProfile/Load', {
+            method: 'POST',
+            headers: authHeaders({ 'Content-Type': 'application/json' }),
+            body: '{}'
+        }).then(function (response) {
+            return response.ok;
+        }).catch(function () {
+            return true; // 网络抖动不算会话失效，别把人踢去登录页
+        });
+        return sessionAlivePromise;
+    }
+
+    function toLoginOrThrow(message) {
+        RH.state.token = '';
+        try { sessionStorage.removeItem('rh.token'); } catch (error) { /* 隐私模式 */ }
+        var login = adminLoginUrl();
+        if (!login) {
+            return message;
+        }
+        setStatus('登录已失效，正在跳转到登录页…');
+        location.replace(login);
+        return '登录状态已失效，正在跳转到后台登录页…';
+    }
+
     async function api(path, body, method) {
         var res = await fetch(path, {
             method: method || 'POST',
@@ -215,7 +307,13 @@
         var json = null;
         if (raw) { try { json = JSON.parse(raw); } catch (error) { json = null; } }
         if (res.status === 401 || res.status === 403) {
-            throw new Error('登录状态已失效：请从后台报表列表点「设计」重新打开（或带上 #Token= 令牌）。');
+            /* 会话失效就别再把「请从后台列表点设计」这种死胡同文案糊在列表里（2026-11-28 用户就卡在这一句上），
+               能算出后台登录地址就整页送过去——子应用形态的地址是相对路径（见 adminLoginUrl）。 */
+            var alive = res.status === 401 ? false : await sessionAlive();
+            if (!alive) {
+                throw new Error(toLoginOrThrow('登录状态已失效：请从后台报表列表点「设计」重新打开（或带上 #Token= 令牌）。'));
+            }
+            throw new Error('没有权限：当前账号没有这项报表权限，请联系管理员授权。');
         }
         if (!res.ok) {
             throw new Error((json && json.message) || ('接口返回 HTTP ' + res.status + (raw ? '：' + raw.slice(0, 200) : '')));
@@ -376,6 +474,196 @@
         return isFinite(n) ? n : fallback;
     }
 
+    /* ───────── 背景（看板与表格报表共用一份 backgroundDef） ───────── */
+
+    /* backgroundDef 存在报表行上，形状与画布设计器里那份完全一致：
+       { mode:'default'|'image'|'none', url, fileId, fit:'cover'|'contain'|'repeat' } */
+    var BG_FIT_LABELS = [['cover', '铺满（裁切）'], ['contain', '完整显示'], ['repeat', '平铺']];
+
+    function parseBackground(raw) {
+        var bg = { mode: 'default', url: '', fileId: 0, fit: 'cover' };
+        if (!raw) { return bg; }
+        try {
+            var data = typeof raw === 'string' ? JSON.parse(raw) : raw;
+            if (!data) { return bg; }
+            var mode = String(data.mode || 'default').toLowerCase();
+            bg.mode = (mode === 'image' || mode === 'none') ? mode : 'default';
+            bg.url = typeof data.url === 'string' ? data.url : '';
+            bg.fileId = Number(data.fileId) || 0;
+            var fit = String(data.fit || 'cover').toLowerCase();
+            bg.fit = fit === 'contain' || fit === 'repeat' ? fit : 'cover';
+            if (bg.mode === 'image' && !bg.url) { bg.mode = 'default'; }
+        } catch (error) { /* 脏数据按默认背景处理，不让列表页炸掉 */ }
+        return bg;
+    }
+
+    /* 与 designer.js 的 backgroundCss 同一套规则：运行页/大屏/分享页都按这个铺 */
+    function backgroundCssOf(bg) {
+        if (!bg || bg.mode === 'none') { return 'background-image:none;'; }
+        if (bg.mode !== 'image' || !bg.url) { return ''; }
+        var url = "url('" + String(bg.url).replace(/["'()\\\s]/g, function (ch) { return '\\' + ch; }) + "')";
+        if (bg.fit === 'repeat') {
+            return 'background-image:' + url + ';background-repeat:repeat;background-size:auto;';
+        }
+        return 'background-image:' + url + ';background-repeat:no-repeat;background-position:center center;'
+            + 'background-size:' + (bg.fit === 'contain' ? 'contain' : 'cover') + ';';
+    }
+
+    /* 图片上传要走 multipart，RH.api 只会发 JSON，这里单独一份 */
+    async function uploadBackgroundFile(file, oldFileId) {
+        var form = new FormData();
+        form.append('file', file);
+        if (oldFileId) { form.append('oldFileId', String(oldFileId)); }
+        var res = await fetch('/api/File/UploadReportBackground', {
+            method: 'POST',
+            headers: authHeaders(),
+            body: form
+        });
+        var json = null;
+        try { json = await res.json(); } catch (error) { json = null; }
+        if (res.status === 401) {
+            toLoginOrThrow('登录状态已失效，正在跳转到后台登录页…');
+            throw new Error('登录状态已失效，正在跳转到后台登录页…');
+        }
+        if (res.status === 403) { throw new Error((json && json.message) || '没有权限上传背景图，请联系管理员授权。'); }
+        if (!res.ok) { throw new Error((json && json.message) || ('上传失败（HTTP ' + res.status + '）')); }
+        if (!json || json.succeeded === false) { throw new Error((json && json.message) || '上传失败'); }
+        return json.data;
+    }
+
+    /* 删背景图：只能删 report-bg 业务类型的文件，服务端会校验 */
+    async function deleteBackgroundFile(fileId) {
+        if (!fileId) { return false; }
+        try { return await api('/api/File/DelReportBackground', { id: fileId }); } catch (error) { return false; }
+    }
+
+    /* 「背景」按钮：默认渐变 / 上传图片 / 无背景，三选一，保存后换图自动删旧文件 */
+    function openBackgroundDialog(row) {
+        if (!row) { return; }
+        var current = parseBackground(row.backgroundDef);
+        var draft = Object.assign({}, current);
+        var uploadedFileId = 0;      // 本次弹窗里上传、还没保存的那张
+        var saved = false;
+        var previewEl = null;
+        var hintEl = null;
+
+        function say(text) { if (hintEl) { hintEl.textContent = text || ''; } }
+
+        function paint() {
+            if (!previewEl) { return; }
+            previewEl.className = 'rh-bg-preview' + (draft.mode === 'default' ? ' is-default' : (draft.mode === 'image' ? ' is-image' : ' is-none'));
+            previewEl.setAttribute('style', backgroundCssOf(draft));
+        }
+
+        function syncRadios(root) {
+            root.querySelectorAll('[name="rh-bg-mode"]').forEach(function (radio) {
+                radio.checked = radio.value === draft.mode;
+            });
+            paint();
+        }
+
+        var body = ''
+            + '<p class="rh-form-hint">这一页的背景在<b>运行页、大屏、匿名分享页</b>都用同一份；看板画在背景上，表格报表整页铺。</p>'
+            + '<div class="rh-bg-preview is-default" data-bg-preview></div>'
+            + '<label class="rh-check"><input type="radio" name="rh-bg-mode" value="default" /> 默认背景（浅色渐变 + 细网格）</label>'
+            + '<label class="rh-check"><input type="radio" name="rh-bg-mode" value="image" /> 自定义图片</label>'
+            + '<label class="rh-check"><input type="radio" name="rh-bg-mode" value="none" /> 无背景（透明）</label>'
+            + '<div class="rh-bg-actions">'
+            + '<input type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp" data-bg-file hidden />'
+            + '<button type="button" class="rh-btn rh-btn-sm" data-bg-pick>上传图片…</button>'
+            + '<button type="button" class="rh-btn rh-btn-sm rh-btn-ghost" data-bg-reset>恢复默认背景</button>'
+            + '</div>'
+            + field('填充方式', select('bgfit', BG_FIT_LABELS, draft.fit))
+            + '<p class="rh-form-hint" data-bg-hint></p>';
+
+        var modal = openModal({
+            title: '背景 · ' + (row.name || row.code),
+            width: '520px',
+            body: body,
+            footer: '<button type="button" class="rh-btn rh-btn-ghost" data-modal-close>取消</button>'
+                + '<button type="button" class="rh-btn rh-btn-primary" data-ok>保存背景</button>',
+            onMount: function (root) {
+                previewEl = root.querySelector('[data-bg-preview]');
+                hintEl = root.querySelector('[data-bg-hint]');
+                syncRadios(root);
+
+                root.querySelectorAll('[name="rh-bg-mode"]').forEach(function (radio) {
+                    radio.addEventListener('change', function () {
+                        if (!radio.checked) { return; }
+                        draft.mode = radio.value;
+                        if (draft.mode === 'image' && !draft.url) { say('还没有图片，先点「上传图片…」。'); }
+                        paint();
+                    });
+                });
+
+                root.querySelector('[name="bgfit"]').addEventListener('change', function (event) {
+                    draft.fit = String(event.target.value || 'cover');
+                    paint();
+                });
+
+                var fileEl = root.querySelector('[data-bg-file]');
+                root.querySelector('[data-bg-pick]').addEventListener('click', function () { fileEl.click(); });
+                fileEl.addEventListener('change', async function () {
+                    var file = fileEl.files && fileEl.files[0];
+                    fileEl.value = '';
+                    if (!file) { return; }
+                    say('上传中…');
+                    try {
+                        var out = await uploadBackgroundFile(file);
+                        var url = out && (out.url || out.Url);
+                        if (!url) { throw new Error('服务端没有返回图片地址'); }
+                        if (uploadedFileId) { deleteBackgroundFile(uploadedFileId); }
+                        uploadedFileId = Number(out.id || out.Id) || 0;
+                        draft.url = url;
+                        draft.fileId = uploadedFileId;
+                        draft.mode = 'image';
+                        syncRadios(root);
+                        say('已上传。点「保存背景」生效；换图会删掉上一张。');
+                    } catch (error) {
+                        say('上传失败：' + error.message);
+                    }
+                });
+
+                root.querySelector('[data-bg-reset]').addEventListener('click', function () {
+                    draft.mode = 'default';
+                    draft.url = '';
+                    draft.fileId = 0;
+                    syncRadios(root);
+                    say('已改回默认背景。点「保存背景」生效。');
+                });
+
+                root.querySelector('[data-ok]').addEventListener('click', async function () {
+                    var next = {
+                        mode: draft.mode || 'default',
+                        url: draft.mode === 'image' ? draft.url : '',
+                        fileId: draft.mode === 'image' ? draft.fileId : 0,
+                        fit: draft.fit || 'cover'
+                    };
+                    var payload = Object.assign({}, row, { backgroundDef: JSON.stringify(next) });
+                    try {
+                        await api('/api/SysReport/Upd', payload);
+                    } catch (error) {
+                        say('保存失败：' + error.message);
+                        return;
+                    }
+                    saved = true;
+                    /* 旧图等到保存成功再删：取消弹窗不能毁掉正在用的背景 */
+                    if (current.fileId && current.fileId !== next.fileId) { deleteBackgroundFile(current.fileId); }
+                    closeModal();
+                    toast('背景已保存。');
+                    loadReports();
+                });
+            }
+        });
+
+        /* 取消 / Esc：把本次刚上传、还没保存的那张删掉，别在文件表里留孤儿 */
+        var timer = window.setInterval(function () {
+            if (document.body.contains(modal)) { return; }
+            window.clearInterval(timer);
+            if (!saved && uploadedFileId) { deleteBackgroundFile(uploadedFileId); }
+        }, 250);
+    }
+
     /* ───────── 下拉数据 ───────── */
 
     async function ensureDatasets(force) {
@@ -408,7 +696,7 @@
     }
 
     function currentView() {
-        var path = (location.pathname || '/').toLowerCase().replace(/\/+$/, '') || '/';
+        var path = currentRoute().toLowerCase().replace(/\/+$/, '') || '/';
         if (path === '/design') { return 'designer'; }
         if (path === '/wizard') { return 'wizard'; }
         if (path === '/datasets') { return 'datasets'; }
@@ -453,6 +741,7 @@
             var studio = designerParams.get('studio') === '1';
             if (!code && !studio) {
                 renderEmptyDesigner();
+                requestAnimationFrame(placeExitButton);
                 return;
             }
             window.ReportDesigner.mount(mainEl, {
@@ -464,8 +753,12 @@
                 setStatus: setStatus,
                 baseCore: RH.state.baseCore,
                 platform: RH.state.platform,
+                // 画布设置里的背景上传/删旧图：设计器只负责界面，请求都从这里注入
+                upload: uploadBackgroundFile,
+                deleteBgFile: deleteBackgroundFile,
                 onBack: function () { goToView(studio ? 'components' : 'reports'); }
             });
+            requestAnimationFrame(placeExitButton);
             return;
         }
         if (view === 'wizard') {
@@ -482,10 +775,12 @@
                 platform: RH.state.platform,
                 onDone: function () { location.href = pageUrl('/'); }
             });
+            requestAnimationFrame(placeExitButton);
             return;
         }
-        if (view === 'components') { await loadComponents(); return; }
+        if (view === 'components') { await loadComponents(); placeExitButton(); return; }
         if (view === 'datasets') { await loadDatasets(); } else { await loadReports(); }
+        placeExitButton();
     }
 
     function renderEmptyDesigner() {
@@ -702,6 +997,7 @@
                 + (isBoard ? '设计' : '设计向导') + '</button>'
                 + '<button type="button" class="btn btn-outline-secondary btn-sm" data-run="' + attr(row.code) + '" title="在后台打开运行页（带参数查询/导出）">运行</button>'
                 + '<button type="button" class="btn btn-outline-secondary btn-sm" data-screen="' + attr(row.code) + '" title="大屏打开：暗色、自动刷新，适合挂到电视/投影">大屏</button>'
+                + '<button type="button" class="btn btn-outline-secondary btn-sm" data-bg="' + attr(row.id) + '" title="设置这一页的背景：默认渐变 / 上传图片 / 无背景（换图自动删旧文件）">背景</button>'
                 + '<button type="button" class="btn btn-outline-secondary btn-sm" data-share="' + attr(row.id) + '" title="固定分享链接：发给别人直接打开，不需要登录">分享</button>'
                 + (published
                     ? '<button type="button" class="btn btn-outline-secondary btn-sm" data-unpublish="' + attr(row.id) + '">取消发布</button>'
@@ -731,6 +1027,7 @@
             + '<button type="button" class="btn btn-outline-secondary" id="rh-clear">重置</button>'
             + '</div>'
             + '<div class="bc-print-tools">'
+            + '<button type="button" class="btn btn-outline-secondary" id="rh-new-library" title="组件库：看板设计器里可复用的组件模板，与报表/看板平级">组件库</button>'
             + '<button type="button" class="btn btn-outline-secondary" id="rh-new-report">新建报表</button>'
             + '<button type="button" class="btn btn-success" id="rh-new-board">+ 新建看板</button>'
             + '</div></div>'
@@ -776,7 +1073,9 @@
         });
         document.getElementById('rh-new-report').addEventListener('click', function () { openWizard(''); });
         document.getElementById('rh-new-board').addEventListener('click', function () { return openBoardForm(); });
+        document.getElementById('rh-new-library').addEventListener('click', function () { goToView('components'); });
 
+        placeExitButton();
         refreshReportRows();
     }
 
@@ -824,6 +1123,13 @@
                 var row = findRow(RH.state.reports, btn.getAttribute('data-share'));
                 if (!row) { return; }
                 return openShareDialog(row);
+            });
+        });
+        root.querySelectorAll('[data-bg]').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                var row = findRow(RH.state.reports, btn.getAttribute('data-bg'));
+                if (!row) { return; }
+                openBackgroundDialog(row);
             });
         });
         root.querySelectorAll('[data-del]').forEach(function (btn) {
@@ -1277,6 +1583,7 @@
         });
         document.getElementById('rh-ds-new').addEventListener('click', function () { return openDatasetForm(null); });
 
+        placeExitButton();
         refreshDatasetRows();
     }
 
@@ -2206,6 +2513,7 @@
             var picked = await chooseBoardCode({ title: '在某个看板里设计' });
             if (picked) { location.href = pageUrl('/design?code=' + encodeURIComponent(picked)) + tokenHash(); }
         });
+        placeExitButton();
         mainEl.querySelectorAll('[data-use]').forEach(function (btn) {
             btn.addEventListener('click', function () { return useComponentInBoard(btn.getAttribute('data-use')); });
         });
@@ -2271,7 +2579,10 @@
     async function loadIdentity() {
         if (!RH.state.token) { renderIdentity(null); return; }
         try {
-            renderIdentity(await api('/api/UiProfile/Load', {}));
+            // 顺手记下身份：退出登录时要靠它判断该回平台登录页还是租户登录页（2026-11-28）
+            var info = await api('/api/UiProfile/Load', {});
+            RH.state.identity = info || null;
+            renderIdentity(info);
         } catch (error) {
             // 令牌失效/接口不可达都不该把整页挡住：身份区退回隐藏，页面照常用（接口会各自报错）
             renderIdentity(null);
@@ -2294,9 +2605,15 @@
             RH.state.token = '';
             renderIdentity(null);
             setStatus('已退出');
-            mainEl.innerHTML = '<div class="rh-card"><div class="rh-card-title">已退出登录</div>'
-                + '<div class="rh-hint" style="margin-top:.4rem">请重新从后台「报表管理」列表点「设计」进入，'
-                + '或在地址末尾追加 <code>#Token=你的令牌</code>。</div></div>';
+            // 统一会话在 BaseCore：只清本地令牌的话，后台那张 Cookie 还在，从后台点「设计」又会自动直进。
+            // 所以退出后回后台的 GET /admin/logout —— 它退掉统一会话，再停在统一登录页（带 ?app=reporthost，
+            // 重新登录后还是回到报表服务）。baseCore 由 /api/host-info 下发，同源时是空串 = 走站内相对路径，
+            // 这样不管用户是从域名、局域网地址还是独立端口进来的，都回同一个入口（2026-11-28）。
+            var base = (RH.state.baseCore || '').replace(/\/+$/, '');
+            // &plat=1（2026-11-28 修「平台管理员退出后落到租户登录页」）：上面那次 logout 已经把统一会话删了，
+            // 后台 /admin/logout 拿不到身份，默认只会去租户登录页；平台身份只有这里还知道，显式带过去。
+            var plat = RH.state.identity && RH.state.identity.isPlatformUser ? '&plat=1' : '';
+            window.location.href = base + '/admin/logout?app=reporthost' + plat;
         });
     }
 
@@ -2339,7 +2656,7 @@
 
     async function loadHostInfo() {
         try {
-            var res = await fetch('/api/host-info');
+            var res = await fetch(APP_ROOT + 'api/host-info');
             if (!res.ok) { return; }
             var info = await res.json();
             if (info && info.baseCoreBaseUrl) {
@@ -2364,7 +2681,7 @@
     function ensureBaseStyles() {
         if (stylesPromise) { return stylesPromise; }
         var base = adminBaseUrl();
-        if (!base) { stylesPromise = Promise.resolve(); return stylesPromise; }
+        if (!hasAdminBase()) { stylesPromise = Promise.resolve(); return stylesPromise; }
         stylesPromise = Promise.all(BASE_STYLES.map(function (path) {
             return new Promise(function (resolve) {
                 var link = document.createElement('link');
@@ -2381,7 +2698,8 @@
     // 没有令牌时的三种形态：
     // ① 被后台 iframe 承载 → 不跳登录页，等后台 postMessage 投令牌（ExtApp 承载页就是这样）；
     // ② 浏览器直接打开 → 回后台登录页（`?app=reporthost`，登录成功后由 SSO 桥带令牌回来）；
-    // ③ 连后台地址都取不到（ReportHost:PublicUrl 为空）→ 只能给一句手工提示。
+    //    独立端口看 baseCore 配置、子应用形态用同源相对地址（见 hasAdminBase）；
+    // ③ 独立端口又没配 BaseCoreBaseUrl / BrowserBaseUrl → 推导不出后台地址，只能给一句手工提示。
     async function handleMissingToken() {
         setStatus('未登录');
         renderIdentity(null);
@@ -2393,12 +2711,12 @@
             return;
         }
 
-        var base = adminBaseUrl();
-        if (base) {
+        var login = adminLoginUrl();
+        if (login) {
             mainEl.innerHTML = '<div class="rh-card"><div class="rh-card-title">正在跳转到后台登录…</div>'
                 + '<div class="rh-hint" style="margin-top:.4rem">未检测到访问令牌，已跳转到后台登录页；登录后会带令牌自动回到报表工作台。'
-                + '<a href="' + attr(base + '/admin/login?app=reporthost') + '">如果没有自动跳转，点这里</a>。</div></div>';
-            location.replace(base + '/admin/login?app=reporthost');
+                + '<a href="' + attr(login) + '">如果没有自动跳转，点这里</a>。</div></div>';
+            location.replace(login);
             return;
         }
 
@@ -2425,9 +2743,9 @@
         var view = currentView();
         // 根地址（直接打开 http://ip:5499/ 或 /index.html）规范成 /reports：
         // 打印服务是 /print，工作台每个视图也各有真实路径，地址栏里不再出现 `#/reports`。
-        var currentPath = (location.pathname || '/').toLowerCase();
+        var currentPath = currentRoute().toLowerCase();
         if (currentPath === '/' || currentPath === '/index.html') {
-            history.replaceState(null, '', pathOfView(view) + location.search + tokenHash());
+            history.replaceState(null, '', APP_BASE + pathOfView(view) + location.search + tokenHash());
         } else if (/^#\/(reports|datasets|components|designer)/i.test(location.hash || '')) {
             // 老地址（哈希路由时代）打开也能落到正确视图，顺手把 `#/…` 从地址栏去掉
             history.replaceState(null, '', location.pathname + location.search + tokenHash());

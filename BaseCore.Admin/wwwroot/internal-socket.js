@@ -21,6 +21,9 @@
     }
 
     function overlay(title, text, redirect, seconds) {
+        // 用户自己点了「退出登录」：本页正在整页跳去登录页，这条「请重新登录」的遮罩就是多余的
+        // （服务端登出会把本会话的连接一起踢下线，通知一定会到本页）。
+        if (window.__bcSelfLogout) { return; }
         if (document.querySelector('[data-bc-socket-mask]')) { return; }
         // 接口 401 引发的 Blazor「登录状态已失效」弹窗可能已经先弹出来了（强踢自己时两条路径同时到）：
         // 那边会自己倒计时跳登录页，这里不再叠第二个。

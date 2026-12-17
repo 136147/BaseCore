@@ -28,7 +28,7 @@ namespace BaseCore.DBCore.Method
         /// <summary>
         /// 演示用租户用户密码
         /// </summary>
-        public const string DemoTenantUserPassword = "Tenant@2026";
+        public const string DemoTenantUserPassword = "123456";
 
         /// <summary>
         /// 演示用平台管理员账号（可通过平台入口 /api/platAuth/login 登录）
@@ -38,10 +38,16 @@ namespace BaseCore.DBCore.Method
         /// <summary>
         /// 演示用平台管理员密码
         /// </summary>
-        public const string DemoPlatAdminPassword = "Plat@2026";
+        public const string DemoPlatAdminPassword = "123456";
 
         /// <summary>
-        /// 补齐演示账号：一个可登录的租户用户（含家族授权、家族管理员角色）+ 一个平台管理员（含平台超管角色）。
+        /// 默认租户管理员账号的后缀：账号名 = 家族编码 + 后缀（默认租户编码 DEFAULT → 账号 <c>DEFAULTAdmin</c>）。
+        /// 与 <see cref="DemoTenantUserAccount"/> 是同一家族的另一个超管账号，密码同为 <see cref="DemoTenantUserPassword"/>。
+        /// </summary>
+        public const string DemoDefaultAdminAccountSuffix = "Admin";
+
+        /// <summary>
+        /// 补齐演示账号：默认租户两个超管（<c>tenantadmin</c> / <c>DEFAULTAdmin</c>）+ 一个平台管理员（含平台超管角色）。
         /// 幂等：账号已存在则只补关联关系，不覆盖已有密码。由 Security:InitDemoAccounts 控制。
         /// </summary>
         public static async Task InitDemoAccounts(ISqlSugarClient db)
@@ -57,44 +63,14 @@ namespace BaseCore.DBCore.Method
                 return;
             }
 
-            // 1. 租户用户：属于默认家族，状态正常，角色取家族管理员（Id=1）
-            var tenantUserId = await EnsureDemoUser(db, DemoTenantUserAccount, "租户管理员",
-                DemoTenantUserPassword, tenant.Code ?? string.Empty, SysUserTypeEnum.TenantUser, orgId: 1);
+            // 1. 租户用户：属于默认租户，状态正常，角色取家族管理员（Id=1）
+            await EnsureDemoTenantAdmin(db, tenant, DemoTenantUserAccount, "租户管理员", DemoTenantUserPassword);
 
-            if (tenantUserId > 0)
-            {
-                // 家族授权：SysTenantUser.TenantDbId 存租户表主键
-                var hasTenantGrant = await db.Queryable<SysTenantUser>()
-                    .AnyAsync(x => x.UserId == tenantUserId && x.TenantDbId == tenant.Id);
-                if (!hasTenantGrant)
-                {
-                    await db.Insertable(new SysTenantUser
-                    {
-                        Id = YitIdHelper.NextId(),
-                        UserId = tenantUserId,
-                        TenantDbId = tenant.Id,
-                        TenantId = tenant.Code,
-                        OrgId = 1,
-                        CreatedId = tenantUserId,
-                    }).ExecuteCommandAsync();
-                }
-
-                // 家族角色：管理员（种子数据 Id=1，IsSuperAdmin=true）
-                var hasRole = await db.Queryable<SysRoleUser>()
-                    .AnyAsync(x => x.UserId == tenantUserId && x.RoleId == 1);
-                if (!hasRole)
-                {
-                    await db.Insertable(new SysRoleUser
-                    {
-                        Id = YitIdHelper.NextId(),
-                        UserId = tenantUserId,
-                        RoleId = 1,
-                        TenantId = tenant.Code,
-                        OrgId = 1,
-                        CreatedId = tenantUserId,
-                    }).ExecuteCommandAsync();
-                }
-            }
+            // 1.1 默认租户专属管理员：账号名 = 家族编码 + Admin（DEFAULT → DEFAULTAdmin），密码同租户管理员。
+            // 为什么要第二个：tenantadmin 这个名字看不出属于哪个家族，多家族/多应用同机部署时容易登错家族；
+            // DEFAULTAdmin 一眼对应家族编码，和「统一账号后缀」的运维习惯一致。
+            var defaultAdminAccount = $"{tenant.Code}{DemoDefaultAdminAccountSuffix}";
+            await EnsureDemoTenantAdmin(db, tenant, defaultAdminAccount, "默认租户管理员", DemoTenantUserPassword);
 
             // 2. 平台管理员：平台用户不归属任何家族（TenantId 为空），角色取平台超管（Id=1）
             var platUserId = await EnsureDemoUser(db, DemoPlatAdminAccount, "平台管理员",
@@ -120,8 +96,58 @@ namespace BaseCore.DBCore.Method
 
             LogSaveHelper.LogSysData("演示账号已就绪",
                 $"家族用户：{DemoTenantUserAccount} / {DemoTenantUserPassword}（家族编码 {tenant.Code}）{Environment.NewLine}" +
+                $"家族管理员：{tenant.Code}{DemoDefaultAdminAccountSuffix} / {DemoTenantUserPassword}（家族编码 {tenant.Code}）{Environment.NewLine}" +
                 $"平台管理员：{DemoPlatAdminAccount} / {DemoPlatAdminPassword}{Environment.NewLine}" +
-                "仅用于测试阶段；生产环境请将 Security:InitDemoAccounts 置为 false，并删除或修改这两个账号。");
+                "仅用于测试阶段；生产环境请将 Security:InitDemoAccounts 置为 false，并删除或修改这些账号。");
+        }
+
+        /// <summary>
+        /// 确保「某个家族的演示超管」存在：用户 + 家族授权（<c>SysTenantUser</c>）+ 家族管理员角色（<c>SysRoleUser.RoleId=1</c>）。
+        /// 账号已存在时同样补齐授权与角色，但不覆盖密码。
+        /// </summary>
+        private static async Task EnsureDemoTenantAdmin(ISqlSugarClient db, SysTenant tenant, string account,
+            string userName, string password)
+        {
+            // 1. 用户
+            var userId = await EnsureDemoUser(db, account, userName, password, tenant.Code ?? string.Empty,
+                SysUserTypeEnum.TenantUser, orgId: 1);
+
+            if (userId <= 0)
+            {
+                return;
+            }
+
+            // 2. 家族授权：SysTenantUser.TenantDbId 存租户表主键
+            var hasTenantGrant = await db.Queryable<SysTenantUser>()
+                .AnyAsync(x => x.UserId == userId && x.TenantDbId == tenant.Id);
+            if (!hasTenantGrant)
+            {
+                await db.Insertable(new SysTenantUser
+                {
+                    Id = YitIdHelper.NextId(),
+                    UserId = userId,
+                    TenantDbId = tenant.Id,
+                    TenantId = tenant.Code,
+                    OrgId = 1,
+                    CreatedId = userId,
+                }).ExecuteCommandAsync();
+            }
+
+            // 3. 家族角色：管理员（种子数据 Id=1，IsSuperAdmin=true）
+            var hasRole = await db.Queryable<SysRoleUser>()
+                .AnyAsync(x => x.UserId == userId && x.RoleId == 1);
+            if (!hasRole)
+            {
+                await db.Insertable(new SysRoleUser
+                {
+                    Id = YitIdHelper.NextId(),
+                    UserId = userId,
+                    RoleId = 1,
+                    TenantId = tenant.Code,
+                    OrgId = 1,
+                    CreatedId = userId,
+                }).ExecuteCommandAsync();
+            }
         }
 
         /// <summary>

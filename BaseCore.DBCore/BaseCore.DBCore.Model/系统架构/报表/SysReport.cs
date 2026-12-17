@@ -58,6 +58,20 @@ namespace BaseCore.DBCore.Model
         public string? CanvasDef { get; set; }
 
         /// <summary>
+        /// 背景定义（JSON）：<c>{mode:"default|image|none", url:"…", fileId:0, fit:"cover|contain|repeat"}</c>。
+        /// <para>
+        /// 单独一列而不是塞进 CanvasDef，是因为<strong>表格报表没有画布</strong>：报表整页铺、看板铺在画布上，
+        /// 两者各存一份同一形状的 JSON，设计器、运行页、大屏、组件工作室都只按它渲染。
+        /// </para>
+        /// <para>
+        /// mode 为空/缺失按 default（内置「浅色渐变 + 细网格」）；fileId 是上传的 SYS_FILE 主键，
+        /// 换图/重置时前端带上它，服务端把旧图一并删掉（避免存储里堆垃圾）。
+        /// </para>
+        /// </summary>
+        [SugarColumn(ColumnDescription = "背景定义", ColumnDataType = "text", IsNullable = true)]
+        public string? BackgroundDef { get; set; }
+
+        /// <summary>
         /// 报表参数覆盖（JSON）
         /// </summary>
         [SugarColumn(ColumnDescription = "参数覆盖", ColumnDataType = "text", IsNullable = true)]

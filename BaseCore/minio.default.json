@@ -1,0 +1,45 @@
+{
+  /*
+    随 BaseCore 包分发的 MinIO 自启动配置（默认模板）。
+
+    打包时它被改名成 minio.json 放进 content\MinIO\，由 build\BaseCore.targets 复制到输出目录：
+      <程序目录>\MinIO\minio.exe    ← 随包的 MinIO 服务端
+      <程序目录>\minio.json         ← 本文件（仅当宿主自己没有 minio.json 时才复制，不会覆盖宿主配置）
+
+    它只负责「把 minio.exe 拉起来」，是否真的用 MinIO 存文件仍由 appsettings.json 的
+    FileStorage:Provider 决定（Local / Minio）。要用就把 Provider 改成 Minio，
+    并保证 FileStorage:Minio:AccessKey / SecretKey 与下面的 RootUser / RootPassword 一致。
+
+    不想要 MinIO 时三选一：
+      1) 把本文件（程序目录下的 minio.json）里的 Enabled 改成 false；
+      2) 删掉程序目录下的 minio.json —— 找不到配置就跳过自启动；
+      3) 构建时加 -p:BaseCoreCopyMinio=false，连 minio.exe 都不复制。
+
+    注意：ExePath / DataPath 的相对路径按【程序目录】解析（MinioServerLauncher.ResolvePath）。
+  */
+  "Enabled": true,
+
+  // 随包复制到程序目录的 MinIO 可执行文件
+  "ExePath": "MinIO\\minio.exe",
+
+  // 数据目录；不存在时自动创建（相对程序目录，避免写到系统盘）
+  "DataPath": "Data\\Minio",
+
+  // 服务地址（S3 API）与 Web 控制台地址；ConsoleAddress 留空表示不传 --console-address
+  "Address": ":9000",
+  "ConsoleAddress": "",
+
+  // 访问凭证（写成子进程的 MINIO_ROOT_USER / MINIO_ROOT_PASSWORD；密码至少 8 位）
+  // 必须与 appsettings.json 的 FileStorage:Minio:AccessKey / SecretKey 一致
+  "RootUser": "Admin",
+  "RootPassword": "Admin1234",
+
+  // 等端口可连接的最长秒数；超时只记警告，不阻塞站点启动
+  "ReadyTimeoutSeconds": 30,
+
+  // 站点停止时一并结束由本进程拉起的 MinIO
+  "StopWithSite": true,
+
+  // 目标端口已经能连上（说明已有一个 MinIO 在跑）时跳过启动，避免端口冲突
+  "SkipWhenPortInUse": true
+}

@@ -45,7 +45,10 @@ namespace BaseCore.DBCore.Domain
             // 页面列规格写 dict: 之后列表单元格与筛选下拉都按字典走（值必须是库里原始数字）。
             ("REPORT", "报表模块", typeof(ReportDatasetTypeEnum), "REPORT_DATASET_TYPE", "数据集类型"),
             ("REPORT", "报表模块", typeof(ReportLayoutModeEnum), "REPORT_LAYOUT_MODE", "报表布局"),
-            ("REPORT", "报表模块", typeof(ReportApiAuthTypeEnum), "REPORT_API_AUTH_TYPE", "接口认证方式")
+            ("REPORT", "报表模块", typeof(ReportApiAuthTypeEnum), "REPORT_API_AUTH_TYPE", "接口认证方式"),
+            // 物料等级（ABC 分类）：PLAT_MATERIAL.GRADE 是数字枚举列，页面写 dict:MATERIAL_GRADE，
+            // 列表单元格、表头筛选、表单下拉共用这一份字典，值就是库里的 0/1/2/3。
+            ("MATERIAL", "物料模块", typeof(MaterialGradeEnum), "MATERIAL_GRADE", "物料等级")
         };
 
         /// <summary>没有 Description 特性的枚举，用这里的兜底文案</summary>
@@ -135,6 +138,39 @@ namespace BaseCore.DBCore.Domain
             {
                 ("Success", "成功", "true"),
                 ("Failed", "失败", "false")
+            }),
+            // 计量单位：PLAT_MATERIAL.UNIT 存的是单位码（大写短码，如 PCS/KG），表单下拉提交的值就是它，
+            // 所以字典的 Value 必须与库里存的码逐字一致；编码用英文词（Piece/Kilogram）给人看。
+            // 注意：编码与值**不能只差大小写**——显式种子的去重逻辑按 `OrdinalIgnoreCase` 查键，
+            // 只差大小写会被判成同一行（见下方「清理重复字典项」那段），必须换成真正不同的词（Piece→PCS、Carton→BOX）。
+            // 默认值 PCS 写在页面字段规格的第 10 段 `def:` 里，同时服务端 Normalize 也兜底补 PCS。
+            ("MATERIAL", "物料模块", "UNIT", "计量单位", new[]
+            {
+                ("Piece", "个", "PCS"),
+                ("Machine", "台", "UNIT"),
+                ("Suite", "套", "SET"),
+                ("Carton", "箱", "BOX"),
+                ("Package", "包", "PACK"),
+                ("Sack", "袋", "BAG"),
+                ("Bottle", "瓶", "BTL"),
+                ("Barrel", "桶", "DRUM"),
+                ("Reel", "卷", "ROLL"),
+                ("Sheet", "张", "SHT"),
+                ("Ampoule", "支", "AMP"),
+                ("Tablet", "片", "TAB"),
+                ("Group", "组", "GRP"),
+                ("Couple", "对", "PAIR"),
+                ("Kilogram", "千克", "KG"),
+                ("Gram", "克", "G"),
+                ("Milligram", "毫克", "MG"),
+                ("Ton", "吨", "T"),
+                ("Liter", "升", "L"),
+                ("Milliliter", "毫升", "ML"),
+                ("Meter", "米", "M"),
+                ("Centimeter", "厘米", "CM"),
+                ("Millimeter", "毫米", "MM"),
+                ("SquareMeter", "平方米", "M2"),
+                ("CubicMeter", "立方米", "M3")
             })
         };
 
@@ -361,8 +397,11 @@ namespace BaseCore.DBCore.Domain
                 {
                     if (existingItems.TryGetValue(code, out var existing))
                     {
-                        // 已经有枚举名编码了：顺手收敛文案/值，并把历史上「编码=值」的同类行清掉
-                        if (existingItems.Remove(value, out var duplicated))
+                        // 已经有枚举名编码了：顺手收敛文案/值，并把历史上「编码=值」的同类行清掉。
+                        // 判 Id 是因为 existingItems 用的是 OrdinalIgnoreCase：编码与值只差大小写时
+                        // （如 code=Piece/value=PCS 这种不算，但历史上 JOB_TRIGGER_TYPE 是 Scheduled/Scheduled），
+                        // Remove(value) 会命中刚查到的同一行，把自己删掉——每次启动就在「删掉/重建」之间摇摆。
+                        if (existingItems.Remove(value, out var duplicated) && duplicated.Id != existing.Id)
                         {
                             db.Deleteable<SysParam>().Where(x => x.Id == duplicated.Id).ExecuteCommand();
                             LogSaveHelper.LogSysData($"清理重复字典项：{tenantId}/{seed.TypeCode}/{value}（已由 {code} 取代）", "DBSeed");

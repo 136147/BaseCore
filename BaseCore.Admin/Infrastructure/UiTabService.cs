@@ -93,6 +93,45 @@ public sealed class UiTabService
     }
 
     /// <summary>
+    /// 用预渲染阶段记下来的页签把状态补回来（电路刚建立时调用）。
+    /// </summary>
+    /// <remarks>
+    /// 为什么需要：全站是「预渲染 + 交互式接管」，两者是两个 DI 作用域，本服务是 Scoped。
+    /// 预渲染已经把首页页签画进 HTML 了，电路里的新实例却是空的 —— 接管那一刻页签条整条消失，
+    /// 等 SetHome 跑完再长回来，用户看到的就是「首页标签闪两次」（CDP 实测：1→0→1，450ms 处为 0）。
+    /// </remarks>
+    public void Restore(IEnumerable<UiTab>? tabs)
+    {
+        if (tabs is null || _tabs.Count > 0)
+        {
+            return;
+        }
+
+        foreach (var tab in tabs)
+        {
+            if (string.IsNullOrWhiteSpace(tab.Path))
+            {
+                continue;
+            }
+
+            var copy = new UiTab
+            {
+                Path = Normalize(tab.Path),
+                Title = string.IsNullOrWhiteSpace(tab.Title) ? Normalize(tab.Path) : tab.Title,
+                Closable = tab.Closable
+            };
+
+            _tabs.Add(copy);
+            if (!copy.Closable && _home is null)
+            {
+                _home = copy;
+            }
+        }
+
+        Active = _tabs.FirstOrDefault();
+    }
+
+    /// <summary>
     /// 记录一次导航：页签不存在就追加，存在就激活。
     /// </summary>
     public void Activate(string path, string title)

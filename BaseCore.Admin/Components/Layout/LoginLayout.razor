@@ -1,10 +1,11 @@
 @namespace BaseCore.Admin.Components.Layout
-@inherits LayoutComponentBase
+@inherits BaseCore.Admin.UiLayoutComponentBase
 @implements IDisposable
 @inject UiBrandProvider Brand
+@inject NavigationManager Navigation
 
 <HeadContent>
-    <title>@TitleText</title>
+    <title>@PageTitle</title>
     @* 登录页也要用配置里的主色：登录按钮、链接与聚焦态的取色都走这两个变量 *@
     <style>
         :root {
@@ -16,25 +17,46 @@
             --bs-link-hover-color: @PrimaryColor;
         }
     </style>
+
+    @* 登录页固定浅色：外层是深蓝渐变、表单卡是白卡，沿用后台的深色偏好会把输入框/下拉刷成暗色控件，
+       白卡里一块块黑疙瘩。这里只上色、不写偏好（persist=false），登录进去后 MainLayout 会按个人设置重新上色。
+       **HeadContent 里不许写 <script>**：交互式渲染插 head 片段时 innerHTML 遇到脚本会抛
+       "Failed to execute 'appendChild' on 'Node': Invalid or unexpected token"，DOM 补丁被打断、电路被断。
+       主题值走数据属性，由 layout.js 里那段静态脚本读出来 apply。 *@
 </HeadContent>
 
-<div class="bc-login-wrap">
+<div class="bc-login-wrap" data-bc-theme="light">
     <div class="bc-login-card">
-        <div class="bc-login-brand">
-            @if (!string.IsNullOrWhiteSpace(Profile?.Logo))
-            {
-                <img class="bc-brand-logo" src="@Profile!.Logo" alt="@TitleText" />
-            }
-            else
-            {
-                <span class="bc-brand-mark">@MarkText</span>
-            }
-            <span class="bc-brand-text">@TitleText</span>
-        </div>
+        @* 品牌图标与标题：租户/平台登录页都必须等品牌配置接口返回后才显示，
+           避免先闪一下默认的图标/平台品牌再被配置替换；接口返回前只保留同高度的空位，
+           不显示任何默认图标、默认标题或平台管理文案。 *@
+        @if (ShowBrand)
+        {
+            <div class="bc-login-brand">
+                @if (!string.IsNullOrWhiteSpace(Profile?.Logo))
+                {
+                    <img class="bc-brand-logo" src="@Profile!.Logo" alt="@TitleText" />
+                }
+                else
+                {
+                    <span class="bc-brand-mark">@MarkText</span>
+                }
+                <span class="bc-brand-text">@TitleText</span>
+            </div>
+        }
+        else
+        {
+            <div class="bc-login-brand bc-login-brand-pending" aria-hidden="true"></div>
+        }
         @Body
-        @if (!string.IsNullOrWhiteSpace(Profile?.Footer))
+        @if (ShowBrand && !string.IsNullOrWhiteSpace(Profile?.Footer))
         {
             <div class="bc-login-footer">@Profile!.Footer</div>
+        }
+        else
+        {
+            @* 品牌返回前（以及配置里没有页脚时）保留同高度空位：页脚出现/消失时卡片不再上下跳动。 *@
+            <div class="bc-login-footer bc-login-footer-pending" aria-hidden="true"></div>
         }
     </div>
 </div>
@@ -42,8 +64,21 @@
 @code {
     private UiProfileOut? Profile { get; set; }
 
-    /// <summary>界面名称：平台配置里改了就跟着变，登录页也要显示配置的品牌</summary>
+    /// <summary>当前布局用在租户登录页（/admin/login）还是平台登录页/拒绝页</summary>
+    private bool _isTenantLogin;
+
+    /// <summary>登录页是否已经收到品牌配置接口返回的通知（接口返回前不显示任何默认品牌）</summary>
+    private bool _brandReady;
+
+    private bool ShowBrand => Profile is not null && _brandReady;
+
+    /// <summary>
+    /// 界面名称：平台配置里改了就跟着变，登录页也要显示配置的品牌。
+    /// 品牌接口返回前不把默认标题写进浏览器标题，避免标题先显示“管理后台/平台管理”再替换。
+    /// </summary>
     private string TitleText => string.IsNullOrWhiteSpace(Profile?.Title) ? "管理后台" : Profile!.Title;
+
+    private string PageTitle => _brandReady ? TitleText : string.Empty;
 
     /// <summary>品牌主色（校验失败回落 Bootstrap 默认蓝）</summary>
     private string PrimaryColor
@@ -88,8 +123,24 @@
 
     protected override async Task OnInitializedAsync()
     {
-        Profile = await Brand.GetAsync();
+        var path = new Uri(Navigation.Uri).AbsolutePath.TrimEnd('/');
+        _isTenantLogin = path.EndsWith("/admin/login", StringComparison.OrdinalIgnoreCase);
+        var isLoginPage = _isTenantLogin
+            || path.EndsWith("/admin/plat-login", StringComparison.OrdinalIgnoreCase);
+
         Brand.Changed += OnBrandChanged;
+
+        if (isLoginPage)
+        {
+            // 租户页与平台页都不要在布局里直接显示默认/缓存品牌：真实品牌由 Login 按当前身份
+            // 调用品牌接口后通过 Brand.Changed 送回来；接口返回前 ShowBrand=false，只显示占位。
+            Profile = null;
+            return;
+        }
+
+        // 其他挂 LoginLayout 的页（拒绝页）：这里直接取平台品牌，等待期间同样只显示占位。
+        Profile = await Brand.GetAsync();
+        _brandReady = Profile is not null;
     }
 
     /// <summary>品牌保存后立刻重渲染（登录页与外壳共用同一个作用域缓存）</summary>
@@ -97,6 +148,7 @@
         => _ = InvokeAsync(async () =>
         {
             Profile = await Brand.GetAsync();
+            _brandReady = Profile is not null;
             StateHasChanged();
         });
 

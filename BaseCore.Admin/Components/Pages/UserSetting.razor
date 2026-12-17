@@ -1,0 +1,372 @@
+@page "/admin/settings"
+@page "/admin/plat/settings"
+@using BaseCore.DBCore.ViewModel
+@inject UiApiClient Api
+@inject UiSessionEvents SessionEvents
+@inject UiToastService Toast
+@inject UiConfirmService Confirm
+@inject IJSRuntime JS
+
+@*
+    个人设置：只影响「自己看到的界面」，不碰账号资料（那是 /admin/profile）也不碰权限。
+    两条路由对应平台身份与租户身份——区域守卫要求平台账号只能进 /admin/plat/**，顶栏下拉按身份选地址。
+    能存的字段比这里展示的多（提醒、免打扰、自动锁屏），但界面只放出**已经真正生效**的项：
+    摆一堆存了却什么都不做的开关，比没有这些开关更让人困惑。
+*@
+<div class="bc-card bc-brand-setting bc-user-setting">
+    <div class="bc-page-head">
+        <div class="bc-page-titles">
+            <h2>个人设置</h2>
+            <InfoHint Text="这些偏好只对自己生效：换一台设备、换一个浏览器标签都跟着账号走。主题模式点一下就能先看到效果（不落库），点「保存设置」才写回账号；主题色与密度保存后生效。" />
+        </div>
+        <div class="bc-page-actions">
+            <button type="button" class="btn btn-outline-secondary" disabled="@(_loading || _saving)" @onclick="LoadAsync">重新读取</button>
+            <button type="button" class="btn btn-outline-secondary" disabled="@(_loading || _saving || _resetting)" @onclick="ResetAsync">
+                @(_resetting ? "恢复中…" : "恢复默认")
+            </button>
+            <button type="button" class="btn btn-primary" disabled="@(_loading || _saving)" @onclick="SaveAsync">
+                @(_saving ? "保存中…" : "保存设置")
+            </button>
+        </div>
+    </div>
+
+    @if (_loading)
+    {
+        <div class="bc-muted">正在读取个人设置…</div>
+    }
+    else
+    {
+        <h3 class="bc-setting-title">界面外观</h3>
+        <div class="bc-brand-form">
+            <div class="bc-form-row">
+                <label>主题模式</label>
+                <div class="bc-theme-mode-row">
+                    @foreach (var item in ThemeModes)
+                    {
+                        <button type="button"
+                                class="bc-theme-mode @(IsSelected(_themeMode, item.Value) ? "is-active" : null)"
+                                @onclick="() => SelectThemeModeAsync(item.Value)">
+                            <span class="bc-theme-mode-head">
+                                <i class="@ThemeModeIcon(item.Value)" aria-hidden="true"></i>
+                                <strong>@item.Label</strong>
+                            </span>
+                            <small class="bc-muted">@item.Hint</small>
+                        </button>
+                    }
+                </div>
+            </div>
+            <div class="bc-form-row">
+                <label>主题色</label>
+                <div class="bc-swatch-row">
+                    @foreach (var item in ThemeColors)
+                    {
+                        <button type="button"
+                                class="bc-swatch @(IsSelected(_themeColor, item.Value) ? "is-active" : null)"
+                                style="--bc-swatch: @ColorOf(item.Value)"
+                                title="@item.Label"
+                                @onclick="() => _themeColor = item.Value">
+                            <span class="bc-swatch-dot"></span>
+                            <span class="bc-swatch-label">@item.Label</span>
+                        </button>
+                    }
+                </div>
+            </div>
+            <div class="bc-form-row">
+                <label>界面密度</label>
+                <div class="bc-density-row">
+                    @foreach (var item in Densities)
+                    {
+                        <button type="button"
+                                class="bc-density @(IsSelected(_density, item.Value) ? "is-active" : null)"
+                                @onclick="() => _density = item.Value">
+                            <strong>@item.Label</strong>
+                            <small class="bc-muted">@item.Hint</small>
+                        </button>
+                    }
+                </div>
+            </div>
+        </div>
+
+        <h3 class="bc-setting-title">工作台</h3>
+        <div class="bc-brand-form">
+            <div class="bc-form-row">
+                <label>默认首页</label>
+                <select class="form-select" @bind="_homePath">
+                    <option value="">跟随系统（按身份进各自首页）</option>
+                    @foreach (var item in _options?.HomePaths ?? [])
+                    {
+                        <option value="@item.Value">@item.Label</option>
+                    }
+                </select>
+            </div>
+            <div class="bc-form-row">
+                <label>列表每页条数</label>
+                <select class="form-select" @bind="_pageSize">
+                    @foreach (var size in _options?.PageSizes ?? [20])
+                    {
+                        <option value="@size">@size 条 / 页</option>
+                    }
+                </select>
+            </div>
+            <div class="bc-form-row">
+                <label>说明</label>
+                <span class="bc-muted">
+                    默认首页在你下次登录（或刷新整页）后生效，只影响你进来时的第一屏；
+                    每页条数是列表「页面没有显式指定条数」时的默认值，你在格子里单独选过的条数仍然优先。
+                </span>
+            </div>
+        </div>
+    }
+</div>
+
+@code {
+    /// <summary>主题色预设（与后端白名单、MainLayout 的变量映射保持一致）</summary>
+    private static readonly (string Value, string Label)[] ThemeColors =
+    [
+        ("teal", "青碧"),
+        ("blue", "湛蓝"),
+        ("indigo", "靛青"),
+        ("green", "竹绿"),
+        ("graphite", "石墨")
+    ];
+
+    /// <summary>主题模式兜底预设（优先用 /Options 下发的文案；顺序与后端 ThemeModes 白名单一致）</summary>
+    private static readonly (string Value, string Label, string Hint)[] ThemeModeFallbacks =
+    [
+        ("light", "浅色", "浅底深字，白天与投屏都用它"),
+        ("dark", "深色", "深底浅字，暗环境里不刺眼"),
+        ("auto", "跟随系统", "跟着操作系统的深浅色走，系统切了界面立刻跟着切")
+    ];
+
+    /// <summary>密度预设</summary>
+    private static readonly (string Value, string Label, string Hint)[] Densities =
+    [
+        ("comfortable", "宽松", "卡片与表单行留白更大，适合触屏与长时间阅读"),
+        ("compact", "紧凑", "收窄内距与行高，一屏能看到更多行")
+    ];
+
+    private bool _loading = true;
+    private bool _saving;
+    private bool _resetting;
+
+    private SysUserSettingOptionsDto? _options;
+
+    private string _themeColor = "teal";
+    private string _themeMode = "light";
+    private string _density = "comfortable";
+    private string _homePath = string.Empty;
+    private int _pageSize = 20;
+
+    /// <summary>主题模式候选项：优先服务端下发的文案（后端加模式不用改页面），拿不到就落回本地预设</summary>
+    private IReadOnlyList<(string Value, string Label, string Hint)> ThemeModes
+    {
+        get
+        {
+            var modes = _options?.ThemeModes;
+            if (modes is null || modes.Count == 0)
+            {
+                return ThemeModeFallbacks;
+            }
+
+            return modes
+                .Where(x => !string.IsNullOrWhiteSpace(x.Value))
+                .Select(x => (x.Value, string.IsNullOrWhiteSpace(x.Label) ? x.Value : x.Label, x.Hint ?? string.Empty))
+                .ToList();
+        }
+    }
+
+    /// <summary>每种模式的图标（FontAwesome 6 实体图标，与后台其它地方同一套）</summary>
+    private static string ThemeModeIcon(string value) => value switch
+    {
+        "dark" => "fa-solid fa-moon",
+        "auto" => "fa-solid fa-circle-half-stroke",
+        _ => "fa-solid fa-sun"
+    };
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadAsync();
+    }
+
+    /// <summary>读取设置与可选值：设置拿不到就整页报错，选项拿不到只影响下拉候选</summary>
+    private async Task LoadAsync()
+    {
+        _loading = true;
+
+        try
+        {
+            var result = await Api.PostAsync<SysUserSettingOutDto>("/api/SysUserSetting/Load");
+
+            if (!result.Succeeded || result.Data is null)
+            {
+                Toast.Danger(result.Message ?? "读取个人设置失败。");
+                return;
+            }
+
+            Apply(result.Data);
+
+            var options = await Api.PostAsync<SysUserSettingOptionsDto>("/api/SysUserSetting/Options");
+            _options = options.Succeeded ? options.Data : null;
+        }
+#pragma warning disable CA1031 // 读设置失败只是这一页不可用，不能让后台外壳整体报错
+        catch (Exception ex)
+#pragma warning restore CA1031
+        {
+            Toast.Danger($"读取个人设置失败：{ex.Message}");
+        }
+        finally
+        {
+            await UiWait.AfterResponseAsync();
+            _loading = false;
+        }
+    }
+
+    private async Task SaveAsync()
+    {
+        _saving = true;
+
+        try
+        {
+            // 只提交本页展示的字段：提醒/免打扰/自动锁屏等字段界面暂不放出来，
+            // 后端缺省值会补上，这里不要用 0/false 覆盖用户可能已有的设置。
+            var result = await Api.PostAsync<SysUserSettingOutDto>("/api/SysUserSetting/Save", new SysUserSettingSaveDto
+            {
+                ThemeColor = _themeColor,
+                ThemeMode = _themeMode,
+                Density = _density,
+                HomePath = string.IsNullOrWhiteSpace(_homePath) ? null : _homePath.Trim(),
+                PageSize = _pageSize,
+                Language = "zh-CN",
+                DateFormat = "yyyy-MM-dd",
+                DecimalDigits = 2,
+                NotifyMessage = true,
+                NotifyTodo = true,
+                NotifyLogin = true
+            });
+
+            if (!result.Succeeded || result.Data is null)
+            {
+                Toast.Danger(result.Message ?? "保存个人设置失败。");
+                return;
+            }
+
+            Apply(result.Data);
+
+            // 外壳订阅了 ProfileChanged：主题色与密度立刻跟着变，不用刷新整页
+            SessionEvents.NotifyProfileChanged();
+            Toast.Success("个人设置已保存。");
+        }
+#pragma warning disable CA1031
+        catch (Exception ex)
+#pragma warning restore CA1031
+        {
+            Toast.Danger($"保存个人设置失败：{ex.Message}");
+        }
+        finally
+        {
+            _saving = false;
+        }
+    }
+
+    /// <summary>恢复默认：删掉自己那一行偏好，回到默认主题与密度</summary>
+    private async Task ResetAsync()
+    {
+        var confirmed = await Confirm.AskAsync(new UiConfirmRequest
+        {
+            Title = "恢复默认设置",
+            Message = "已保存的主题模式、主题色、界面密度、默认首页与分页大小都会被清掉，确定恢复默认吗？",
+            ConfirmText = "恢复默认",
+            CancelText = "取消"
+        });
+
+        if (!confirmed)
+        {
+            return;
+        }
+
+        _resetting = true;
+
+        try
+        {
+            var result = await Api.PostAsync<SysUserSettingOutDto>("/api/SysUserSetting/Reset");
+
+            if (!result.Succeeded || result.Data is null)
+            {
+                Toast.Danger(result.Message ?? "恢复默认失败。");
+                return;
+            }
+
+            Apply(result.Data);
+            SessionEvents.NotifyProfileChanged();
+            Toast.Success("已恢复默认设置。");
+        }
+#pragma warning disable CA1031
+        catch (Exception ex)
+#pragma warning restore CA1031
+        {
+            Toast.Danger($"恢复默认失败：{ex.Message}");
+        }
+        finally
+        {
+            _resetting = false;
+        }
+    }
+
+    private void Apply(SysUserSettingOutDto data)
+    {
+        _themeColor = string.IsNullOrWhiteSpace(data.ThemeColor) ? "teal" : data.ThemeColor!;
+        _themeMode = NormalizeThemeMode(data.ThemeMode);
+        _density = string.IsNullOrWhiteSpace(data.Density) ? "comfortable" : data.Density!;
+        _homePath = data.HomePath ?? string.Empty;
+        _pageSize = data.PageSize > 0 ? data.PageSize : 20;
+    }
+
+    /// <summary>主题模式归一：只认 dark / auto，其余（含空值）一律浅色，与后端白名单同口径</summary>
+    private static string NormalizeThemeMode(string? value) => (value ?? string.Empty).Trim().ToLowerInvariant() switch
+    {
+        "dark" => "dark",
+        "auto" => "auto",
+        _ => "light"
+    };
+
+    /// <summary>
+    /// 点选主题模式：先就地预览（只改浏览器 &lt;html&gt; 上的属性），点「保存设置」才写回账号。
+    /// 预览要即时，因为「深色是不是我想要的」只有真看到界面才能判断。
+    /// </summary>
+    private async Task SelectThemeModeAsync(string value)
+    {
+        _themeMode = NormalizeThemeMode(value);
+        await PreviewThemeAsync();
+    }
+
+    /// <summary>把当前选中的模式应用到浏览器；JS 未就绪（静态 SSR）时忽略——保存后外壳自己会应用</summary>
+    private async Task PreviewThemeAsync()
+    {
+        try
+        {
+            // persist = false：预览只上色，不写 localStorage。否则「试了深色但没保存」，
+            // 下次整页刷新会先按深色画一帧，再被账号里的浅色覆盖回去，闪一下。
+            await JS.InvokeVoidAsync("bcTheme.apply", _themeMode, false);
+        }
+#pragma warning disable CA1031
+        catch (Exception)
+#pragma warning restore CA1031
+        {
+            // 首帧还没拿到 JS 运行时：页面保存后会由 MainLayout 应用，不影响结果
+        }
+    }
+
+    private static bool IsSelected(string? current, string value)
+        => string.Equals(current, value, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>色板圆点用真实色值画，避免「选中项看不出是什么颜色」</summary>
+    private static string ColorOf(string value) => value switch
+    {
+        "teal" => "#0f766e",
+        "blue" => "#2563eb",
+        "indigo" => "#4f46e5",
+        "green" => "#059669",
+        "graphite" => "#475569",
+        _ => "#0f766e"
+    };
+}

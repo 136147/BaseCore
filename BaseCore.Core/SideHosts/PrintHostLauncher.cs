@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using BaseCore.Shared;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -156,7 +157,9 @@ public sealed class PrintHostLaunchService : IHostedService, IDisposable
     {
         var arguments = new List<string> { "--PrintHost:Enabled=true" };
 
-        var urls = GetString("PublicUrl");
+        // 监听地址与对外地址是两回事：PublicUrl 可能带固定段（/print），Kestrel 不接受带路径的 listen url。
+        // 优先用 Launch 专用的 Urls，没配就取 PublicUrl 的 scheme://host:port。
+        var urls = SideHostPaths.ListenUrls(_configuration, PrintHostOptions.SectionName, SideHostPaths.PrintDefaultOrigin);
         if (!string.IsNullOrWhiteSpace(urls))
         {
             arguments.Add($"--PrintHost:Urls={urls}");
@@ -166,6 +169,13 @@ public sealed class PrintHostLaunchService : IHostedService, IDisposable
         if (!string.IsNullOrWhiteSpace(baseCoreBaseUrl))
         {
             arguments.Add($"--PrintHost:BaseCoreBaseUrl={baseCoreBaseUrl}");
+        }
+
+        // 发给浏览器的地址（独立端口/独立域名对外的逃生口）：只有显式配了才传，留空让子宿主按请求现算。
+        var browserBaseUrl = GetString("BrowserBaseUrl");
+        if (!string.IsNullOrWhiteSpace(browserBaseUrl))
+        {
+            arguments.Add($"--PrintHost:BrowserBaseUrl={browserBaseUrl}");
         }
 
         var jwtFile = GetString("JwtFile");

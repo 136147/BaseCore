@@ -127,6 +127,8 @@
                     FormFields="@FormFields"
                     LabelSpecs="@LabelSpecs"
                     FixedFilters="@FixedFilters"
+                    FilterOptionSources="@FilterOptionSources"
+                    CellTemplates="@CellTemplates"
                     RefreshKey="@RefreshKey"
                     TransferCode="@TransferCode"
                     RowActions="RowActions"
@@ -306,6 +308,18 @@
 
     /// <summary>右侧列表每行的额外按钮</summary>
     [Parameter] public RenderFragment<Dictionary<string, JsonElement>>? RowActions { get; set; }
+
+    /// <summary>
+    /// 右侧查询行的下拉候选（透传给 EntityCrud 的 <c>FilterOptionSources</c>）。
+    /// </summary>
+    /// <remarks>
+    /// 树页面也会有「来源型」列要筛：物料分类的「行业」候选就来自行业表（<c>UiIndustryOptions</c>）。
+    /// 透传一层而不是让页面自己包 EntityCrud——树页面右侧的网格是组件内部创建的，页面够不到它。
+    /// </remarks>
+    [Parameter] public IReadOnlyDictionary<string, IReadOnlyList<KeyValuePair<string, string>>>? FilterOptionSources { get; set; }
+
+    /// <summary>右侧单元格自定义渲染（透传给 EntityCrud 的 <c>CellTemplates</c>）</summary>
+    [Parameter] public IReadOnlyDictionary<string, RenderFragment<Dictionary<string, JsonElement>>>? CellTemplates { get; set; }
 
     private sealed class TreeNode
     {
@@ -844,6 +858,7 @@
 
         PersistSelection();
 
+        await UiWait.AfterResponseAsync();
         _loadingTree = false;
     }
 

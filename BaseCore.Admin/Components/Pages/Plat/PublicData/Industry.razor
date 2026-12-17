@@ -1,0 +1,34 @@
+@page "/admin/plat/public-data/industry"
+
+@*
+    平台公共数据 → 行业包。
+    一行就是一个行业（电子装配 / 医药 / …），它把「物料信息 + 分类 + 属性」串成一套；
+    后续要接新行业（食品、化工），只需在这里加一行 + 若干分类与属性，不改表结构。
+*@
+<EntityCrud Title="公共数据 · 行业包"
+            Description="跨行业能力的开关：一行一个行业，物料 / 分类 / 属性都按行业归集。新增行业只需加一行，不用改表结构。"
+            Controller="PlatMaterialIndustry"
+            Entity="PlatMaterialIndustry"
+            PermissionPrefix="plat_material_industry"
+            SearchField="code"
+            SearchPlaceholder="按行业编码 / 名称模糊查询"
+            PageSize="20"
+            Fields="@Columns"
+            FormFields="@EditFields"
+            TransferCode="plat_material_industry" />
+
+@code {
+    private static readonly string[] Columns =
+    {
+        "code|行业编码", "name|行业名称", "orderNo|排序号", "isEnabled|是否启用|bool", "description|说明"
+    };
+
+    private static readonly string[] EditFields =
+    {
+        "code|行业编码|text||required",
+        "name|行业名称|text||required",
+        "orderNo|排序号|number",
+        "description|说明|textarea",
+        "isEnabled|是否启用|bool"
+    };
+}

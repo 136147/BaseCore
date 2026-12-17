@@ -32,6 +32,24 @@ public partial class EntityCrud
     private void SetValue(string name, string? value) => FormValues[name] = string.IsNullOrWhiteSpace(value) ? null : value;
 
     /// <summary>
+    /// 字典项多到这个数量，表单里就换成可搜索下拉（<see cref="DictSelect"/>）而不是原生 select。
+    /// 阈值 10 的依据：常见状态/类型字典都是个位数，原生下拉一眼能扫完；到十几项（如菜单打开方式、日志动作）
+    /// 就开始需要滚动，中文名又没法用键盘定位，只能靠鼠标一行行找——计量单位 25 项就是这么被吐槽的。
+    /// 项目规则（CLAUDE.md「表单下拉」一节）：新增字典时若预计超过 10 项，页面不用管，这个阈值会自动接管。
+    /// </summary>
+    private const int DictSearchThreshold = 10;
+
+    /// <summary>取某个字段的字典候选项（Key = 字典 Value、Value = 字典 Name）；没声明 dict: 或没取到时返回 null</summary>
+    private List<KeyValuePair<string, string>>? DictOptionsOf(UiFieldDefinition field)
+        => string.IsNullOrWhiteSpace(field.DictType)
+            ? null
+            : (_dictOptions.TryGetValue(field.DictType!.Trim(), out var options) ? options : null);
+
+    /// <summary>该字典字段是否用可搜索下拉渲染（项多到原生 select 不好用）</summary>
+    private bool UseSearchableDict(UiFieldDefinition field)
+        => DictOptionsOf(field) is { Count: > DictSearchThreshold };
+
+    /// <summary>
     /// 手机号 / 邮箱列的即时校验错误（边输入边算，不用等点保存）：留空返回 null，格式不对返回给用户看的文案。
     /// </summary>
     private string? FieldError(UiFieldDefinition field)
@@ -174,6 +192,12 @@ public partial class EntityCrud
 
     private async Task OpenFormAsync(Dictionary<string, JsonElement>? row, bool asCopy = false)
     {
+        // 按行禁止编辑的行（按钮已经置灰）：从别处调进来也不打开表单，和服务层的拦截保持同一口径
+        if (row is not null && !asCopy && !IsRowEditable(row))
+        {
+            return;
+        }
+
         FormValues.Clear();
         _multiTouched.Clear();
         _multiValues.Clear();
@@ -229,40 +253,9 @@ public partial class EntityCrud
 
         // 「列设置 → 编号规则」绑定的列：新增时自动取一个号填进去（编辑时保留原值，不消耗号码）。
         // 只填还空着的字段：页面用 FixedFilters 预置的上级/分类值不能被覆盖。
-        // 只认文本列：列设置里也只允许给文本列绑规则，老偏好里残留的非文本绑定在这里兜住。
         if (row is null)
         {
-            foreach (var field in fields.Where(x => string.Equals(x.Kind, "text", StringComparison.OrdinalIgnoreCase)))
-            {
-                var ruleCode = NumberRuleOf(field.Name);
-                if (string.IsNullOrWhiteSpace(ruleCode) || !string.IsNullOrWhiteSpace(ValueOf(field.Name)))
-                {
-                    continue;
-                }
-
-                try
-                {
-                    var generated = await Api.PostAsync<NumberSequenceOutDto>("/api/SysNumberRule/Generate", new Dictionary<string, object?>
-                    {
-                        ["code"] = ruleCode,
-                        ["count"] = 1
-                    });
-                    var number = generated.Data?.Numbers?.FirstOrDefault() ?? generated.Data?.StartNumber;
-                    if (generated.Succeeded && !string.IsNullOrWhiteSpace(number))
-                    {
-                        SetValue(field.Name, number);
-                    }
-                    else
-                    {
-                        Toast.Danger($"「{field.Title}」自动取号失败：{generated.Message ?? "流水号规则未返回号码"}");
-                    }
-                }
-                catch (Exception ex)
-                {
-                    // 取号失败不阻塞新增：字段留空，用户自己填（必填时保存会提示）
-                    Toast.Danger($"「{field.Title}」自动取号失败：{ex.Message}");
-                }
-            }
+            await FillAutoNumbersAsync(force: false);
         }
 
         foreach (var field in fields.Where(x => x.Source is not null && (x.Kind == "multiselect" || x.Kind == "select")))
@@ -275,6 +268,25 @@ public partial class EntityCrud
         foreach (var field in fields.Where(x => x.Kind == "select" && !string.IsNullOrWhiteSpace(x.DictType)))
         {
             await EnsureDictOptionsAsync(field.DictType);
+        }
+
+        // 字段规格第 10 段 def:值 → 新建时的默认值（如物料计量单位默认 PCS、物料等级默认未分级）。
+        // **必须排在字典候选取回之后**：弹窗在 _formOpen = true 时就先渲染过一轮，
+        // 那时下拉还没有 option；如果提前把 "PCS" 写进 FormValues，浏览器在无匹配 option 时会把 select 的值清成空，
+        // 之后 Blazor 只对“变化过的值”回写，界面就永远停在「—」上（看起来像默认值没生效）。
+        // 只填还空着的字段：编辑/复制走的是库里的值或源行的值，不能被默认值盖掉；
+        // 页面用 FixedFilters 预置的上级也不能盖。
+        if (row is null)
+        {
+            foreach (var field in fields)
+            {
+                if (string.IsNullOrWhiteSpace(field.DefaultValue) || !string.IsNullOrWhiteSpace(FormValues[field.Name]))
+                {
+                    continue;
+                }
+
+                FormValues[field.Name] = field.DefaultValue;
+            }
         }
 
         // 编辑时回填已选中的多选值：用户-角色这类关联不在列表接口的返回列里，必须单独查一次，
@@ -298,6 +310,50 @@ public partial class EntityCrud
                 {
                     _multiTouched.Add(pair.Key);
                 }
+            }
+        }
+    }
+
+    /// <summary>
+    /// 把「列设置 → 编号规则」绑定到文本列上的号码取出来填进表单。
+    /// </summary>
+    /// <param name="force">
+    /// false = 只填还空着的字段（打开新增弹窗时用：页面用 FixedFilters 预置的上级/分类值、以及地址栏带上来的值都不能被覆盖）；
+    /// true = 已填的也重新取一次（「交互关闭」不勾选、新增保存成功后用：用户接着加下一条，
+    /// 输入框里不能还是刚用掉的那个号码，否则下一条保存会撞唯一索引）。
+    /// </param>
+    private async Task FillAutoNumbersAsync(bool force)
+    {
+        // 只认文本列：列设置里也只允许给文本列绑规则，老偏好里残留的非文本绑定在这里兜住。
+        foreach (var field in FormFieldList().Where(x => string.Equals(x.Kind, "text", StringComparison.OrdinalIgnoreCase)))
+        {
+            var ruleCode = NumberRuleOf(field.Name);
+            if (string.IsNullOrWhiteSpace(ruleCode) || (!force && !string.IsNullOrWhiteSpace(ValueOf(field.Name))))
+            {
+                continue;
+            }
+
+            try
+            {
+                var generated = await Api.PostAsync<NumberSequenceOutDto>("/api/SysNumberRule/Generate", new Dictionary<string, object?>
+                {
+                    ["code"] = ruleCode,
+                    ["count"] = 1
+                });
+                var number = generated.Data?.Numbers?.FirstOrDefault() ?? generated.Data?.StartNumber;
+                if (generated.Succeeded && !string.IsNullOrWhiteSpace(number))
+                {
+                    SetValue(field.Name, number);
+                }
+                else
+                {
+                    Toast.Danger($"「{field.Title}」自动取号失败：{generated.Message ?? "流水号规则未返回号码"}");
+                }
+            }
+            catch (Exception ex)
+            {
+                // 取号失败不阻塞新增：字段留空，用户自己填（必填时保存会提示）
+                Toast.Danger($"「{field.Title}」自动取号失败：{ex.Message}");
             }
         }
     }
@@ -484,7 +540,7 @@ public partial class EntityCrud
                 continue;
             }
 
-            var value = UiFieldCatalog.ToJsonValue(text, field.Kind);
+            var value = UiFieldCatalog.ToJsonValue(text, field.Kind, field.Source);
             if (value is null && !field.Required)
             {
                 // 文本字段「清空」要真的落库：更新是补丁语义，null 会被跳过、只有空串才会写库。
@@ -537,6 +593,13 @@ public partial class EntityCrud
             {
                 _formOpen = false;
                 _editingId = null;
+            }
+            else if (!isEdit)
+            {
+                // 留在弹窗里继续新增：把「编号规则」绑定的列再取一次号。
+                // 不重新取的话框里还是刚保存掉的那个号码，用户照着再存一次就会撞唯一索引；
+                // 编辑时不能取号（要保留原值、也不该消耗号码），所以只在新增分支做。
+                await FillAutoNumbersAsync(force: true);
             }
 
             Toast.Success(isEdit ? "已更新。" : "已新增。");
@@ -674,6 +737,12 @@ public partial class EntityCrud
         return RowDeletable?.Invoke(row) ?? true;
     }
 
+    /// <summary>该行是否允许编辑：没配置按行规则时一律允许（保持其他页面的原行为）</summary>
+    private bool IsRowEditable(Dictionary<string, JsonElement> row)
+    {
+        return RowEditable?.Invoke(row) ?? true;
+    }
+
     private string? IdOf(Dictionary<string, JsonElement> row)
         => TryGet(row, IdField, out var value) ? UiFieldCatalog.RawOf(value) : null;
 
@@ -721,6 +790,7 @@ public partial class EntityCrud
         _detailNamesLoading = true;
         StateHasChanged();
         await EnsureUserNamesAsync(ids);
+        await UiWait.AfterResponseAsync();
         _detailNamesLoading = false;
         BuildDetailItems();
         StateHasChanged();
@@ -789,6 +859,31 @@ public partial class EntityCrud
             AddDetailItem(field.Name, TitleOf(field), Cell(row, field));
         }
 
+        // 页面声明的「仅详情字段」（name|标题）：表格里不占列，详情里要用中文名看到。
+        // 不走下面那段未声明字段的循环——那段给的是英文原名。
+        foreach (var spec in DetailFields)
+        {
+            if (string.IsNullOrWhiteSpace(spec))
+            {
+                continue;
+            }
+
+            var parts = spec.Split('|');
+            var name = parts[0].Trim();
+            if (name.Length == 0 || HiddenInDetail(name) || !used.Add(name))
+            {
+                continue;
+            }
+
+            if (!TryGet(row, name, out var value))
+            {
+                continue;
+            }
+
+            var label = parts.Length > 1 && !string.IsNullOrWhiteSpace(parts[1]) ? parts[1].Trim() : MetaTitleOf(name);
+            AddDetailItem(name, label, TextOfValue(value));
+        }
+
         // 表格没声明的字段：日志页刻意不把 params / 报文 / 完整地址摊进列，详情里必须能看到。
         // 字典序不重排，保持接口返回顺序（JsonElement 字典按 JSON 属性顺序），排查时和接口响应对得上。
         //
@@ -796,7 +891,10 @@ public partial class EntityCrud
         // 它们是雪花主键和租户编码，对看详情的使用者没有意义（参数/报文/堆栈照旧显示，
         // 那些列不在 InternalColumns 里）。页面想把业务列（如平台页的「归属」）显示出来，
         // 只要在列规格里声明它——声明过的列走上面那段循环，不受这里影响。
-        foreach (var pair in row)
+        var undeclared = DetailShowUndeclared
+            ? (IEnumerable<KeyValuePair<string, JsonElement>>)row
+            : Array.Empty<KeyValuePair<string, JsonElement>>();
+        foreach (var pair in undeclared)
         {
             if (DetailAuditColumns.Contains(pair.Key) || DetailSkipColumns.Contains(pair.Key)
                 || HiddenInDetail(pair.Key) || UiFieldCatalog.IsInternal(pair.Key))

@@ -14,6 +14,9 @@
     "DbType": "PostgreSQL",
     "ApiBaseUrl": "http://127.0.0.1:5199",
     "BaseCoreBaseUrl": "http://127.0.0.1:5199",
+    // 浏览器跳回主应用用的地址：留空 = 按请求现算（同站子应用/反代前缀都不用配）；
+    // 只有调度服务拆成独立端口或独立域名对外、请求里读不出主应用站点时才写死，如 "http://ywz136147.top"
+    "BrowserBaseUrl": "",
     "JwtFile": "jwt.json",
     "PollIntervalSeconds": 30,
     "MaxConcurrency": 4,

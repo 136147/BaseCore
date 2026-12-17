@@ -1,4 +1,5 @@
 using BaseCore.DBCore.Domain;
+using BaseCore.Shared;
 using BaseCore.DBCore.Domain.Method;
 using BaseCore.DBCore.Model.Base;
 using BaseCore.DBCore.Model;
@@ -42,27 +43,11 @@ namespace BaseCore.DBCore.Method
                 SchemaMigrator.Apply(migrationDb);
             }
 
-            // 演示账号：独立开关（Security:InitDemoAccounts），与建表/种子数据解耦，
-            // 便于在已有数据的库上单独补齐账号；默认关闭，生产环境请勿开启。
-            if (AppSettingsConfigHelper.InitDemoAccounts)
-            {
-                try
-                {
-                    using var demoDb = ConnInit.GetDbNew();
-                    // 启动期必须同步：这里是宿主启动流程（没有 async 上下文），失败只降级记日志
-                    InitDemoAccounts(demoDb).GetAwaiter().GetResult();
-                }
-                catch (Exception ex)
-                {
-                    LogSaveHelper.LogSaveError(ex, "[降级] 初始化演示账号失败");
-                }
-            }
-
             // 增量建表/补列：InitDB 只在首次启动跑一次（AInitDB.txt 存在就跳过），
             // 已有库升级上来时不会自动建出“后加的实体表”，也不会补齐“后加的列”，所以这里单独补一次。
             // CodeFirst.InitTables 对已存在的表会走 ExistLogic 补列（ADD COLUMN），不会删列/改已有列。
             // 每个实体单独 try：一个实体失败不影响其它实体的补建（以前只包一个 try，失败就整段跳过）。
-            foreach (var incrementalEntity in new[] { typeof(SysUserGridPref), typeof(SysGridDefault), typeof(SysUserQueryPref), typeof(ApiAccessLog), typeof(SysOperationLog), typeof(SysBranding), typeof(SysImportConfig), typeof(SysImportConfigField), typeof(SysTenant), typeof(SysMenu), typeof(PlatMenu), typeof(SysApp), typeof(SysApiToken), typeof(SysOnline), typeof(SysDbConnection), typeof(SysReportDataset), typeof(SysReport), typeof(SysReportSubscription), typeof(SysReportSubscriptionLog), typeof(SysReportFavorite), typeof(SysReportComponent), typeof(SysReportShare), typeof(SysOutbox), typeof(SysMqInbox), typeof(SysJob), typeof(SysJobLog), typeof(SysPrintTemplate), typeof(SysPrintTask), typeof(SysPrintLog), typeof(SysMessageTemplate), typeof(SysMessageTemplateAction), typeof(SysMessageSubscription), typeof(SysMessageSubscriptionTarget), typeof(SysMessage), typeof(SysMessageLog), typeof(SysMessageChannel) })
+            foreach (var incrementalEntity in new[] { typeof(SysUserGridPref), typeof(SysGridDefault), typeof(SysUserQueryPref), typeof(ApiAccessLog), typeof(SysOperationLog), typeof(SysBranding), typeof(SysImportConfig), typeof(SysImportConfigField), typeof(SysTenant), typeof(SysMenu), typeof(PlatMenu), typeof(SysApp), typeof(SysApiToken), typeof(SysOnline), typeof(SysDbConnection), typeof(SysReportDataset), typeof(SysReport), typeof(SysReportSubscription), typeof(SysReportSubscriptionLog), typeof(SysReportFavorite), typeof(SysReportComponent), typeof(SysReportShare), typeof(SysOutbox), typeof(SysMqInbox), typeof(SysJob), typeof(SysJobLog), typeof(SysPrintTemplate), typeof(SysPrintTask), typeof(SysPrintLog), typeof(SysMessageTemplate), typeof(SysMessageTemplateAction), typeof(SysMessageSubscription), typeof(SysMessageSubscriptionTarget), typeof(SysMessage), typeof(SysMessageLog), typeof(SysMessageChannel), typeof(PlatMaterialIndustry), typeof(PlatMaterialCategory), typeof(PlatMaterial), typeof(PlatMaterialAttr), typeof(PlatMaterialAttrValue), typeof(SysUserSetting), typeof(SysAppRelease) })
             {
                 try
                 {
@@ -72,6 +57,37 @@ namespace BaseCore.DBCore.Method
                 catch (Exception ex)
                 {
                     LogSaveHelper.LogSaveError(ex, $"[降级] 增量建表失败（{incrementalEntity.Name}）");
+                }
+            }
+
+            // 全量建表 + 内置种子（InitDB）：**必须排在增量建表之后、所有「补齐 / 迁移 / 演示账号」之前**。
+            // 2026-11 修的一个连锁问题：顺序反了（原来这段在文件末尾）会让空库首次启动只建出上面那 36 张增量表，
+            // 后面的菜单补齐、字典、品牌、演示账号全部打在半成品库上（一路 42P01 降级：[降级] 初始化演示账号失败、
+            // 字典/品牌为空、平台菜单重复），要等第二次启动「全量建表」跑完才补齐。
+            // 前移之后一次启动就把 58 张表建全、内置种子一次写全。
+            // AInitDB.txt 是「输出目录」级标记，并不跟数据库绑定：换库（改 DBConfig 连接串）、重建库、
+            // 或者消费方首次接入底座时，bin 目录里遗留的旧标记会让全量建表被整体跳过 —— 所以标记命中后
+            // 还要确认目标库里真的有核心表（CoreTablesInitialized），缺就照常补跑一次全量初始化。
+            // 同步执行：启动阶段就把表结构和种子数据准备好（失败由 catch 降级记日志，不阻断启动）。
+            if (DBConfigHelper.InitDB && !(CheckWriteDbInitOK() && CoreTablesInitialized()))
+            {
+                try
+                {
+                    using var initDb = ConnInit.GetDbNew();
+
+                    // 获取所有 .Model 结尾的 DLL 里需要初始化的实体类型（反射扫描）
+                    var listAs = ModelAssemblyLoader.GetModelAssemblies();
+
+                    initDb.InitTablesWithSugarTables(listAs);
+
+                    // 内置种子：默认租户/组织/角色/管理员/菜单/平台菜单/角色授权等（内部按库里是否已有租户幂等跳过）
+                    InitSysData(initDb).GetAwaiter().GetResult();
+
+                    WriteDbInitOK();
+                }
+                catch (Exception ex)
+                {
+                    LogSaveHelper.LogSaveError(ex, "[降级] 初始化数据库表失败");
                 }
             }
 
@@ -406,6 +422,45 @@ namespace BaseCore.DBCore.Method
                 LogSaveHelper.LogSaveError(ex, "[降级] 补齐导入配置「是否导出数据」列失败");
             }
 
+            // 物料主数据新增「物料等级」列（0 未分级 / 1 A 类 / 2 B 类 / 3 C 类，数字枚举）。
+            // InitDB=false 的部署不会走 CodeFirst 补列，缺列时物料列表一 SELECT 就 42703；
+            // 存量行落 0（未分级），语义与「老的物料没有分级」一致。
+            try
+            {
+                using var materialDb = ConnInit.GetDbNew();
+                EnsureIntColumnBackfilled(materialDb, "plat_material", "grade", 0);
+            }
+            catch (Exception ex)
+            {
+                LogSaveHelper.LogSaveError(ex, "[降级] 补齐物料主数据「物料等级」列失败");
+            }
+
+            // 物料分类补「备注」列（可空 varchar(200)）。
+            // 列表页一直有「备注」列、实体却从来没有这个字段，格子里永远是空的；InitDB=false 的部署
+            // 不会走 CodeFirst 补列，缺列时分类列表一 SELECT 就 42703，所以这里单独补一次。
+            try
+            {
+                using var categoryDb = ConnInit.GetDbNew();
+                EnsureNullableVarcharColumn(categoryDb, "plat_material_category", "remark", 200);
+            }
+            catch (Exception ex)
+            {
+                LogSaveHelper.LogSaveError(ex, "[降级] 补齐物料分类「备注」列失败");
+            }
+
+            // 租户新增「所属物料行业」列（可空 varchar(50)，存 PLAT_MATERIAL_INDUSTRY.CODE）。
+            // 用途：租户侧使用公共物料信息时按行业做默认过滤。InitDB=false 的部署不会走 CodeFirst 补列，
+            // 缺列时租户列表一 SELECT 就 42703（登录时 GetByTenantId 也会读整行）。
+            try
+            {
+                using var tenantIndustryDb = ConnInit.GetDbNew();
+                EnsureNullableVarcharColumn(tenantIndustryDb, "sys_tenant", "materialindustrycode", 50);
+            }
+            catch (Exception ex)
+            {
+                LogSaveHelper.LogSaveError(ex, "[降级] 补齐租户「所属物料行业」列失败");
+            }
+
             // 网格偏好新增「显示查询行」开关（可空列，老行按默认显示处理）
             try
             {
@@ -506,9 +561,15 @@ namespace BaseCore.DBCore.Method
                     DBSeedService.EnsurePlatformOpsMenus(menuDb);
                     // 「运维管理」分组建好之后才能挂「文件管理」页签（内部先找 plat_ops）
                     DBSeedService.EnsurePlatformFileMenu(menuDb);
+                    // 同理挂「打印模板」页签（与租户侧 /admin/sys/print 同一套后端）
+                    DBSeedService.EnsurePlatformPrintTemplateMenu(menuDb);
                     // 「基础数据」9 个页签要在下面 EnsurePermissionMenus 之前建出来：平台段的按钮种子
                     // 是按父页签 Code 挂的，父行不存在就整条跳过——新库首次启动就会一份基础数据按钮都没有。
                     DBSeedService.EnsureBaseDataMenus(menuDb);
+                    // 「公共数据」（跨行业物料主数据）一级菜单：物料 / 分类 / 物料属性 / 行业包
+                    DBSeedService.EnsurePublicDataMenus(menuDb);
+                    // 「应用更新」页签：App 更新包管理与版本检查（/admin/plat/apprelease）
+                    DBSeedService.EnsurePlatformAppReleaseMenu(menuDb);
                 }
 
                 // 报表管理页签：租户侧挂「系统管理」、平台侧挂「平台管理」。
@@ -595,6 +656,24 @@ namespace BaseCore.DBCore.Method
                 if (seedDb.DbMaintenance.IsAnyTable("PLAT_MENU", false))
                 {
                     DBSeedService.EnsurePlatformMessageCenterMenus(seedDb);
+
+                    // 平台顶层导航顺序统一校正（消息中心提为顶级、基础数据压到最末）：
+                    // 建菜单的种子只在校验「新建行」时用 OrderNo，老库那几行不会跟着变，所以每次启动纠一次。
+                    DBSeedService.EnsurePlatformTopMenuOrder(seedDb);
+
+                    // 平台页签图标补齐（老库 6 个页签当初种子就没写 Icon，导航只剩文字）。
+                    DBSeedService.EnsurePlatformMenuIcons(seedDb);
+                }
+
+                // 中医药行业物料公共数据：行业包 / 分类树 / 属性定义 / 503 味中药材（见 DBSeedService.TcmMaterials）。
+                // 只补缺、不覆盖已有行——用户在「公共数据」页签里改过的数据不会被下一次启动改回草稿值。
+                try
+                {
+                    DBSeedService.EnsureTcmMaterialSeeds(seedDb);
+                }
+                catch (Exception ex)
+                {
+                    LogSaveHelper.LogSaveError(ex, "[降级] 补种中医药公共物料失败");
                 }
 
                 // 内置角色的授权种子要排在「所有菜单/按钮都建出来」之后：
@@ -692,41 +771,101 @@ namespace BaseCore.DBCore.Method
             {
                 LogSaveHelper.LogSaveError(ex, "[降级] 品牌配置迁移失败（SYS_BRANDING）");
             }
-            // 读取配置文件是否需要初始化DB
-            if (!DBConfigHelper.InitDB)
+            // 收尾补齐（幂等）：模板租户是在上面那批菜单种子之后才建出来的，所以「按租户补齐菜单」的
+            // 那几个种子在空库首启时还轮不到模板租户（也连带漏掉一部分依赖它的按钮），要等第二次启动才补齐。
+            // 这里在全部租户都建好之后再跑一遍 —— 它们都是按 (TenantId, Code) 判重的，重复执行只补缺失行。
+            if (BaseCoreRuntime.SeedEnabled)
             {
-                return;
+                try
+                {
+                    using var lateSeedDb = ConnInit.GetDbNew();
+                    if (lateSeedDb.DbMaintenance.IsAnyTable("SYS_MENU", false))
+                    {
+                        DBSeedService.EnsureImportConfigMenu(lateSeedDb);
+                        DBSeedService.EnsureMessageCenterMenus(lateSeedDb);
+
+                        if (lateSeedDb.DbMaintenance.IsAnyTable("PLAT_MENU", false))
+                        {
+                            DBSeedService.EnsurePlatformFileMenu(lateSeedDb);
+                            // 晚建出来的 PLAT_MENU 同样要补「打印模板」页签
+                            DBSeedService.EnsurePlatformPrintTemplateMenu(lateSeedDb);
+                            DBSeedService.EnsureBaseDataMenus(lateSeedDb);
+                            DBSeedService.EnsurePlatformMessageCenterMenus(lateSeedDb);
+                            // 老库里 PLAT_MENU 晚建出来的场景也要补「应用更新」页签
+                            DBSeedService.EnsurePlatformAppReleaseMenu(lateSeedDb);
+                            // 晚建出来的平台页签同样补图标（与上面首轮调用同一口径，幂等）
+                            DBSeedService.EnsurePlatformMenuIcons(lateSeedDb);
+                        }
+
+                        EnsurePermissionMenus(lateSeedDb);
+
+                        // 角色授权也要在「按钮全部建出来」之后再补一次：上面的授权种子按「现有菜单」授，
+                        // 晚建出来的那一批按钮（导入配置 / 消息中心 / 基础数据）否则要等第二次启动才进得了角色。
+                        if (lateSeedDb.DbMaintenance.IsAnyTable("PLAT_ROLE_PERMISSION", false))
+                        {
+                            DBSeedService.EnsurePlatformRolePermissions(lateSeedDb);
+                        }
+
+                        if (lateSeedDb.DbMaintenance.IsAnyTable("SYS_ROLE_PERMISSION", false))
+                        {
+                            DBSeedService.EnsureAllTenantGuestPermissions(lateSeedDb, 1);
+                            TenantInitService.EnsureTenantAdminMenus(lateSeedDb);
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    LogSaveHelper.LogSaveError(ex, "[降级] 收尾补齐菜单种子失败");
+                }
             }
 
-            // 检查是否已经初始化过一次，如果已经初始化过一次，可以选择跳过或者记录日志，避免重复初始化导致性能问题或者数据损坏
-            if (CheckWriteDbInitOK())
-            {
-                return;
-            }
-
-            // 同步执行初始化：启动阶段就把表结构和种子数据准备好。
-            // 原实现用 Task.Run + Task.Delay(1000) 在后台跑：首个请求可能在表还没建好时就打进来，
-            // 且失败后只会写文件日志、不生成 AInitDB.txt，下次启动又重复执行一遍。
+            // 品牌配置出厂值：SYS_BRANDING 空表时补上平台 / 默认租户 / 模板租户三行。
+            // 老库当年是从 PLAT_CONFIG / SYS_CONFIG 的 ui.* 键值行迁过来的（MigrateBranding），
+            // 新库没有那些旧行，不补就是空表 —— 平台配置页打开一片空白，界面只能落到代码里的兜底值。
             try
             {
-                // 获取 SqlSugarClient 实例
-                using var db = ConnInit.GetDbNew();
-
-                // 获取所有 .Model结尾的DLL 所有需要初始化的实体类型，可以通过反射获取程序集中的所有类，或者手动指定需要初始化的实体类型列表
-                var listAs = ModelAssemblyLoader.GetModelAssemblies();
-
-                db.InitTablesWithSugarTables(listAs);
-
-                // 初始化表数据，可以在这里创建系统数据库或者执行一些系统级别的初始化操作，例如创建默认的管理员账号、初始化权限数据等
-                // 启动期必须同步：种子数据写完才算启动完成（失败由外层 catch 降级记日志，不阻断启动）
-                InitSysData(db).GetAwaiter().GetResult();
-
-                WriteDbInitOK();
+                using var brandSeedDb = ConnInit.GetDbNew();
+                EnsureBrandingSeeds(brandSeedDb);
             }
             catch (Exception ex)
             {
-                // 写文件日志（不再静默吞掉异常，方便排查初始化失败原因）
-                LogSaveHelper.LogSaveError(ex, "[降级] 初始化数据库表失败");
+                LogSaveHelper.LogSaveError(ex, "[降级] 写入品牌配置出厂值失败（SYS_BRANDING）");
+            }
+
+            // 平台菜单按编码去重：空库首次启动时「运维管理」等分组会被建两次 ——
+            // DBSeedService.EnsurePlatformOpsMenus 先按编码建一批，随后 InitSysData 里的历史硬编码 Id 种子
+            // （InitPlatMenu）又盲插一份，同一个 code 在 PLATFORM 下就有两行：导航重复、
+            // 角色授权弹窗勾了一处另一处不生效、按钮显隐按错行判断。这里幂等合并
+            // （子行改挂 + 角色授权改挂 + 多余行软删），老库也会在下次启动自动收敛。
+            try
+            {
+                using var dedupeDb = ConnInit.GetDbNew();
+                if (dedupeDb.DbMaintenance.IsAnyTable("PLAT_MENU", false))
+                {
+                    MergeDuplicatePlatformMenus(dedupeDb);
+                }
+            }
+            catch (Exception ex)
+            {
+                LogSaveHelper.LogSaveError(ex, "[降级] 合并重复平台菜单失败");
+            }
+
+            // 演示账号：独立开关（Security:InitDemoAccounts），与建表/种子数据解耦，
+            // 便于在已有数据的库上单独补齐账号；默认关闭，生产环境请勿开启。
+            // 必须排在「全量建表 + 内置种子」之后：空库首启时 SYS_TENANT / SYS_ROLE 还不存在，
+            // 放在前面会整段失败（以前就是先失败、要等第二次启动才种出 tenantadmin/platadmin）。
+            if (AppSettingsConfigHelper.InitDemoAccounts)
+            {
+                try
+                {
+                    using var demoDb = ConnInit.GetDbNew();
+                    // 启动期必须同步：这里是宿主启动流程（没有 async 上下文），失败只降级记日志
+                    InitDemoAccounts(demoDb).GetAwaiter().GetResult();
+                }
+                catch (Exception ex)
+                {
+                    LogSaveHelper.LogSaveError(ex, "[降级] 初始化演示账号失败");
+                }
             }
         }
 
@@ -835,7 +974,7 @@ namespace BaseCore.DBCore.Method
             {
                 Id = 1,
                 Code = DefOrg,
-                Name = "默认家族",
+                Name = "默认租户",
                 RegionCode = "513134",
                 AddRess = "广东省",
                 DbConnectionString = string.Empty,
@@ -843,7 +982,7 @@ namespace BaseCore.DBCore.Method
                 CreatedId = 1,
                 OrgId = 0,
                 TenantId = DefOrg,
-                Remark = "默认家族",
+                Remark = "默认租户",
                 Status = SysTenantEnum.Enabled,
             };
 
@@ -1831,11 +1970,20 @@ namespace BaseCore.DBCore.Method
             // 报表工作台（BaseCore.ReportHost）：报表/看板列表、设计向导、画布设计，独立部署、由菜单嵌进来。
             seeded += SeedReportHostApp(db, tenantCodes);
 
-            // 存量行补「主页路径」：种子只补「缺的应用」，而老库里 jobhost / printhost 两行早就存在。
-            // 登录页带应用编码直进要靠它当落点，空着就只能停在站点根（/ 是登录页，看起来像没进去）。
-            BackfillAppHomePath(db, DBSeedService.JobHostAppCode, JobHostHomePath);
-            BackfillAppHomePath(db, DBSeedService.PrintHostAppCode, PrintHostHomePath);
-            BackfillAppHomePath(db, DBSeedService.ReportHostAppCode, ReportHostHomePath);
+            // 文件服务的对象存储（MinIO）：没有菜单挂在它下面，只是把访问地址放进「应用配置」页面；
+            // 文件服务读地址时库优先、appsettings 的 FileStorage:Minio:Endpoint 兜底。
+            seeded += SeedMinioApp(db, tenantCodes);
+
+            // 存量行的「应用地址 + 主页路径」按当前配置回填：种子只补「缺的应用」，而老库里这三个应用早就存在。
+            // 以前只补空 HomePath、从不更新 Url，于是改了 *Host:PublicUrl（换域名、换端口、挂到 IIS 子应用）
+            // 之后菜单和免登录桥仍旧用旧地址，公网用户点进去打不开 —— 用户报的就是这个。
+            // 这三行是「配置派生」的系统行，不是用户数据，所以每次启动都按配置对齐（MinIO 那行相反：以页面为准）。
+            BackfillSideHostApp(db, DBSeedService.JobHostAppCode,
+                SideHostPaths.PublicBase(App.Configuration, SideHostPaths.JobSection, SideHostPaths.Job, SideHostPaths.JobDefaultOrigin), JobHostHomePath);
+            BackfillSideHostApp(db, DBSeedService.PrintHostAppCode,
+                SideHostPaths.PublicBase(App.Configuration, SideHostPaths.PrintSection, SideHostPaths.Print, SideHostPaths.PrintDefaultOrigin), PrintHostHomePath);
+            BackfillSideHostApp(db, DBSeedService.ReportHostAppCode,
+                SideHostPaths.PublicBase(App.Configuration, SideHostPaths.ReportSection, SideHostPaths.Report, SideHostPaths.ReportDefaultOrigin), ReportHostHomePath);
 
             return seeded;
         }
@@ -1846,9 +1994,10 @@ namespace BaseCore.DBCore.Method
         private const string JobHostHomePath = "/jobs";
 
         /// <summary>
-        /// 打印服务的主页路径（写进 <c>SYS_APP.HOMEPATH</c>）：PrintHost 的 /print 打印模板页。
+        /// 打印服务的主页路径（写进 <c>SYS_APP.HOMEPATH</c>）：PrintHost 的模板列表页。
+        /// 注意不是 <c>/print</c>：应用地址本身已经带固定段 <c>/print</c>，最终地址是 <c>/print/list</c>。
         /// </summary>
-        private const string PrintHostHomePath = "/print";
+        private const string PrintHostHomePath = "/list";
 
         /// <summary>
         /// 报表工作台的主页路径（写进 <c>SYS_APP.HOMEPATH</c>）：ReportHost 的站点根就是「报表与看板」列表。
@@ -1856,40 +2005,71 @@ namespace BaseCore.DBCore.Method
         private const string ReportHostHomePath = "/";
 
         /// <summary>
-        /// 幂等补应用的「主页路径」：只给空着的行写入，用户自己改过的值不覆盖。
+        /// 幂等对齐三个边车应用的「应用地址 + 主页路径」。
         /// </summary>
-        private static void BackfillAppHomePath(ISqlSugarClient db, string code, string homePath)
+        /// <remarks>
+        /// 与应用有关的地址是**配置派生**的：<c>PublicUrl</c> 只表示对外 origin（可带固定段，见 SideHostPaths），
+        /// 主页路径是服务内部路由。改配置后老行必须跟着变，否则菜单/免登录桥还拿旧地址。
+        /// 只动未删除的行；用户手工改过同一行的值也会被配置覆盖，这是刻意的（否则改域名永远不生效）。
+        /// </remarks>
+        private static void BackfillSideHostApp(ISqlSugarClient db, string code, string baseUrl, string homePath)
         {
             var rows = db.Queryable<SysApp>()
                 .IgnoreAllFilters()
-                .Where(x => !x.IsDeleted && x.Code == code && (x.HomePath == null || x.HomePath == string.Empty))
+                .Where(x => !x.IsDeleted && x.Code == code)
                 .ToList();
 
             foreach (var row in rows)
             {
+                // 不降级：本机回环地址（演示实例 5199 那种配置）不覆盖已经配好的对外地址。
+                // 演示实例与 IIS 部署可能连同一个库，两边各按自己的 PublicUrl 回填就会互相刷地址：
+                // 公网域名 → 127.0.0.1 → 公网域名…… 菜单点进去忽好忽坏。
+                var targetUrl = IsLoopbackUrl(baseUrl) && !IsLoopbackUrl(row.Url) ? row.Url : baseUrl;
+
+                if (string.Equals(row.Url, targetUrl, StringComparison.Ordinal)
+                    && string.Equals(row.HomePath, homePath, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
                 db.Updateable<SysApp>()
-                  .SetColumns(x => new SysApp { HomePath = homePath })
+                  .SetColumns(x => new SysApp { Url = targetUrl, HomePath = homePath })
                   .Where(x => x.Id == row.Id)
                   .ExecuteCommand();
             }
         }
 
         /// <summary>
+        /// 地址是不是「本机」：空地址、localhost、127.0.0.0/8、::1 都算。
+        /// 只用来判断回填是不是在降级，解析不出来按本机处理（宁可不动库里的对外地址）。
+        /// </summary>
+        private static bool IsLoopbackUrl(string? url)
+        {
+            if (string.IsNullOrWhiteSpace(url))
+            {
+                return true;
+            }
+
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
+            {
+                return true;
+            }
+
+            return uri.IsLoopback
+                || string.Equals(uri.Host, "localhost", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
         /// 幂等补「定时任务服务」应用（每个租户一行 + PLATFORM 一行）。
         /// </summary>
         /// <remarks>
-        /// 地址取 <c>JobHost:PublicUrl</c>（默认 <c>http://127.0.0.1:5299</c>）：后台承载页会用这个地址的
-        /// scheme://host:port 校验票据来源，所以部署到别的机器/端口时必须改配置或者改这里的值。
+        /// 地址取 <c>JobHost:PublicUrl</c> 补上固定段 <c>/job</c>（默认 <c>http://127.0.0.1:5299/job</c>）：
+        /// 后台承载页拼菜单路由时是「应用地址 + 菜单 Path」，所以这里存的是**带段的应用基址**，
+        /// 菜单里写的 <c>/jobs</c> 才是服务内部路由。
         /// </remarks>
         private static int SeedJobHostApp(ISqlSugarClient db, List<string> tenantCodes)
         {
-            var url = (App.Configuration["JobHost:PublicUrl"] ?? string.Empty).Trim();
-            if (url.Length == 0)
-            {
-                url = "http://127.0.0.1:5299";
-            }
-
-            url = url.TrimEnd('/');
+            var url = SideHostPaths.PublicBase(App.Configuration, SideHostPaths.JobSection, SideHostPaths.Job, SideHostPaths.JobDefaultOrigin);
 
             var existing = db.Queryable<SysApp>()
                 .IgnoreAllFilters()
@@ -1936,18 +2116,11 @@ namespace BaseCore.DBCore.Method
         /// 幂等补「打印服务」应用（每个租户一行 + PLATFORM 一行）。
         /// </summary>
         /// <remarks>
-        /// 地址取 <c>PrintHost:PublicUrl</c>（默认 <c>http://127.0.0.1:5399</c>）。票据的 TargetOrigin 校验
-        /// 用的就是这个地址的 scheme://host:port，换端口时配置与菜单要一起改。
+        /// 地址取 <c>PrintHost:PublicUrl</c> 补上固定段 <c>/print</c>（默认 <c>http://127.0.0.1:5399/print</c>）。
         /// </remarks>
         private static int SeedPrintHostApp(ISqlSugarClient db, List<string> tenantCodes)
         {
-            var url = (App.Configuration["PrintHost:PublicUrl"] ?? string.Empty).Trim();
-            if (url.Length == 0)
-            {
-                url = "http://127.0.0.1:5399";
-            }
-
-            url = url.TrimEnd('/');
+            var url = SideHostPaths.PublicBase(App.Configuration, SideHostPaths.PrintSection, SideHostPaths.Print, SideHostPaths.PrintDefaultOrigin);
 
             var existing = db.Queryable<SysApp>()
                 .IgnoreAllFilters()
@@ -1997,19 +2170,13 @@ namespace BaseCore.DBCore.Method
         /// 幂等补「报表工作台」应用（每个租户一行 + PLATFORM 一行）。
         /// </summary>
         /// <remarks>
-        /// 地址取 <c>ReportHost:PublicUrl</c>（默认 <c>http://127.0.0.1:5499</c>）。
+        /// 地址取 <c>ReportHost:PublicUrl</c> 补上固定段 <c>/report</c>（默认 <c>http://127.0.0.1:5499/report</c>）。
         /// 后台报表页用这个地址打开「设计 / 新建 / 运行」，登录页带 <c>?app=reporthost</c>
-        /// 走免登录桥也是按它拼目标地址，换端口时配置与这里的值要一起改。
+        /// 走免登录桥也是按它拼目标地址（工作台内部路由由 app.js 自己归一到 <c>/report/reports</c>）。
         /// </remarks>
         private static int SeedReportHostApp(ISqlSugarClient db, List<string> tenantCodes)
         {
-            var url = (App.Configuration["ReportHost:PublicUrl"] ?? string.Empty).Trim();
-            if (url.Length == 0)
-            {
-                url = "http://127.0.0.1:5499";
-            }
-
-            url = url.TrimEnd('/');
+            var url = SideHostPaths.PublicBase(App.Configuration, SideHostPaths.ReportSection, SideHostPaths.Report, SideHostPaths.ReportDefaultOrigin);
 
             var existing = db.Queryable<SysApp>()
                 .IgnoreAllFilters()
@@ -2038,6 +2205,66 @@ namespace BaseCore.DBCore.Method
                     HomePath = ReportHostHomePath,
                     IsDefault = false,
                     Description = "独立报表服务（BaseCore.ReportHost）：报表/看板列表、设计向导、画布设计与运行预览",
+                    IsDeleted = false,
+                    IsEnabled = true,
+                    TenantId = tenantCode,
+                    OrgId = 0,
+                    CreatedId = 1,
+                    CreatedTime = DateTime.Now
+                }).ExecuteCommand();
+
+                seeded++;
+            }
+
+            return seeded;
+        }
+
+        /// <summary>
+        /// 幂等补「对象存储（MinIO）」应用（每个租户一行 + PLATFORM 一行）。
+        /// </summary>
+        /// <remarks>
+        /// 没有菜单挂在这个编码下面：它存在只是为了把 MinIO 的访问地址放进后台「应用配置」页面，
+        /// 让运维改地址不用登服务器。文件服务按 <c>SYS_APP.Code = minio</c> 取地址（库优先），
+        /// 库里没有这一行/被停用/删掉时才回落 <c>FileStorage:Minio:Endpoint</c>（见 MinioEndpointResolver）。
+        /// 注意只插不更新：这一行建出来以后就以页面上的值为准，别让它每次启动覆盖用户改过的地址。
+        /// </remarks>
+        private static int SeedMinioApp(ISqlSugarClient db, List<string> tenantCodes)
+        {
+            var url = (App.Configuration["FileStorage:Minio:Endpoint"] ?? string.Empty).Trim();
+            if (url.Length == 0)
+            {
+                url = "http://127.0.0.1:9000";
+            }
+
+            url = url.TrimEnd('/');
+
+            var existing = db.Queryable<SysApp>()
+                .IgnoreAllFilters()
+                .Where(x => !x.IsDeleted && x.Code == DBSeedService.MinioAppCode)
+                .Select(x => x.TenantId)
+                .ToList()
+                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .Select(x => x!)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            var seeded = 0;
+            foreach (var tenantCode in tenantCodes)
+            {
+                if (existing.Contains(tenantCode))
+                {
+                    continue;
+                }
+
+                db.Insertable(new SysApp
+                {
+                    Id = YitIdHelper.NextId(),
+                    Code = DBSeedService.MinioAppCode,
+                    Name = "MinIO 对象存储",
+                    AppType = SysAppTypeEnum.External,
+                    Url = url,
+                    HomePath = null,
+                    IsDefault = false,
+                    Description = "文件服务的对象存储（S3 兼容）：只在服务端读写，文件下载走本站点 /api/file/stream；改地址等于改 FileStorage:Minio:Endpoint",
                     IsDeleted = false,
                     IsEnabled = true,
                     TenantId = tenantCode,
@@ -2135,13 +2362,13 @@ namespace BaseCore.DBCore.Method
                 CreatedId = 1, TenantId = "PLATFORM", OrgId = 0 });
 
             menus.Add(new PlatMenu { Id = 1011, MstId = 1010, Code = "plat_tenant_list", Name = "租户列表", Type = SysMenuEnum.Tab,
-                Path = "/plat/tenant", IsVisible = true, OrderNo = 1,
+                Path = "/plat/tenant", Icon = "fa-solid fa-list", IsVisible = true, OrderNo = 1,
                 CreatedId = 1, TenantId = "PLATFORM", OrgId = 0 });
             // 列表页只管新建 + 生命周期（禁用 / 启用 / 改有效期）；审核通过 / 驳回 在「租户审核」页签下
             menus.AddRange(CreatePlatButtons(1011, "plat_tenant", new[] { "查询", "新增", "禁用", "启用", "有效期" }));
 
             menus.Add(new PlatMenu { Id = 1012, MstId = 1010, Code = "plat_tenant_audit", Name = "租户审核", Type = SysMenuEnum.Tab,
-                Path = "/plat/tenant-audit", IsVisible = true, OrderNo = 2,
+                Path = "/plat/tenant-audit", Icon = "fa-solid fa-user-check", IsVisible = true, OrderNo = 2,
                 CreatedId = 1, TenantId = "PLATFORM", OrgId = 0 });
             // 审核页只做审核：通过 / 驳回
             menus.AddRange(CreatePlatButtons(1012, "plat_tenant", new[] { "审核", "驳回" }));
@@ -2152,22 +2379,22 @@ namespace BaseCore.DBCore.Method
                 CreatedId = 1, TenantId = "PLATFORM", OrgId = 0 });
 
             menus.Add(new PlatMenu { Id = 1021, MstId = 1020, Code = "plat_admin", Name = "管理员管理", Type = SysMenuEnum.Tab,
-                Path = "/plat/admin", IsVisible = true, OrderNo = 1,
+                Path = "/plat/admin", Icon = "fa-solid fa-user", IsVisible = true, OrderNo = 1,
                 CreatedId = 1, TenantId = "PLATFORM", OrgId = 0 });
             menus.AddRange(CreatePlatButtons(1021, "plat_user", new[] { "查询", "新增", "修改", "删除", "分配角色" }));
 
             menus.Add(new PlatMenu { Id = 1022, MstId = 1020, Code = "plat_role", Name = "平台角色", Type = SysMenuEnum.Tab,
-                Path = "/plat/role", IsVisible = true, OrderNo = 2,
+                Path = "/plat/role", Icon = "fa-solid fa-users", IsVisible = true, OrderNo = 2,
                 CreatedId = 1, TenantId = "PLATFORM", OrgId = 0 });
             menus.AddRange(CreatePlatButtons(1022, "plat_role", new[] { "查询", "新增", "修改", "删除" }));
 
             menus.Add(new PlatMenu { Id = 1023, MstId = 1020, Code = "plat_menu", Name = "平台菜单", Type = SysMenuEnum.Tab,
-                Path = "/plat/menu", IsVisible = true, OrderNo = 3,
+                Path = "/plat/menu", Icon = "fa-solid fa-sitemap", IsVisible = true, OrderNo = 3,
                 CreatedId = 1, TenantId = "PLATFORM", OrgId = 0 });
             menus.AddRange(CreatePlatButtons(1023, "plat_menu", new[] { "查询", "新增", "修改", "删除" }));
 
             menus.Add(new PlatMenu { Id = 1024, MstId = 1020, Code = "plat_config", Name = "平台配置", Type = SysMenuEnum.Tab,
-                Path = "/plat/config", IsVisible = true, OrderNo = 4,
+                Path = "/plat/config", Icon = "fa-solid fa-sliders", IsVisible = true, OrderNo = 4,
                 CreatedId = 1, TenantId = "PLATFORM", OrgId = 0 });
             menus.AddRange(CreatePlatButtons(1024, "plat_config", new[] { "查询", "新增", "修改", "删除" }));
 
@@ -2237,6 +2464,13 @@ namespace BaseCore.DBCore.Method
                 Path = "/plat/file", Icon = "fa-regular fa-folder-open", IsVisible = true, OrderNo = 5,
                 CreatedId = 1, TenantId = "PLATFORM", OrgId = 0 });
             menus.AddRange(CreatePlatButtons(1035, "file", new[] { "查询", "上传", "删除" }));
+
+            // 打印模板：与租户侧 /admin/sys/print 同一套后端（SysPrintTemplate 控制器 + SYS_PRINT_TEMPLATE），
+            // 平台权限码同样用 sys_print_template:*；页面在 /admin/plat/ops/print，多一个「归属」列。
+            menus.Add(new PlatMenu { Id = 1036, MstId = 1030, Code = "plat_ops_print", Name = "打印模板", Type = SysMenuEnum.Tab,
+                Path = "/plat/ops/print", Icon = "fa-solid fa-file-lines", IsVisible = true, OrderNo = 6,
+                CreatedId = 1, TenantId = "PLATFORM", OrgId = 0 });
+            menus.AddRange(CreatePlatButtons(1036, "sys_print_template", new[] { "查询", "新增", "修改", "删除" }));
 
             return menus;
         }

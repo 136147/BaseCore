@@ -1,4 +1,6 @@
 using Maomi.MQ;
+using Maomi.MQ.Consumer;
+using Maomi.MQ.Filters;
 using Maomi.MQ.Models;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.Configuration;
@@ -6,6 +8,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using BaseCore.Core.Logging.SystemLog;
+using BaseCore.Core.Ex;
 using BaseCore.Messaging.Domain;
 
 namespace BaseCore.Messaging;
@@ -14,9 +17,12 @@ namespace BaseCore.Messaging;
 /// 消息模块装配入口：注册 Maomi.MQ（RabbitMQ）、发件箱写入/派发、消费幂等屏障、运维控制器权限码。
 /// </summary>
 /// <remarks>
-/// <para>宿主只需一行：<c>builder.Services.AddBaseCoreMessaging();</c>（放在 <c>AddCustomInit()</c> 之后即可，
-/// 它不依赖 Furion 静态 App，读的是 <see cref="IConfiguration"/>）。</para>
-/// <para>配置节 <c>Messaging</c>：<c>Enabled=false</c>（默认）时什么都不注册，
+/// <para>宿主通常<b>不用</b>调这个方法：基础框架的 <c>AddCustomInit()</c> / <c>AddBaseCore()</c> 会通过
+/// <see cref="MessagingModule"/>（<c>IBaseCoreModule</c>）自动装配本模块，所以消息中心的页面接口
+/// 不会因为宿主漏写一行而炸成 “Unable to resolve service for type 'IMessageInboxService'”。</para>
+/// <para>保留公开入口是为了「只想装消息模块」或代码级覆盖配置（<paramref name="configure"/>）的场景；
+/// 它与自动装配共用同一个幂等标记，重复调用只生效一次。</para>
+/// <para>配置节 <c>Messaging</c>：<c>Enabled=false</c>（默认）时只登记消息中心服务、不连 RabbitMQ，
 /// 没装 RabbitMQ 的环境照样能启动；打开后连接失败会在后台重连并打日志，不会拖垮 HTTP 服务。</para>
 /// </remarks>
 public static class MessagingServiceCollectionExtensions
@@ -28,9 +34,29 @@ public static class MessagingServiceCollectionExtensions
     {
         ArgumentNullException.ThrowIfNull(builder);
 
+        // 幂等：框架自动装配（MessagingModule）与宿主显式调用可能同时发生，只生效一次，
+        // 否则 OutboxDispatcher / MessageDeadLetterPublisher 等后台服务会被注册两遍、跑两份。
+        if (builder.Services.IsBaseCoreModuleRegistered(MessagingModule.ModuleName))
+        {
+            return builder;
+        }
+
+        builder.Services.MarkBaseCoreModuleRegistered(MessagingModule.ModuleName);
+
         var options = new MessagingOptions();
         builder.Configuration.GetSection(MessagingOptions.SectionName).Bind(options);
         configure?.Invoke(options);
+
+        // 多套部署共用同一个 RabbitMQ 时必须隔离（详见 MqNaming 的注释）：
+        // 优先级是 Messaging:Namespace → 顶层 AppCode（共用 Redis 时本来就要求每套部署不同）→ Messaging:AppName。
+        var appCode = builder.Configuration["AppCode"];
+        var namespacePrefix = !string.IsNullOrWhiteSpace(options.Namespace)
+            ? options.Namespace
+            : string.IsNullOrWhiteSpace(appCode) ? options.AppName : appCode;
+        MqNaming.Initialize(namespacePrefix);
+
+        // 关闭 MQ 的部署也要给出提示：没有名字空间时两套部署共用 broker 会互相抢队列。
+        Console.WriteLine($"[BaseCore] 消息队列名字空间：{MqNaming.Prefix}（空 = 不加前缀；队列/交换机/路由键都将带上它）");
 
         // 消息中心的 CRUD/查询服务不依赖 RabbitMQ，无论 Enabled 与否都要注册：
         // 关掉 MQ 时后台页面仍要能维护模板/订阅/渠道配置、看历史发送日志，发送入口换成「明确报错」的占位实现。
@@ -49,6 +75,9 @@ public static class MessagingServiceCollectionExtensions
         builder.Services.AddSingleton(options);
 
         // Maomi.MQ：扫描本模块程序集里的 [Consumer] 类型（演示消费者在这里被注册）。
+        // 显式传入类型过滤器（而不是用框架默认的两个）是为了挂一个消费者拦截器：
+        // 在队列声明/消费启动之前把队列名、绑定交换机、路由键、死信一起加上名字空间前缀，
+        // 这样同机的另一套部署不会和本部署抢同一条队列（原因见 MqNaming）。
         builder.Services.AddMaomiMQ(
             mq =>
             {
@@ -64,7 +93,8 @@ public static class MessagingServiceCollectionExtensions
                     factory.VirtualHost = options.VirtualHost;
                 };
             },
-            new[] { typeof(MqDemoConsumer).Assembly });
+            new[] { typeof(MqDemoConsumer).Assembly },
+            new ITypeFilter[] { new ConsumerTypeFilter(ApplyNamespace), new EventBusTypeFilter() });
 
         // 发件箱（写 + 派发）与消费幂等屏障。
         builder.Services.AddScoped<IOutboxPublisher, OutboxPublisher>();
@@ -102,6 +132,29 @@ public static class MessagingServiceCollectionExtensions
 
         Console.WriteLine($"[BaseCore] 消息模块已启用：RabbitMQ {options.HostName}:{options.Port}{options.VirtualHost}，应用 {options.AppName}（WorkId={options.WorkId}）");
         return builder;
+    }
+
+    /// <summary>
+    /// 消费者拦截器：把队列、绑定交换机、路由键、死信配置统一加上名字空间前缀。
+    /// </summary>
+    /// <remarks>
+    /// <para>必须在「声明队列/启动消费」之前改，不能事后改队列参数：队列的 <c>x-*</c> 参数在首次声明时就固定，
+    /// 事后补会 <c>PRECONDITION_FAILED</c> 并且消费端起不来；换一个队列名则没有任何副作用。</para>
+    /// <para>死信交换机的空字符串是「RabbitMQ 默认交换机」，要原样保留；
+    /// 死信路由键默认等于死信队列名，所以两者一起改才不会投错地方。</para>
+    /// </remarks>
+    private static (bool Register, IConsumerOptions Options) ApplyNamespace(IConsumerOptions consumerOptions, Type consumerType)
+    {
+        var option = new ConsumerOptions();
+        option.CopyFrom(consumerOptions);
+
+        option.Queue = MqNaming.Name(option.Queue);
+        option.BindExchange = string.IsNullOrEmpty(option.BindExchange) ? option.BindExchange : MqNaming.Exchange(option.BindExchange);
+        option.RoutingKey = string.IsNullOrEmpty(option.RoutingKey) ? option.RoutingKey : MqNaming.RoutingKey(option.RoutingKey);
+        option.DeadExchange = string.IsNullOrEmpty(option.DeadExchange) ? option.DeadExchange : MqNaming.Exchange(option.DeadExchange);
+        option.DeadRoutingKey = string.IsNullOrEmpty(option.DeadRoutingKey) ? option.DeadRoutingKey : MqNaming.RoutingKey(option.DeadRoutingKey);
+
+        return (true, option);
     }
 
     /// <summary>

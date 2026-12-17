@@ -18,7 +18,7 @@
 (function () {
     'use strict';
 
-    var SESSION_URL = '/api/session';
+    var SESSION_URL = 'api/session';
     var READY_INTERVAL = 600;
     var READY_TIMEOUT = 20000;
 
@@ -132,7 +132,7 @@
             }
             var message = (result.data && (result.data.message || result.data.error)) || '登录状态已失效，请重新登录';
             if (!embedded()) {
-                window.location.href = '/login';
+                window.location.href = 'login';
                 return;
             }
             notify('登录授权失败：' + message);
@@ -140,7 +140,7 @@
         }).catch(function () {
             exchanging = false;
             if (!embedded()) {
-                window.location.href = '/login';
+                window.location.href = 'login';
             }
         });
     }
@@ -200,7 +200,7 @@
                 startReady();
                 return;
             }
-            window.location.href = '/login';
+            window.location.href = 'login';
         }
     };
 

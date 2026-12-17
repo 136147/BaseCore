@@ -132,9 +132,12 @@ public sealed class MessageDeadLetterPublisher : BackgroundService, IMessageDead
                 Timestamp = new AmqpTimestamp(DateTimeOffset.Now.ToUnixTimeSeconds())
             };
 
+            // 死信队列名过名字空间（与消费者注册时的前缀一致），否则会投到别的部署那条队列上。
+            var deadLetterQueue = MqNaming.Name(queue);
+
             await channel.BasicPublishAsync(
                 exchange: string.Empty,
-                routingKey: queue,
+                routingKey: deadLetterQueue,
                 mandatory: true,
                 basicProperties: properties,
                 body: body,

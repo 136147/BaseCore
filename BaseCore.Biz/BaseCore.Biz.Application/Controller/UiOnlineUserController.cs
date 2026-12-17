@@ -1,4 +1,4 @@
-﻿using BaseCore.DBCore.Model;
+using BaseCore.DBCore.Model;
 using BaseCore.DBCore.ViewModel;
 using Furion.FriendlyException;
 using Microsoft.Extensions.DependencyInjection;
@@ -197,7 +197,8 @@ namespace BaseCore.Biz.Application.Controller
             var probe = Provider.GetService<IUiOnlineSessionProbe>();
             if (probe is not null && filtered.Count > 0)
             {
-                var aliveFlags = await Task.WhenAll(filtered.Select(x => IsRowAliveAsync(probe, x.UiSessionId, x.DeviceId)));
+                // 判活顺序：界面会话 → 设备索引 → 登录缓存（见 IsRowAliveByCacheAsync 的说明）。
+                var aliveFlags = await Task.WhenAll(filtered.Select(x => IsRowAliveByCacheAsync(probe, x)));
                 var deadIds = new List<decimal>();
                 for (var i = 0; i < filtered.Count; i++)
                 {
@@ -415,6 +416,35 @@ namespace BaseCore.Biz.Application.Controller
             }
 
             return await probe.IsDeviceActiveAsync(deviceId);
+        }
+
+        /// <summary>
+        /// 判活（带登录缓存兜底）：界面会话 / 设备索引都判不了时，按登录缓存是否还在来判。
+        /// </summary>
+        /// <remarks>
+        /// 手机 App 与外部接口客户端也会上报 <c>deviceid</c>（设备单点登录要用），但它们从不写
+        /// <c>UiSession:</c> / <c>UiDevice:</c>，于是 <see cref="IsRowAliveAsync"/> 对这类行永远返回
+        /// <c>null</c>（无法判定 → 保留），退出登录之后那一行就一直挂在在线列表里。
+        /// 登录缓存（<c>LoginCache:{租户}:{用户}:{设备类型}:{会话}</c>）就是令牌本身的生命周期：
+        /// 登出、被挤下线、空闲超时、Redis 键过期，缓存都会没；缓存没了就不用再等它自己过期。
+        /// 反过来缓存还在就绝不判死——App 被强杀后令牌依然有效，用户重开就还是同一个人在线。
+        /// </remarks>
+        private async Task<bool?> IsRowAliveByCacheAsync(IUiOnlineSessionProbe probe, UiOnlineUserOutDto row)
+        {
+            var bySession = await IsRowAliveAsync(probe, row.UiSessionId, row.DeviceId);
+            if (bySession is not null)
+            {
+                return bySession;
+            }
+
+            // 租户/用户/会话段缺一就拼不出登录缓存键：判不了，保留这一行（与从前一致）
+            if (string.IsNullOrWhiteSpace(row.TenantId) || (row.UserId ?? 0) <= 0 || string.IsNullOrWhiteSpace(row.SessionId))
+            {
+                return null;
+            }
+
+            var expireAt = LoginCacheService.GetSessionExpireAt(row.TenantId!, row.UserId!.Value, row.DeviceType, row.SessionId);
+            return expireAt is not null;
         }
 
         /// <summary>
@@ -644,13 +674,19 @@ namespace BaseCore.Biz.Application.Controller
                     return await probe.GetSessionExpireAtBySessionIdAsync(row.UiSessionId);
                 }
 
-                // 老数据没有界面会话 id：才回落到设备索引。
-                // 有设备指纹 = 浏览器界面登录：过期时间只认 UiSession 的滑动 TTL。
-                // 会话已经没了（空闲超时/被踢/Redis 重建）就返回空，界面显示“—”，
-                // 不要回落到登录缓存——那是 7 天的令牌生命周期，显示成“7 天后过期”会让人以为还活着。
+                // 老数据没有界面会话 id：才回落到设备索引（浏览器界面登录的 UiSession 滑动 TTL）。
+                // 注意：设备索引命中不了有两种情况，必须分开处理——
+                //   ① 界面会话已经没了（空闲超时/被踢/Redis 重建）：下面回落到登录缓存通常也是空的，显示“—”；
+                //   ② 压根不是界面登录：手机 App / 外部系统现在也会上报 DeviceId（设备单点登录要用），
+                //      但它们从来不写 UiSession 与 UiDevice，设备索引永远是空 —— 以前这里直接 return null，
+                //      结果这类在线行的「过期时间 / 剩余时长」永远是空的。它们只有令牌生命周期，回落到登录缓存即可。
                 if (probe is not null && !string.IsNullOrWhiteSpace(row.DeviceId))
                 {
-                    return await probe.GetSessionExpireAtAsync(row.DeviceId);
+                    var fromDevice = await probe.GetSessionExpireAtAsync(row.DeviceId);
+                    if (fromDevice is not null)
+                    {
+                        return fromDevice;
+                    }
                 }
 
                 if (string.IsNullOrWhiteSpace(row.TenantId) || (row.UserId ?? 0) <= 0)
@@ -658,7 +694,7 @@ namespace BaseCore.Biz.Application.Controller
                     return null;
                 }
 
-                // 没有设备指纹的是纯接口登录（外部系统拿 token 调用），没有界面会话，只能看登录缓存的剩余有效期
+                // 没有界面会话（App / 纯接口登录，或界面会话已失效）：看登录缓存的剩余有效期（令牌生命周期）
                 return LoginCacheService.GetSessionExpireAt(row.TenantId!, row.UserId!.Value, row.DeviceType, row.SessionId);
             }
             catch

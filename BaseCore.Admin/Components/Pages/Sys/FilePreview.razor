@@ -179,7 +179,7 @@
     [Parameter] public string? Id { get; set; }
 
     private Dictionary<string, JsonElement>? _meta;
-    private bool _loading;
+    private bool _loading = true;
 
     /// <summary>按钮级权限：下载文件（file:download）</summary>
     private bool _canDownload;
@@ -238,16 +238,23 @@
 
     protected override async Task OnParametersSetAsync()
     {
+        // 页签切换时同一个组件实例会被复用，主键没变就不要重复请求。
+        var needLoad = !string.Equals(_loadedKey, Id, StringComparison.Ordinal);
+        if (needLoad)
+        {
+            _loadedKey = Id;
+            // 权限接口 await 之前就点亮等待态，避免第一帧先闪一张空白卡片再出现“正在读取文件信息…”
+            _loading = true;
+        }
+
         // 下载是独立取数据动作（走后端 File.Download），单独授权；没有这个码就不显示按钮
         _canDownload = await Permissions.CanAsync("file", "download");
 
-        // 页签切换时同一个组件实例会被复用，主键没变就不要重复请求。
-        if (string.Equals(_loadedKey, Id, StringComparison.Ordinal))
+        if (!needLoad)
         {
             return;
         }
 
-        _loadedKey = Id;
         await LoadAsync();
     }
 
@@ -325,6 +332,7 @@
         }
         finally
         {
+            await UiWait.AfterResponseAsync();
             _loading = false;
         }
     }

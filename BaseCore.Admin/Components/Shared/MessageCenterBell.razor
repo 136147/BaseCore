@@ -9,6 +9,10 @@
 <div class="bc-msg-bell" @ref="_root">
     <button type="button" class="bc-msg-bell-btn" title="消息通知" @onclick="ToggleAsync">
         <span class="bc-msg-bell-icon">🔔</span>
+        @if (_loading && !_open)
+        {
+            <span class="bc-msg-bell-loading" aria-label="正在加载消息">···</span>
+        }
         @if (_unread > 0)
         {
             <span class="bc-msg-badge">@(_unread > 99 ? "99+" : _unread.ToString())</span>
@@ -21,11 +25,15 @@
             <div class="bc-msg-panel-head">
                 <strong>消息通知</strong>
                 <div class="bc-msg-panel-actions">
-                    <button type="button" class="btn btn-sm btn-link" disabled="@(_unread == 0)" @onclick="MarkAllAsync">全部已读</button>
+                    <button type="button" class="btn btn-sm btn-link" disabled="@(_unread == 0 || _loading)" @onclick="MarkAllAsync">全部已读</button>
                     <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="GoInbox">查看全部</button>
                 </div>
             </div>
-            @if (_items.Count == 0)
+            @if (_loading && _items.Count == 0)
+            {
+                <div class="bc-msg-empty bc-msg-loading"><span class="bc-busy-dots" aria-hidden="true"><i></i><i></i><i></i></span> 正在加载消息…</div>
+            }
+            else if (_items.Count == 0)
             {
                 <div class="bc-msg-empty">暂无未读消息</div>
             }
@@ -34,7 +42,7 @@
                 <ul class="bc-msg-list">
                     @foreach (var item in _items)
                     {
-                        <li class="bc-msg-item" @onclick="() => OpenAsync(item)">
+                        <li class="bc-msg-item" data-bc-clickable @onclick="() => OpenAsync(item)">
                             <div class="bc-msg-item-title">@item.Title</div>
                             <div class="bc-msg-item-content">@Truncate(item.Content, 80)</div>
                             <div class="bc-msg-item-time">@item.SendTime?.ToString("MM-dd HH:mm")</div>
@@ -51,6 +59,8 @@
     private CancellationTokenSource? _cts;
     private int _unread;
     private bool _open;
+    private bool _loading;
+    private bool _markingAll;
     private List<SysMessageOutDto> _items = [];
     private ElementReference _root;
     private bool _dismissHooked;
@@ -168,14 +178,24 @@
         _open = !_open;
         if (_open)
         {
-            await RefreshAsync();
+            await RefreshAsync(true);
+        }
+        else
+        {
+            await InvokeAsync(StateHasChanged);
         }
     }
 
-    private async Task RefreshAsync()
+    private async Task RefreshAsync(bool showLoading = false)
     {
         try
         {
+            if (showLoading)
+            {
+                _loading = true;
+                await InvokeAsync(StateHasChanged);
+            }
+
             var count = await Api.PostAsync<int>("/api/UiMessage/UnreadCount", new { });
             if (count.Succeeded)
             {
@@ -192,18 +212,39 @@
         {
             // 通知栏失败不打扰用户
         }
+        finally
+        {
+            if (showLoading)
+            {
+                await UiWait.AfterResponseAsync();
+                _loading = false;
+            }
+        }
 
         await InvokeAsync(StateHasChanged);
     }
 
     private async Task MarkAllAsync()
     {
-        var result = await Api.PostAsync<bool>("/api/UiMessage/MarkAllRead", new { });
-        if (result.Succeeded)
+        if (_markingAll)
         {
-            _items = [];
-            _unread = 0;
-            await InvokeAsync(StateHasChanged);
+            return;
+        }
+
+        _markingAll = true;
+        try
+        {
+            var result = await Api.PostAsync<bool>("/api/UiMessage/MarkAllRead", new { });
+            if (result.Succeeded)
+            {
+                _items = [];
+                _unread = 0;
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+        finally
+        {
+            _markingAll = false;
         }
     }
 

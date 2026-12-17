@@ -10,11 +10,31 @@
 @inject Microsoft.AspNetCore.Http.IHttpContextAccessor HttpAccessor
 
 @*
-    两条登录地址共用这一个组件，身份由地址决定（表单里只带固定值，页面不再提供身份切换）：
-    - /admin/login      → 租户用户登录（对外唯一入口，不出现任何平台管理痕迹）
-    - /admin/plat-login → 平台管理员登录（隐藏地址，只能直接输地址打开）
+    两条登录地址共用这一个组件，身份由地址决定（表单里只带固定值）：
+    - /admin/login      → 租户用户登录（对外主入口）
+    - /admin/plat-login → 平台管理员登录（不挂菜单链接，只能直接输地址或由下面的切换按钮过来）
+    卡片右上角的「平台管理登录 / 租户用户登录」是两条地址之间唯一的互跳入口（2026-11-28 按需求加回）：
+    以前刻意不做身份切换、平台入口完全隐藏，但从打印/报表/任务调度服务进来的人退出去以后没有别的出口，
+    所以两边都放一个显式切换；切换时把 app / returnUrl 一起带过去，换了身份也还能回到原来那个服务。
 *@
 <div class="bc-login-body">
+    @* 右上角身份切换：位置由 .bc-login-switch 绝对定位到登录卡右上角，不占表单流，
+       所以放在 body 最前面也不会把租户/账号输入框往下挤。
+       **必须整页导航**（inline onclick + location.replace），href 只作无 JS 时的兜底：
+       两条地址指向的是同一个组件（Login.razor 上挂两个 @page），增强导航/客户端路由会把组件实例复用下来，
+       只更新参数、不重跑 OnInitialized —— 而身份 _isPlatformPage、租户下拉、验证码全是在 OnInitialized 里定的。
+       data-enhance-nav="false" 单独用不够（2026-11-28 CDP 实测：点下去 defaultPrevented=true、
+       window 标记还在、document 没换文档，地址却已经是 /admin/plat-login?switch=1），
+       用户看到的就是「URL 变了、登录框一点没变」。 *@
+    @* 身份切换按钮默认不显示（SYS_CONFIG 平台行 sys.loginSwitch @ PLATFORM，没有配置行时按 false 处理）：
+       对外主入口不该把「平台管理登录」摆给所有租户用户看；平台管理员在「平台管理 → 平台配置 → 登录切换」
+       里打开后，下一次打开登录页才出现。一个开关同时管两边，不会出现「只有一边能跳过去」。
+       按钮是绝对定位的，隐藏时不影响表单布局。 *@
+    @if (_showLoginSwitch && !ShowConfigLoading)
+    {
+        <a class="bc-login-switch" href="@SwitchUrl" data-enhance-nav="false" data-login-switch
+           onclick="window.location.replace(this.href);return false;">@SwitchText</a>
+    }
     @* 错误提示统一走弹窗：服务端 ?error= 先把文案放在这里，login-submit.js 载入后读出来弹框。
        （以前是页面顶部一条内联 alert，用户可能滚过去看不到；改成弹窗后不用再在页面里占位。） *@
     @if (!string.IsNullOrWhiteSpace(Error))
@@ -40,7 +60,12 @@
             </span>
             <span class="bc-login-session-actions">
                 @* 带着外部应用编码进来时，「继续」也要回那个应用（走直进桥），而不是后台首页 *@
-                <a class="btn btn-sm btn-primary" href="@_entryPath">继续</a>
+                @* data-enhance-nav="false" 是必须的：登录页本身跑在交互式渲染里，而它的电路是
+                   匿名电路（创建时就没有登录身份）。不关掉增强导航的话，点「继续」是 Blazor
+                   在**这张匿名电路**里做客户端跳转，后台页面的接口全部被判未登录，
+                   用户看到的就是「显示已登录 → 点继续 → 登录状态已失效」。
+                   关掉后是一次整页请求，后台拿到的是带身份的新电路。 *@
+                <a class="btn btn-sm btn-primary" href="@_entryPath" data-enhance-nav="false">继续</a>
                 <form method="post" action="/admin/api/logout" class="d-inline">
                     <button type="submit" class="btn btn-sm btn-outline-secondary">切换账号</button>
                 </form>
@@ -48,7 +73,19 @@
         </div>
     }
 
-    <form method="post" action="/admin/api/login" data-login-form>
+    @* 登录页：首轮配置接口（租户列表/验证码开关/切换开关/品牌等）全部返回前不渲染表单，
+       首屏与交互首帧都只显示统一的等待态，所有配置接口完成后一次性出现输入框；
+       不论租户页还是平台页、不论调用几个配置接口，都走同一套等待口径。 *@
+    @if (ShowConfigLoading)
+    {
+        <div class="bc-login-init" data-login-init role="status" aria-live="polite">
+            <span class="bc-busy-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span>正在加载登录配置…</span>
+        </div>
+    }
+    else
+    {
+    <form method="post" action="/admin/api/login" data-login-form class="bc-login-form">
         @* 登录身份由当前地址决定：隐藏域固定成对应值，服务端据此走租户登录或平台登录 *@
         <input type="hidden" name="mode" value="@(_isPlatformPage ? PlatformMode : TenantMode)" />
 
@@ -86,7 +123,7 @@
                 @if (_allowTenantSwitch && _tenants.Count > 0)
                 {
                     @* 选中租户后登录页品牌跟着切：租户配过「租户配置」就用租户品牌，否则用平台品牌 *@
-                    <select class="form-control" id="tenantId" name="tenantId" value="@_tenantId" @onchange="OnTenantChangedAsync">
+                    <select class="form-control" id="tenantId" name="tenantId" value="@_tenantId" disabled="@_tenantChanging" @onchange="OnTenantChangedAsync">
                         @foreach (var tenant in _tenants)
                         {
                             @* 必须显式标 selected：<select> 上的 value 属性浏览器不认，不标就永远默认第一个选项，
@@ -118,19 +155,38 @@
         {
             <div class="mb-3" data-captcha-block>
                 <label class="form-label" for="captcha">验证码</label>
-                <div class="bc-captcha-row">
+                <div class="bc-captcha-row @(_captchaRefreshing ? "is-busy" : null)" aria-busy="@(_captchaRefreshing ? "true" : null)">
                     <input class="form-control" id="captcha" name="captcha" autocomplete="off" required
-                           placeholder="请输入右侧验证码" data-captcha-input />
-                    <img class="bc-captcha" src="@_captchaImage" alt="验证码" title="点击换一张"
-                         @onclick="RefreshCaptchaAsync" data-captcha-image />
-                    <button type="button" class="btn btn-outline-secondary" @onclick="RefreshCaptchaAsync">换一张</button>
+                           placeholder="请输入右侧验证码" data-captcha-input disabled="@_captchaRefreshing" />
+                    <span class="bc-captcha-box">
+                        <img class="bc-captcha" src="@_captchaImage" alt="验证码" title="点击换一张"
+                             @onclick="RefreshCaptchaAsync" data-captcha-image />
+                        @if (_captchaRefreshing)
+                        {
+                            <span class="bc-captcha-spin" role="status" aria-live="polite" title="正在刷新验证码">
+                                <span class="bc-busy-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+                            </span>
+                        }
+                    </span>
+                    <button type="button" class="btn btn-outline-secondary" disabled="@_captchaRefreshing"
+                            @onclick="RefreshCaptchaAsync">@(_captchaRefreshing ? "获取中…" : "换一张")</button>
                 </div>
                 <input type="hidden" name="captchaId" value="@_captchaId" />
             </div>
         }
 
-        <button type="submit" class="btn btn-primary w-100">登录</button>
+        <button type="submit" class="btn btn-primary w-100" data-login-submit>登录</button>
+
+        @* 租户下拉切换期间的等待遮罩：放在表单内部，由 .bc-login-form 定位，只盖住表单区域 *@
+        @if (_tenantChanging)
+        {
+            <div class="bc-login-mask" data-login-mask="loading" role="status" aria-live="polite">
+                <span class="bc-busy-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+                <span>正在切换租户…</span>
+            </div>
+        }
     </form>
+    }
 </div>
 
 @code {
@@ -165,6 +221,36 @@
     /// </summary>
     private bool _captchaResolved;
 
+    /// <summary>
+    /// 首轮登录配置是否已经全部加载完（租户列表/品牌/验证码开关/切换开关等）。
+    /// 租户页在它变成 true 前只渲染统一等待态；平台页不等待。
+    /// </summary>
+    private bool _configReady;
+
+    /// <summary>
+    /// 正在进行的登录配置接口数：所有配置请求统一经由 <see cref="TrackConfigAsync"/> 包裹，
+    /// 只要还有任意一个接口没回来（不管登录页将来增加几个配置接口），等待态都不会撤掉。
+    /// </summary>
+    private int _pendingConfig;
+
+    /// <summary>租户下拉切换中：遮罩 + 禁用下拉，避免用户以为点了没反应</summary>
+    private bool _tenantChanging;
+
+    /// <summary>验证码接口请求中：验证码框内显示呼吸点，按钮文案切“获取中…”</summary>
+    private bool _captchaRefreshing;
+
+    /// <summary>
+    /// 登录页要不要显示右上角身份切换按钮：平台级开关（SYS_CONFIG 的 sys.loginSwitch @ PLATFORM），
+    /// 默认 false。解析完成前也不渲染，避免首屏先闪一个按钮再消失。
+    /// </summary>
+    private bool _showLoginSwitch;
+
+    /// <summary>
+    /// 登录页（租户与平台共用）统一等待全部配置接口：首轮配置未完成，或还有任意配置接口在途时，
+    /// 只渲染统一的等待态；不依赖具体接口数量。
+    /// </summary>
+    private bool ShowConfigLoading => !_configReady || _pendingConfig > 0;
+
     private string? Error { get; set; }
 
     /// <summary>
@@ -190,10 +276,52 @@
         : "/admin/sso/extapp/auto?code=" + Uri.EscapeDataString(_appCode);
 
     /// <summary>
+    /// 右上角切换按钮的文案：在租户页就指向平台入口，在平台页就指向租户入口。
+    /// </summary>
+    private string SwitchText => _isPlatformPage ? "租户用户登录" : "平台管理登录";
+
+    /// <summary>
+    /// 右上角切换按钮的地址：另一边登录页 + 透传 app / returnUrl + <c>switch=1</c>。
+    /// </summary>
+    /// <remarks>
+    /// <c>switch=1</c> 是必须的：区域守卫对两条登录地址都做了「已登录就直接送走」的自动跳转
+    /// （BaseCoreAdminExtensions.cs 的 isLoginPage 分支），不带标记时点切换会被原身份的首页弹回去，
+    /// 表现就是「点了没反应」。带 app / returnUrl 是为了从打印服务、报表服务、任务调度过来的用户
+    /// 换了登录身份之后仍回到同一个服务，而不是掉到后台首页。
+    /// </remarks>
+    private string SwitchUrl
+    {
+        get
+        {
+            var path = _isPlatformPage ? "/admin/login" : "/admin/plat-login";
+            var query = new List<string>(3);
+            if (!string.IsNullOrWhiteSpace(_appCode))
+            {
+                query.Add("app=" + Uri.EscapeDataString(_appCode));
+            }
+
+            if (!string.IsNullOrWhiteSpace(_returnUrl))
+            {
+                query.Add("returnUrl=" + Uri.EscapeDataString(_returnUrl));
+            }
+
+            query.Add("switch=1");
+            return path + "?" + string.Join('&', query);
+        }
+    }
+
+    /// <summary>
     /// 这台设备上还挂着的在线会话（没有就是 null）。自动恢复打开时通常轮不到显示，
     /// 只有带 <c>?switch=1</c>（或会话刚失效被弹回来）时才会渲染成顶部提示条。
     /// </summary>
     private DeviceSessionInfo? _deviceSession;
+
+    /// <summary>
+    /// 预渲染阶段读到的设备会话快照（JSON）。交互式电路里拿不到 <see cref="HttpContext"/>，
+    /// 不带快照过去的话，顶部「当前已登录…继续/切换账号」提示条会「先出现再消失」（又是一次闪动）。
+    /// </summary>
+    [Microsoft.AspNetCore.Components.PersistentState]
+    public string? PrerenderDeviceSession { get; set; }
 
     protected override void OnInitialized()
     {
@@ -250,25 +378,76 @@
 
         _loaded = true;
 
-        // 平台页没有租户概念：不拉租户列表、不继承上次租户，品牌用平台配置（LoginLayout 已经取过）
-        if (!_isPlatformPage)
+        try
         {
-            await LoadOptionsAsync();
+            // 统一等待登录页所有配置接口：每个请求都经 TrackConfigAsync 计入 _pendingConfig，
+            // 不依赖“调了几个接口”的手工开关；租户列表必须先于按租户解析验证码开关。
+            if (!_isPlatformPage)
+            {
+                var optionsTask = TrackConfigAsync(LoadOptionsAsync);
+                var switchTask = TrackConfigAsync(ResolveLoginSwitchAsync);
+                await Task.WhenAll(optionsTask, switchTask);
+                await TrackConfigAsync(ResolveCaptchaSettingAsync);
+            }
+            else
+            {
+                // 平台页没有租户概念：不拉租户列表、不继承上次租户；品牌也用平台配置，
+                // 与验证码/切换开关一起计入统一等待，LoginLayout 在接口返回前只显示同高度占位。
+                await Task.WhenAll(
+                    TrackConfigAsync(RefreshBrandAsync),
+                    TrackConfigAsync(ResolveCaptchaSettingAsync),
+                    TrackConfigAsync(ResolveLoginSwitchAsync));
+            }
         }
+        finally
+        {
+            _configReady = true;
+            StateHasChanged();
+        }
+    }
 
-        await ResolveCaptchaSettingAsync();
-        StateHasChanged();
+    /// <summary>
+    /// 配置接口统一等待包装：进入时挂起等待态，结束后扣减；只要计数器未归零，页面就不会显示表单。
+    /// 登录页现有/新增的配置接口（租户列表、品牌、验证码开关与图片、身份切换开关等）都走这里。
+    /// </summary>
+    private async Task TrackConfigAsync(Func<Task> load)
+    {
+        _pendingConfig++;
+        try
+        {
+            await load();
+        }
+        finally
+        {
+            _pendingConfig--;
+        }
     }
 
     /// <summary>
     /// 读这台设备上的在线会话（给顶部提示条用）。
-    /// 交互式电路里拿不到 <see cref="HttpContext"/>，此时保留预渲染阶段的结果不动。
+    /// 交互式电路里拿不到 <see cref="HttpContext"/>，此时从 <see cref="PrerenderDeviceSession"/> 快照还原，
+    /// 保证电路首帧与预渲染的 HTML 一模一样（不然提示条会先出现再消失）。
     /// </summary>
     private async Task LoadDeviceSessionAsync()
     {
         var http = HttpAccessor?.HttpContext;
         if (http is null)
         {
+            // 交互式电路里没有 HttpContext：改读预渲染存下的快照，否则提示条会「先闪一条再消失」
+            if (_deviceSession is null && !string.IsNullOrWhiteSpace(PrerenderDeviceSession))
+            {
+                try
+                {
+                    _deviceSession = System.Text.Json.JsonSerializer.Deserialize<DeviceSessionInfo>(
+                        PrerenderDeviceSession,
+                        new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+                }
+                catch (System.Text.Json.JsonException)
+                {
+                    _deviceSession = null;
+                }
+            }
+
             return;
         }
 
@@ -281,6 +460,11 @@
             // 提示条取不到就算了，登录页本身照常能用
             _deviceSession = null;
         }
+
+        // 预渲染阶段把结果存成快照，交给交互式电路（[PersistentState] 只在「预渲染 → 电路」这一步传递）
+        PrerenderDeviceSession = _deviceSession is null
+            ? null
+            : System.Text.Json.JsonSerializer.Serialize(_deviceSession);
     }
 
     /// <summary>
@@ -314,10 +498,39 @@
             // 关掉验证码后不再用旧图：隐藏块里的 captchaId/captcha 都不提交，留着只会让人误会
             _captchaId = string.Empty;
             _captchaImage = string.Empty;
+            await UiWait.AfterResponseAsync();
         }
 
         // 解析结束（无论成功失败）才允许渲染验证码块，避免首屏先闪一块不需要的验证码
         _captchaResolved = true;
+    }
+
+    /// <summary>
+    /// 读「登录页身份切换按钮」开关。平台级单一开关，与当前打开的是租户页还是平台页无关
+    /// （一个开关同时决定两边要不要显示互跳按钮）。
+    /// 取不到就保持默认（不显示）：平台入口仍可直接输 <c>/admin/plat-login</c>，
+    /// 登录页不能因为一个装饰性开关打不开。
+    /// </summary>
+    private async Task ResolveLoginSwitchAsync()
+    {
+        try
+        {
+            var setting = await Api.PostAnonymousAsync<UiLoginSwitchDto>(
+                "/api/UiLoginSwitch/Resolve",
+                new Dictionary<string, object?>());
+            if (setting.Succeeded && setting.Data is not null)
+            {
+                _showLoginSwitch = setting.Data.LoginSwitch;
+            }
+        }
+        catch (Exception)
+        {
+            _showLoginSwitch = false;
+        }
+        finally
+        {
+            await UiWait.AfterResponseAsync();
+        }
     }
 
     /// <summary>
@@ -326,6 +539,13 @@
     /// </summary>
     private async Task RefreshCaptchaAsync()
     {
+        if (_captchaRefreshing)
+        {
+            return;
+        }
+
+        _captchaRefreshing = true;
+        StateHasChanged();
         try
         {
             var captcha = await Api.PostAnonymousAsync<CaptchaImageOut>("/api/Captcha/Get", new Dictionary<string, object?>());
@@ -339,15 +559,37 @@
         {
             // 取不到验证码就留空：服务端会以“验证码不能为空”拒绝并提示刷新，不会放行登录
         }
+        finally
+        {
+            await UiWait.AfterResponseAsync();
+            _captchaRefreshing = false;
+            StateHasChanged();
+        }
     }
 
     /// <summary>租户下拉变化：登录页立刻换成该租户的品牌，并按该租户的开关显隐验证码</summary>
     private async Task OnTenantChangedAsync(ChangeEventArgs args)
     {
-        _tenantId = args.Value?.ToString() ?? string.Empty;
-        await RefreshBrandAsync();
-        await RememberAsync();
-        await ResolveCaptchaSettingAsync();
+        var next = args.Value?.ToString() ?? string.Empty;
+        if (string.Equals(next, _tenantId, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        _tenantId = next;
+        _tenantChanging = true;
+        StateHasChanged();
+        try
+        {
+            await RefreshBrandAsync();
+            await RememberAsync();
+            await ResolveCaptchaSettingAsync();
+        }
+        finally
+        {
+            _tenantChanging = false;
+            StateHasChanged();
+        }
     }
 
     /// <summary>
@@ -416,6 +658,7 @@
             await Brand.GetForTenantAsync(_tenantId);
         }
 
+        await UiWait.AfterResponseAsync();
         Brand.NotifyChanged();
     }
 
@@ -452,10 +695,8 @@
         // 记住上次选的租户（localStorage 里读），再按当前租户刷新品牌
         await RestoreAsync();
 
-        // 租户列表就绪后按当前选中的租户刷新品牌（登录页首屏显示的是平台品牌）
-        if (!string.IsNullOrWhiteSpace(_tenantId))
-        {
-            await RefreshBrandAsync();
-        }
+        // 租户列表就绪后按当前选中的租户刷新品牌；即使没有可选租户也走一次，
+        // 让 LoginLayout 收到通知后显示接口返回的品牌（接口返回前保持占位，不先画默认品牌）。
+        await RefreshBrandAsync();
     }
 }

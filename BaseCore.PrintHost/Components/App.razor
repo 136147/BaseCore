@@ -1,5 +1,6 @@
 @namespace BaseCore.PrintHost.Components
 @inject IOptions<PrintHostOptions> PrintHostConfig
+@inject Microsoft.AspNetCore.Http.IHttpContextAccessor HttpContextAccessor
 @{
     // BaseCore 站点的绝对地址（跨站样式表、打印接口回源都用它）。
     // 与 PrintHostEndpoints.ResolveBaseCoreUrl 保持同一口径：空值回落 127.0.0.1:5199，末尾斜杠去掉。
@@ -8,13 +9,33 @@
     {
         baseCoreBaseUrl = "http://127.0.0.1:5199";
     }
+
+    // <base> 只写路径段，不带 scheme/host。原因：挂在 IIS 后面时外面常是一层反向代理（例如隧道）终止 TLS 再转 http，
+    // 而应用没有配 ForwardedHeaders，Nav.BaseUri 里的 scheme 会是 http。把 http://… 写进 <base> 后，https 页面上
+    // 所有相对地址（print.css、designer.js、ticket.js…）都会变成 http:// → 被浏览器按混合内容直接拦掉、连请求都不发，
+    // 于是 print.css 永远不生效，app.css 里 .bc-modal-mask 的「渲染即显示」就把 8 个弹窗全摊在页面上。
+    // 写 "/print/" 这种纯路径，浏览器按当前文档的 scheme/host/端口 解析，http/https 都成立。
+    // 取挂载前缀只能用请求的 PathBase：Nav.BaseUri 是「当前页地址」，在 /print/print 这种页面上会变成 "/print/print/"
+    // （相对地址会被解析到 /print/print/print.css）。PathBase 为空 = 独立跑在根站点，回落 "/"。
+    var pathBaseValue = HttpContextAccessor.HttpContext?.Request.PathBase.Value;
+    var basePath = string.IsNullOrEmpty(pathBaseValue) ? "/" : pathBaseValue.TrimEnd('/') + "/";
+    // 样式表地址：子应用下 PrintHost 与 BaseCore 同源（都在 8888），用根相对路径最稳（公网域名、https、换机器都成立）；
+    // 独立跑在 5399 时才需要回落到配置里的 BaseCore 绝对地址（跨站引用 _content）。
+    // 独立端口对外时那份绝对地址必须是**浏览器能访问**的地址：PrintHost:BrowserBaseUrl 配了就用它，
+    // 没配才退回 BaseCoreBaseUrl（那个值是进程内调用用的回环地址，只对本机浏览器有效）。
+    var browserBaseUrl = (PrintHostConfig.Value.BrowserBaseUrl ?? string.Empty).Trim().TrimEnd('/');
+    var contentBase = basePath == "/"
+        ? (browserBaseUrl.Length > 0 ? browserBaseUrl : baseCoreBaseUrl)
+        : string.Empty;
 }
 <!DOCTYPE html>
 <html lang="zh-CN" data-printhost="1">
 <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <base href="/" />
+    @* base = 挂载前缀（含 PathBase）的纯路径：IIS 子应用下是 "/print/"，独立跑根站点时是 "/"。
+       写死 "/" 会让 print.css、ticket.js 这些相对地址在子应用下失效；带上 scheme/host 又会被混合内容拦掉。 *@
+    <base href="@basePath" />
     @* 从后台跳进来的页面（后台承载页 iframe、或带 embed=1 / token=… 直接开新页）要隐藏整块页头。
        判定必须早于 <body> 解析：ticket.js 是 defer，可能在首帧之后才跑，会先画一遍「退出登录」再跳掉。
        真正的判定与后续握手都在 ticket.js 的 embedded() 里（对同一条件再确认一次）。 *@
@@ -28,20 +49,28 @@
         })();
     </script>
     @* 跨站样式表不受 CORS 限制：与 JobHost 一样复用后台的外观，不另写一套主题（app.css 从 BaseCore 站点取） *@
-    <link rel="stylesheet" href="@(baseCoreBaseUrl)/_content/BootstrapBlazor/css/bootstrap.blazor.bundle.min.css" />
-    <link rel="stylesheet" href="@(baseCoreBaseUrl)/_content/BaseCore.Admin/app.css" />
+    <link rel="stylesheet" href="@(contentBase)/_content/BootstrapBlazor/css/bootstrap.blazor.bundle.min.css" />
+    <link rel="stylesheet" href="@(contentBase)/_content/BaseCore.Admin/app.css" />
+    @* 弹窗遮罩兜底：app.css 里的 .bc-modal-mask 是「渲染即显示」，默认隐藏由 print.css 提供。
+       一旦 print.css 没加载成功（发布/重启窗口里取了 404、或浏览器缓存了坏响应），本页 8 个遮罩
+       会同时摊开成一屏近黑的浮层，最上面正好是「退出登录」那张，#designDraftMask 的标题还露在外面。
+       这里用 page 内联样式给出同一口径的显隐开关，让「弹窗默认不显示」不再依赖外部样式表。 *@
+    <style>
+        .bc-modal-mask { display: none; position: fixed; inset: 0; z-index: 1000; overflow: auto; }
+        .bc-modal-mask.show { display: flex; align-items: safe center; justify-content: safe center; }
+    </style>
     @* 工作台外壳（页头 / 页签 / 卡片 / 工具条 / 分页）来自 BaseCore.Admin 的 workbench.css，
        与 JobHost 的 /jobs 共用同一份，必须在 print.css 之前加载（变量与骨架先到位）。 *@
-    <link rel="stylesheet" href="@(baseCoreBaseUrl)/_content/BaseCore.Admin/workbench.css" />
-    <link rel="stylesheet" href="/print.css" />
+    <link rel="stylesheet" href="@(contentBase)/_content/BaseCore.Admin/workbench.css" />
+    <link rel="stylesheet" href="print.css" />
     @* BaseCore 站点地址：页面脚本回源调接口（打印模板/任务）与跨站样式表都用它，
        所以地址得注入到页面里。 *@
     <script>window.__PRINT_BASE__ = '@baseCoreBaseUrl';</script>
     @* defer 保证顺序：先登录态引导，再渲染内核；页面自己的控制器在各自 .razor 末尾。 *@
-    <script src="/ticket.js" defer></script>
-    <script src="/rtpf-render.js" defer></script>
+    <script src="ticket.js" defer></script>
+    <script src="rtpf-render.js" defer></script>
     @* 外壳（页头）上的公共交互：/print 与 /design 共用，页面脚本不再各绑一套 *@
-    <script src="/print-shell.js" defer></script>
+    <script src="print-shell.js" defer></script>
     <HeadOutlet />
 </head>
 <body class="bc-print-host">

@@ -79,8 +79,14 @@ public sealed class InternalSocketBackplane(
     IConnectionMultiplexer? Multiplexer,
     ILogger<InternalSocketBackplane> Logger)
 {
-    /// <summary>频道名（所有实例用同一个频道）</summary>
-    public const string ChannelName = "BaseCore:InternalSocket";
+    /// <summary>
+    /// 频道名（所有实例用同一个频道）。
+    /// <para>
+    /// 2026-11：带应用前缀（<see cref="AppKeyScope"/>）。同机多个应用共用一个 Redis 时，
+    /// 没有前缀的话 A 应用的 Socket 指令会被 B 应用的后台收走并投递到 B 的页面。
+    /// </para>
+    /// </summary>
+    public static string ChannelName => AppKeyScope.Scope("BaseCore:InternalSocket");
 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 

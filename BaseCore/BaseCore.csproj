@@ -15,6 +15,11 @@
       全局 Directory.Packages.props 里的 IncludeSymbols=true 只对普通 SDK 打包的项目生效。
     -->
     <IncludeSymbols>false</IncludeSymbols>
+    <!--
+      NU5100：content\Job|Print|Report 下带着三个独立服务的整套 dll，本来就不该进 lib
+      （它们是可运行目录，不是引用目标）。这是刻意布局，静音掉，否则每次 pack 刷上百条警告。
+    -->
+    <NoWarn>$(NoWarn);NU5100</NoWarn>
   </PropertyGroup>
 
   <!--
@@ -22,7 +27,10 @@
     整个 BaseCore.* 模块树只产出【一个】NuGet 包（本包 BaseCore）。
     - 19 个模块项目（BaseCore.Base/Biz/Core/DBCore/Dependencies/File/Messaging/Redis）全部 IsPackable=false；
     - 本包用自定义 nuspec（BaseCore.nuspec）打包，lib/net10.0 下一次性包含 20 个自有程序集
-      （BaseCore.dll + 19 个 BaseCore.*.dll），使用方只需引用 BaseCore 一个包；
+      （19 个 BaseCore.*.dll + BaseCore.JobHost.dll）；宿主 BaseCore.dll 刻意不进包。
+      三个独立服务（JobHost/PrintHost/ReportHost）的可运行目录随包放在 content\Job|Print|Report，
+      由 build\BaseCore.targets 在构建/发布后复制到输出目录；JobHost 因还要提供「进程内调度」
+      扩展方法（AddBaseCoreJobHost）才额外进 lib，Print/Report 只作为可执行目录分发；
     - Furion / SqlSugar 已迁出为独立仓库（F:\136147\Furion.SqlSugar，版本固定 10.1.1.1），
       通过 nuspec 的 <dependencies> 声明，安装本包时自动带入，不塞进 lib。
 
@@ -31,6 +39,20 @@
        （_ProjectReferenceVersions 不看 IsPackable），会产出指向不存在包的坏依赖；
     2) 依赖清单要精确控制（模块 dll 已塞进 lib，依赖只保留真正的第三方包），自动生成的依赖会随项目结构漂移。
   -->
+  <!--
+    离线语音模型随宿主一起发布（2026-11-25 起）：
+    中文小模型（vosk-model-small-cn-0.22，约 65MB）以前要部署侧自己放到磁盘、再到平台配置里填绝对路径，
+    换台机器就丢语音。现在放进宿主项目、发布时原样落到程序目录下的同名文件夹，
+    VoskSpeechEngine 找不到配置目录时会自动回落到这里（默认值即「程序目录 + vosk-model-small-cn-0.22」）。
+    Pack="false"：模型不进 NuGet 包（65MB 会撑爆包体，下游按需自己放目录/填路径）。
+  -->
+  <ItemGroup>
+    <Content Include="vosk-model-small-cn-0.22\**\*"
+             Pack="false"
+             CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
   <PropertyGroup>
     <NuspecFile>$(MSBuildProjectDirectory)\BaseCore.nuspec</NuspecFile>
     <NuspecBasePath>$(MSBuildProjectDirectory)</NuspecBasePath>
@@ -87,6 +109,48 @@
              Properties="Configuration=$(Configuration);TargetFramework=$(TargetFramework);PublishDir=$(PublishDir)Report\;SelfContained=false;PublishSingleFile=false" />
   </Target>
 
+  <!--
+    三个独立服务也随【NuGet 包】分发（2026-11-18 起）：
+    它们不是模块 dll（各自有 Program.cs / wwwroot / appsettings），塞 lib 会被下游当成库误用，
+    所以打包前先把它们各自 Publish 到 obj\sidehosts\{Job,Print,Report}，
+    由 BaseCore.nuspec 收进 content\{Job,Print,Report}，下游引用包时由 build\BaseCore.targets
+    复制到自己的输出目录——形态与本仓库 dotnet publish 出来的 Job\ / Print\ / Report\ 完全一致，
+    三个启动器（JobHost:Launch / PrintHost:Launch / ReportHost:Launch）不用改任何路径。
+
+    为什么用 Publish 而不是取 bin\：三个宿主的静态资源（打印/报表工作台）要靠 publish 阶段的
+    预压缩与静态资源清单落到 wwwroot，直接抄 bin 会缺 .br/.gz 与 endpoints 清单，页面样式/脚本 404。
+  -->
+  <PropertyGroup>
+    <SideHostsStagingDir>$(MSBuildProjectDirectory)\obj\sidehosts\</SideHostsStagingDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- 三个可独立部署的宿主：随包分发到 content\Job / content\Print / content\Report -->
+    <_BaseCoreSideHostProject Include="$(MSBuildProjectDirectory)\..\BaseCore.JobHost\BaseCore.JobHost.csproj" Folder="Job" />
+    <_BaseCoreSideHostProject Include="$(MSBuildProjectDirectory)\..\BaseCore.PrintHost\BaseCore.PrintHost.csproj" Folder="Print" />
+    <_BaseCoreSideHostProject Include="$(MSBuildProjectDirectory)\..\BaseCore.ReportHost\BaseCore.ReportHost.csproj" Folder="Report" />
+  </ItemGroup>
+
+  <Target Name="PublishSideHostsForPack" BeforeTargets="GenerateNuspec">
+    <!--
+      先单独还原一次：pack 只会还原「被打包的这个工程」，不会还原这三个宿主；干净检出 / 刚删过 obj
+      时直接 dotnet pack，Publish 会因为缺 project.assets.json 报 NETSDK1004。
+
+      注意 Restore 必须和 Build/Publish 分成两次 MSBuild 调用，不能写 Targets="Restore;Build;Publish"：
+      同一次构建里 Restore 刚写完 project.assets.json，工程却是在还原之前求值的，NuGet 包里的
+      buildTransitive 目标（这里就是 Microsoft.AspNetCore.App.Internal.Assets，负责给 PrintHost 的
+      wwwroot/_framework 落 blazor.server.js / blazor.web.js 与 .br/.gz）不会被导入 ——
+      打出来的包里 PrintHost 会静悄悄少这 6 个文件，页面上的 Blazor 脚本 404。
+      分成两次调用，第二次重新求值就能拿到这些目标。
+    -->
+    <MSBuild Projects="@(_BaseCoreSideHostProject)"
+             Targets="Restore"
+             Properties="Configuration=$(Configuration);TargetFramework=$(TargetFramework)" />
+    <MSBuild Projects="@(_BaseCoreSideHostProject)"
+             Targets="Build;Publish"
+             Properties="Configuration=$(Configuration);TargetFramework=$(TargetFramework);PublishDir=$(SideHostsStagingDir)%(_BaseCoreSideHostProject.Folder)\;SelfContained=false;PublishSingleFile=false" />
+  </Target>
+
   <ItemGroup>
     <ProjectReference Include="..\BaseCore.Base\BaseCore.Base.Application\BaseCore.Base.Application.csproj" />
     <ProjectReference Include="..\BaseCore.Core\BaseCore.Core.csproj" />
@@ -100,7 +164,8 @@
     <ProjectReference Include="..\BaseCore.JobHost\BaseCore.JobHost.csproj" />
     <!-- 打印服务宿主（PrintHost）不是 ProjectReference：它是 Blazor 宿主，引用进来会让 _framework/blazor.web.js
          这类框架静态资源与宿主自身的清单合并，构建报 DiscoverPrecompressedAssets 的「同一键已存在」。
-         启动器在 PrintHost\PrintHostLauncher.cs，按发布目录 Print\BaseCore.PrintHost.exe 拉起子进程。 -->
+         启动器在 BaseCore.Core\SideHosts\PrintHostLauncher.cs（随包分发，下游也能用），
+         按发布目录 Print\BaseCore.PrintHost.exe 拉起子进程。 -->
   </ItemGroup>
 
   <ItemGroup>
@@ -118,6 +183,9 @@
          不带时按“找不到配置文件”处理（跳过自启动），所以对没装 MinIO 的使用方没有副作用。
          minio.json 含本机 exe 路径与 root 凭证，同样不进仓库（仓库里给的是 minio.json.sample）。 -->
     <Content Update="minio.json" Pack="false" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <!-- MinIO 的随包默认模板：只用于打 nuspec（改名成 content\MinIO\minio.json），
+         它本身不进本项目的输出目录，否则会和上面那份本机 minio.json 混淆。 -->
+    <Content Update="minio.default.json" Pack="false" CopyToOutputDirectory="Never" CopyToPublishDirectory="Never" />
   </ItemGroup>
 
 </Project>

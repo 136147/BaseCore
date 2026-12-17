@@ -126,6 +126,8 @@ namespace BaseCore.Redis
             return GetStringAsync(BuildKey(captchaId));
         }
 
-        private static string BuildKey(string captchaId) => AppSettingsConfigHelper.CaptchaKeyPrefix + captchaId;
+        // 2026-11：验证码键也带应用前缀（AppKeyScope）。虽然验证码 id 是随机 guid，
+        // 理论上不会撞，但同机多应用共库时运维按前缀清理/统计要一致，统一加。
+        private static string BuildKey(string captchaId) => AppKeyScope.Scope(AppSettingsConfigHelper.CaptchaKeyPrefix + captchaId);
     }
 }

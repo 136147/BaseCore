@@ -99,6 +99,7 @@
 
             <section class="bc-design-stage">
                 <ReportCanvas Spec="_spec"
+                              BackgroundDef="_report?.BackgroundDef"
                               Result="_result"
                               Values="_values"
                               DesignMode="@(!_preview)"
@@ -286,6 +287,7 @@
         }
         finally
         {
+            await UiWait.AfterResponseAsync();
             _loading = false;
         }
     }

@@ -1,5 +1,6 @@
 using BaseCore.Admin.Infrastructure;
 using BaseCore.DBCore.ViewModel;
+using BaseCore.Shared;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.Extensions.Caching.Distributed;
@@ -33,6 +34,9 @@ namespace BaseCore.Admin.Extensions
             }
 
             options.RoutePrefix = "/" + options.RoutePrefix.Trim('/');
+
+            // 业务页面登记的中文页签名：外壳算页签标题时在兜底之前查这张表
+            UiPageTitles.Register(options.PageTitles);
 
             Services.AddSingleton(options);
 
@@ -71,6 +75,8 @@ namespace BaseCore.Admin.Extensions
             Services.AddScoped<UiTabService>();
             // 页签级网格现场（行 + 查询条件）：切页签回来整份还原，菜单没勾「切换时刷新界面」时不再重新查
             Services.AddScoped<UiGridTabCache>();
+            // 卡片展开状态（平台配置里的 AI 助手 / Elasticsearch / 消息渠道等）：切页签回来还是展开的
+            Services.AddScoped<UiFoldState>();
             // 会话失效广播：ApiClient 判定失效 → 布局弹窗 + 5 秒后跳登录页
             Services.AddScoped<UiSessionEvents>();
             // 气泡提示（Toast）：布局层挂一次宿主，任何页面/组件都能 Toast.Show("…")
@@ -108,6 +114,13 @@ namespace BaseCore.Admin.Extensions
 
             Services.AddCascadingAuthenticationState();
             Services.AddRazorComponents().AddInteractiveServerComponents();
+            // 电路单条消息上限：Blazor（SignalR 组件集线器）默认只有 32 KB。
+            // 语音听写把 WAV 以 base64 **从 JS 交回 .NET**（bcPet.stopRecording 的返回值），几秒钟音频就是几十万字符，
+            // 超限时集线器直接关连接 —— 浏览器控制台只有一句
+            //   Error: Connection disconnected with error 'Error: Server returned an error on close: Connection closed with an error.'
+            // 电路一断，界面上什么都不响应（用户报的「录完点停止没反应、再点也没反应」就是这条）。
+            // MAX_RECORD_MS=20000 → 16kHz/16bit 单声道约 640 KB，base64 约 870 KB，这里给到 4 MB。
+            Services.Configure<Microsoft.AspNetCore.SignalR.HubOptions>(options => options.MaximumReceiveMessageSize = 4 * 1024 * 1024);
 
             // ① 全局默认方案改成"按路径转发"的智能方案（必须在 Furion 的 AddJwt 之后执行）
             // ② 界面路径 → Cookie 方案，其余路径 → 原来的 JwtBearer 方案
@@ -197,6 +210,42 @@ namespace BaseCore.Admin.Extensions
                 if (value.StartsWith(prefix + "/admin/", StringComparison.OrdinalIgnoreCase))
                 {
                     ctx.Response.Redirect(prefix + value[(prefix.Length + "/admin".Length)..] + ctx.Request.QueryString);
+                    return;
+                }
+
+                // 后台根地址（/admin、/admin/）本身没有对应页面：过去未登录时会带着
+                // returnUrl=%2Fadmin%2F 弹到登录页，登录成功后再回 /admin/ —— 那个地址没有任何组件，
+                // 浏览器看到的是一张 404（用户报的「退出平台管理后切租户登录，跳过去 404」就是这个：
+                // 入口链接是 /admin/login?returnUrl=%2Fadmin%2F）。根地址一律按身份改投首页，不做回跳目标。
+                if (value.Equals(prefix, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(value, prefix + "/", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (ctx.User?.Identity?.IsAuthenticated == true)
+                    {
+                        var rootSessionId = ctx.User.FindFirst(UiClaims.SessionId)?.Value;
+                        var rootStore = ctx.RequestServices.GetService<UiSessionStore>();
+                        var rootHome = rootStore is null || string.IsNullOrWhiteSpace(rootSessionId)
+                            ? null
+                            : ResolveSessionHomePath(await rootStore.GetAsync(rootSessionId!, ctx.RequestAborted), prefix);
+                        var rootIsPlatform = string.Equals(
+                            ctx.User.FindFirst(UiClaims.IsPlatformUser)?.Value,
+                            "true",
+                            StringComparison.OrdinalIgnoreCase);
+                        ctx.Response.Redirect(rootHome ?? (prefix + (rootIsPlatform ? "/plat/home" : "/home")));
+                        return;
+                    }
+
+                    // 未登录但设备上还有在线会话：续签 Cookie 后按那个身份去首页，省掉一次登录页闪烁
+                    var rootResume = await TryResumeAsync();
+                    if (rootResume is not null)
+                    {
+                        AppendResumeGuardCookie(ctx, prefix);
+                        ctx.Response.Redirect(rootResume.HomePath);
+                        return;
+                    }
+
+                    // 都没有就回租户登录页；不带 returnUrl，登录成功按会话首页落地
+                    ctx.Response.Redirect(prefix + "/login");
                     return;
                 }
 
@@ -471,7 +520,17 @@ namespace BaseCore.Admin.Extensions
             App.MapStaticAssets();
             App.UseAntiforgery();
 
-            App.MapRazorComponents<App>().AddInteractiveServerRenderMode();
+            // 端点发现范围 = 本程序集（框架内置页） + 宿主登记的业务页面程序集。
+            // 只给 Router 加 AdditionalAssemblies 是不够的：Blazor Web App 的页面端点是按程序集
+            // 在服务端枚举出来的，漏了这一步业务页的地址会直接 404（Router 都没机会渲染 NotFound）。
+            var pageAssemblies = App.Services.GetService<BaseCoreAdminOptions>()?.PageAssemblies;
+            var razorComponents = App.MapRazorComponents<App>();
+            if (pageAssemblies is { Count: > 0 })
+            {
+                razorComponents = razorComponents.AddAdditionalAssemblies(pageAssemblies.ToArray());
+            }
+
+            razorComponents.AddInteractiveServerRenderMode();
 
             // 内部 Socket：前端登录后连 /admin/hub/internal（与页面同源，走 Cookie 身份，不额外发令牌）。
             // 用途：管理与租户界面之间的双向通讯，以及单点登录时把旧连接踢下线并弹窗。
@@ -613,11 +672,16 @@ namespace BaseCore.Admin.Extensions
                 // 落点：显式 path → 该应用的默认主页
                 var target = explicitTarget ?? ResolveSsoHomePath(appCode);
 
-                // 应用地址就是本站（内部前端，或应用地址配的是本站地址）：这里没有「收令牌」的消费方
+                // 应用地址就是本站（内部前端，或应用地址配的是本站根地址）：这里没有「收令牌」的消费方
                 // （后台是 Cookie 身份），拼出来只会是「站点根 + #Token=…」这种垃圾地址，
                 // 所以直接回后台首页；平台身份回平台首页。外部应用（打印服务/任务调度）走下面的正常流程。
+                //
+                // 注意「配了路径」的同站地址不算内部前端：IIS 子应用 /print、/job、/report 和主站同 host，
+                // 但它们真的要靠 #Token= 换自己那套 Cookie。所以只对「配置里没有路径」的地址做这段短路。
                 var bridgeOrigin = ctx.Request.Scheme + "://" + ctx.Request.Host.Value;
-                if (string.Equals(NormalizeOrigin(origin), NormalizeOrigin(bridgeOrigin), StringComparison.Ordinal))
+                var configuredAppUrl = ResolveSsoConfiguredUrl(Configuration, appCode);
+                if (SideHostPaths.PathOf(configuredAppUrl).Length == 0
+                    && string.Equals(NormalizeOrigin(configuredAppUrl), NormalizeOrigin(bridgeOrigin), StringComparison.Ordinal))
                 {
                     var isPlatformEntry = string.Equals(
                         ctx.User.FindFirst(UiClaims.IsPlatformUser)?.Value,
@@ -948,6 +1012,8 @@ namespace BaseCore.Admin.Extensions
                         AvatarUrl = result.Data.User?.AvatarUrl,
                         TenantId = result.Data.Tenant?.Code ?? tenantId,
                         TenantName = result.Data.Tenant?.Name,
+                        // 租户主行业：租户侧选物料时按它默认过滤（空 = 不筛）
+                        MaterialIndustryCode = result.Data.Tenant?.MaterialIndustryCode,
                         DeviceType = 1,
                         IsPlatformUser = false,
                         IsSuperAdmin = result.Data.IsSuperAdmin,

@@ -1,0 +1,411 @@
+@namespace BaseCore.Admin.Components.Shared
+@using System.Globalization
+@using System.Text.Json
+@inject UiApiClient Api
+@inject UiPermissionService Permissions
+@inject UiToastService Toast
+
+@*
+    物料属性取值（EAV）编辑入口：物料信息列表行内一个「属性」按钮 + 弹窗。
+
+    为什么入口在这里而不在菜单里：属性不是独立主数据，它永远挂在某个物料上
+    （PLAT_MATERIAL_ATTR_VALUE 的 MaterialId + AttrId 唯一）。
+    「该物料该填哪些属性」由服务端按行业 + 分类匹配物料属性定义算出来（见 PlatMaterialAttrValueService），
+    页面只负责把服务端给的那几行按数据类型渲染成控件，不在前端再算一遍适用范围。
+
+    数据按类型分列存（文本/数字/日期/布尔），但界面统一按字符串提交：
+    解析与校验都在服务端，属性定义改了数据类型时不会留下半截落在另一列的历史值。
+
+    版式（2026-11-19 按用户口径重做，已写进 CLAUDE.md 的「属性取值弹窗」规则）：
+    - 短字段两列并排，长字段（功效主治 / 用法用量 / 使用注意 / 基原 / 炮制 / 贮藏 …）整行铺开用多行文本域；
+    - 每个字段上方标「名称 + 必填 + 编码 + 多行」，下方标单位与字数，长文本域自带字数上限提示；
+    - 空值就是「不记录该项」，保存时服务端会软删这一行，所以占位文案不用写「无」。
+*@
+
+@if (_canLoad)
+{
+    <button type="button" class="btn btn-sm btn-outline-secondary" data-material-attr
+            title="维护该物料的扩展属性取值" @onclick="OpenAsync">属性</button>
+}
+
+@if (_open)
+{
+    <div class="bc-modal-mask" @onclick="Close">
+        <div class="bc-modal bc-attr-modal" @onclick:stopPropagation="true">
+            <div class="bc-modal-head">
+                <div class="bc-attr-head">
+                    <h3>物料属性</h3>
+                    @if (!string.IsNullOrWhiteSpace(_title))
+                    {
+                        <div class="bc-attr-subtitle">@_title</div>
+                    }
+                </div>
+                <button type="button" class="btn btn-link" @onclick="Close">关闭</button>
+            </div>
+            <div class="bc-modal-body">
+                @if (_busy && _items.Count == 0)
+                {
+                    <div class="bc-muted">正在加载该物料的适用属性…</div>
+                }
+                else if (!string.IsNullOrWhiteSpace(_error))
+                {
+                    <div class="bc-alert bc-alert-danger" data-material-attr-error>@_error</div>
+                }
+
+                @if (_items.Count == 0 && !_busy && string.IsNullOrWhiteSpace(_error))
+                {
+                    @* 空态要说清下一步去哪：用户看到空弹窗只会以为是坏了 *@
+                    <div class="bc-muted">
+                        该物料所在的行业 / 分类下还没有配置「物料属性」。
+                        先到「公共数据 · 物料属性」按行业（可再限定分类）加好属性定义，再回来填写取值。
+                    </div>
+                }
+                else
+                {
+                    <div class="bc-attr-summary">
+                        <span class="bc-attr-chip">共 @_items.Count 项</span>
+                        <span class="bc-attr-chip bc-attr-chip-filled">已填 @FilledCount 项</span>
+                        <span class="bc-attr-hint">留空表示不记录该项；多行字段最多 500 字。</span>
+                    </div>
+
+                    <div class="bc-attr-grid">
+                        @foreach (var row in _items)
+                        {
+                            var longText = IsLongText(row);
+                            <div class="bc-attr-field @(longText ? "bc-attr-field-wide" : string.Empty)" data-attr-code="@row.Code">
+                                <div class="bc-attr-label">
+                                    <span class="bc-attr-name">@row.Name</span>
+                                    @if (row.IsRequired)
+                                    {
+                                        <span class="bc-attr-required">必填</span>
+                                    }
+                                    @if (longText)
+                                    {
+                                        <span class="bc-attr-tag">多行</span>
+                                    }
+                                    <span class="bc-attr-code">@row.Code</span>
+                                </div>
+
+                                @if (row.DataType == "select" && row.Options.Count > 0)
+                                {
+                                    <select class="form-control" @bind="row.Value" disabled="@(!_canSave)">
+                                        <option value="">（未填）</option>
+                                        @foreach (var option in row.Options)
+                                        {
+                                            <option value="@option">@option</option>
+                                        }
+                                    </select>
+                                }
+                                else if (row.DataType == "bool")
+                                {
+                                    @* 三态：留空 = 没填过。用下拉而不是复选框，因为 false 和「没填」要能区分 *@
+                                    <select class="form-control" @bind="row.Value" disabled="@(!_canSave)">
+                                        <option value="">（未填）</option>
+                                        <option value="是">是</option>
+                                        <option value="否">否</option>
+                                    </select>
+                                }
+                                else if (row.DataType == "number")
+                                {
+                                    <input class="form-control" type="number" step="any"
+                                           @bind="row.Value" disabled="@(!_canSave)" />
+                                }
+                                else if (row.DataType == "date")
+                                {
+                                    @* 不能用 @bind：Blazor 对 input[type=date] 只认 DateTime/TimeOnly，
+                                       而这里的值是字符串（解析交给服务端），所以手写 value + onchange *@
+                                    <input class="form-control" type="date" value="@row.Value"
+                                           disabled="@(!_canSave)"
+                                           @onchange="args => row.Value = args.Value?.ToString()" />
+                                }
+                                else if (longText)
+                                {
+                                    @* 长文本：功效主治、用法用量、使用注意这类一段话，单行输入框里只能看到十几个字。
+                                       rows 按当前内容估，配合 CSS 的 field-sizing 自动撑高（不支持的浏览器就按 rows 显示）。 *@
+                                    <textarea class="form-control bc-attr-textarea"
+                                              rows="@TextareaRows(row)"
+                                              maxlength="500"
+                                              readonly="@(!_canSave)"
+                                              placeholder="（未填写）"
+                                              @bind="row.Value" @bind:event="oninput"></textarea>
+                                    <div class="bc-attr-meter">@(row.Value?.Length ?? 0) / 500</div>
+                                }
+                                else
+                                {
+                                    <input class="form-control" type="text" maxlength="500"
+                                           placeholder="（未填写）"
+                                           @bind="row.Value" @bind:event="oninput" disabled="@(!_canSave)" />
+                                }
+
+                                @if (!string.IsNullOrWhiteSpace(row.Unit))
+                                {
+                                    <div class="bc-attr-meter">单位：@row.Unit</div>
+                                }
+                            </div>
+                        }
+                    </div>
+                }
+            </div>
+            <div class="bc-modal-foot">
+                <ModalCloseToggle @bind-Value="_autoClose" />
+                <button type="button" class="btn btn-outline-secondary" @onclick="Close">取消</button>
+                @if (_canSave)
+                {
+                    <button type="button" class="btn btn-primary" data-material-attr-confirm
+                            disabled="@(_busy || _items.Count == 0)" @onclick="SaveAsync">@(_busy ? "保存中…" : "保存")</button>
+                }
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    /// <summary>当前行（EntityCrud 的行数据）</summary>
+    [Parameter] public Dictionary<string, JsonElement> Row { get; set; } = new();
+
+    /// <summary>有没有读权限（plat_material_attr_value:load）：没有就整个入口都不画</summary>
+    private bool _canLoad;
+
+    /// <summary>有没有写权限（plat_material_attr_value:save）：没有就只读展示</summary>
+    private bool _canSave;
+
+    private bool _open;
+    private bool _busy;
+
+    /// <summary>「交互关闭」：勾选时保存成功即关闭弹窗</summary>
+    private bool _autoClose = true;
+
+    private decimal _materialId;
+    private string _title = string.Empty;
+    private string? _error;
+    private List<AttrRow> _items = new();
+
+    /// <summary>已填项数（顶部摘要用；空值不算填）</summary>
+    private int FilledCount => _items.Count(x => !string.IsNullOrWhiteSpace(x.Value));
+
+    /// <summary>
+    /// 这些属性一定是长文本（一段话）：命中编码直接按多行渲染，
+    /// 免得「值为空时看不出该写多少」——空值也要是多行框，人才知道这里能写一段。
+    /// </summary>
+    private static readonly HashSet<string> LongTextCodes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "tcm_origin", "tcm_efficacy", "tcm_usage", "tcm_contra",
+        "tcm_processing", "tcm_origin_place", "tcm_storage", "tcm_standard", "tcm_first_record"
+    };
+
+    /// <summary>
+    /// 其它行业没有登记编码清单，靠字段名里的关键词认长文本（描述 / 说明 / 注意事项 / 组成 …）。
+    /// 新增行业属性时不必改代码：命名带上这些词，弹窗自动换成多行。
+    /// </summary>
+    private static readonly string[] LongTextKeywords =
+    {
+        "功效", "主治", "功能", "用法", "用量", "注意", "禁忌", "炮制", "贮藏", "产地",
+        "基原", "来源", "描述", "说明", "备注", "症状", "组成", "方解", "出处"
+    };
+
+    /// <summary>内容已经比较长（>40 字）的文本，即使名字没命中关键词也按多行显示</summary>
+    private const int LongTextValueLength = 40;
+
+    private static bool IsLongText(AttrRow row)
+    {
+        if (!string.Equals(row.DataType, "text", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (LongTextCodes.Contains(row.Code))
+        {
+            return true;
+        }
+
+        if (LongTextKeywords.Any(x => row.Name.Contains(x, StringComparison.Ordinal)))
+        {
+            return true;
+        }
+
+        return (row.Value?.Length ?? 0) > LongTextValueLength;
+    }
+
+    /// <summary>多行框的行数：按当前内容长度估，空值也给 3 行（让人知道能写一段）</summary>
+    private static int TextareaRows(AttrRow row)
+    {
+        var length = row.Value?.Length ?? 0;
+        return Math.Clamp((length / 48) + 3, 3, 10);
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadPermissionsAsync();
+        SyncFromRow();
+    }
+
+    /// <summary>网格重拉数据后组件实例会被复用，这里按最新行同步（弹窗打开期间不动）</summary>
+    protected override void OnParametersSet()
+    {
+        if (_open)
+        {
+            return;
+        }
+
+        SyncFromRow();
+    }
+
+    private async Task LoadPermissionsAsync()
+    {
+        _canLoad = await Permissions.CanAsync("plat_material_attr_value", "load");
+        _canSave = await Permissions.CanAsync("plat_material_attr_value", "save");
+    }
+
+    private void SyncFromRow()
+    {
+        _materialId = decimal.TryParse(ReadString("id"), out var id) ? id : 0;
+    }
+
+    private async Task OpenAsync()
+    {
+        if (_materialId <= 0)
+        {
+            return;
+        }
+
+        _open = true;
+        _busy = true;
+        _error = null;
+        _autoClose = true;
+        _title = string.Empty;
+        _items = new List<AttrRow>();
+
+        var result = await Api.PostAsync<LoadDto>("/api/PlatMaterialAttrValue/Load",
+            new Dictionary<string, object?> { ["id"] = _materialId });
+        await UiWait.AfterResponseAsync();
+        _busy = false;
+
+        if (!result.Succeeded || result.Data is null)
+        {
+            _error = string.IsNullOrWhiteSpace(result.Message) ? "加载物料属性失败，请刷新后重试。" : result.Message;
+            return;
+        }
+
+        var data = result.Data;
+        _title = string.Join(" ", new[] { data.MaterialCode, data.MaterialName }
+            .Where(x => !string.IsNullOrWhiteSpace(x)));
+
+        _items = data.Items.Select(x => new AttrRow
+        {
+            AttrId = x.AttrId,
+            Code = x.Code ?? string.Empty,
+            Name = x.Name ?? string.Empty,
+            DataType = (x.DataType ?? "text").Trim().ToLowerInvariant(),
+            Unit = x.Unit,
+            IsRequired = x.IsRequired,
+            Options = x.Options ?? new List<string>(),
+            Value = FormatValue(x)
+        }).ToList();
+    }
+
+    private void Close()
+    {
+        _open = false;
+        _busy = false;
+        _error = null;
+    }
+
+    private async Task SaveAsync()
+    {
+        if (!_canSave)
+        {
+            _error = "没有保存物料属性取值的权限。";
+            return;
+        }
+
+        // 必填只做「有没有填」的校验：类型合法性交给服务端，那里才有属性定义这份唯一事实
+        var missing = _items.FirstOrDefault(x => x.IsRequired && string.IsNullOrWhiteSpace(x.Value));
+        if (missing is not null)
+        {
+            _error = $"属性「{missing.Name}」为必填项，请填写。";
+            return;
+        }
+
+        _busy = true;
+        _error = null;
+
+        var body = new Dictionary<string, object?>
+        {
+            ["materialId"] = _materialId,
+            ["items"] = _items.Select(x => new Dictionary<string, object?>
+            {
+                ["attrId"] = x.AttrId,
+                // 空串 = 清空该项（服务端会软删这一行取值）
+                ["value"] = x.Value ?? string.Empty
+            }).ToList()
+        };
+
+        var result = await Api.PostAsync<bool>("/api/PlatMaterialAttrValue/Save", body);
+        _busy = false;
+
+        if (!result.Succeeded)
+        {
+            _error = string.IsNullOrWhiteSpace(result.Message) ? "保存失败，请稍后重试。" : result.Message;
+            return;
+        }
+
+        Toast.Success("物料属性已保存");
+
+        if (_autoClose)
+        {
+            _open = false;
+        }
+    }
+
+    /// <summary>把库里按类型分列的值还原成界面上的一个字符串</summary>
+    private static string FormatValue(LoadItem item)
+    {
+        return (item.DataType ?? "text").Trim().ToLowerInvariant() switch
+        {
+            "number" => item.ValueNumber?.ToString(CultureInfo.InvariantCulture) ?? string.Empty,
+            "date" => item.ValueDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? string.Empty,
+            "bool" => item.ValueBool is null ? string.Empty : (item.ValueBool.Value ? "是" : "否"),
+            _ => item.ValueText ?? string.Empty
+        };
+    }
+
+    private string ReadString(string name)
+        => Row.TryGetValue(name, out var element) ? UiFieldCatalog.RawOf(element) : string.Empty;
+
+    /// <summary>弹窗里的一行（属性定义 + 正在编辑的字符串值）</summary>
+    private sealed class AttrRow
+    {
+        public decimal AttrId { get; init; }
+        public string Code { get; init; } = string.Empty;
+        public string Name { get; init; } = string.Empty;
+        public string DataType { get; init; } = "text";
+        public string? Unit { get; init; }
+        public bool IsRequired { get; init; }
+        public List<string> Options { get; init; } = new();
+        public string? Value { get; set; }
+    }
+
+    /// <summary>与 <c>PlatMaterialAttrValueLoadDto</c> 同形的界面侧模型（界面只读它需要的字段）</summary>
+    private sealed class LoadDto
+    {
+        public decimal MaterialId { get; set; }
+        public string? MaterialCode { get; set; }
+        public string? MaterialName { get; set; }
+        public List<LoadItem> Items { get; set; } = new();
+    }
+
+    private sealed class LoadItem
+    {
+        public decimal AttrId { get; set; }
+        public string? Code { get; set; }
+        public string? Name { get; set; }
+        public string? DataType { get; set; }
+        public string? Unit { get; set; }
+        public List<string>? Options { get; set; }
+        public bool IsRequired { get; set; }
+        public string? ValueText { get; set; }
+        public decimal? ValueNumber { get; set; }
+        public DateTime? ValueDate { get; set; }
+        public bool? ValueBool { get; set; }
+    }
+}

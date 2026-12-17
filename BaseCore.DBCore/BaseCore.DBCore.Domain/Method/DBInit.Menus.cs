@@ -198,6 +198,18 @@ namespace BaseCore.DBCore.Method
             new("plat_config", "plat_config", "brand", "界面品牌"),
             new("plat_config", "plat_config", "login_captcha", "登录验证码"),
             new("plat_config", "plat_config", "single_login", "单点登录"),
+            // AI 助手：平台配置页「AI 助手」卡与 UiAiController 的设置类动作
+            //（LoadSettings/SaveSettings/ClearApiKey/Test）都落到这一个码上；
+            // 右下角宠物的对话动作是登录即用的自服务（JwtHandler.SelfServiceActions）。
+            new("plat_config", "plat_config", "ai", "AI 助手"),
+            // Elasticsearch 运维卡（同一个「平台配置」页签）：状态/测试连接/建索引/检索各自成码，
+            // 建索引算运维写操作，不给只读账号。
+            new("plat_config", "ui_elasticsearch", "settings", "ES 设置"),
+            new("plat_config", "ui_elasticsearch", "save", "保存 ES 设置"),
+            new("plat_config", "ui_elasticsearch", "status", "ES 状态"),
+            new("plat_config", "ui_elasticsearch", "test", "测试连接"),
+            new("plat_config", "ui_elasticsearch", "ensure_index", "建立索引"),
+            new("plat_config", "ui_elasticsearch", "search", "检索"),
             // 平台管理端「平台操作日志」页：只读查询 + 清理历史日志（权限码按控制器口径 plat_operation_log:*）。
             new("plat_operation_log", "plat_operation_log", "list", "查询"),
             new("plat_operation_log", "plat_operation_log", "del", "删除"),

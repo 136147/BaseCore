@@ -368,6 +368,7 @@
     {
         _genLoading = true;
         var result = await Api.PostAsync<JsonElement>("/api/PlatNumberRule/Preview", BuildPreviewBody());
+        await UiWait.AfterResponseAsync();
         _genLoading = false;
 
         if (!result.Succeeded)

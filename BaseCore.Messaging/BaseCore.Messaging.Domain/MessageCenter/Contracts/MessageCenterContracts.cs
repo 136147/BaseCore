@@ -430,7 +430,8 @@ public sealed class MessageChannelTokenCache
         Func<CancellationToken, Task<(string? Token, int ExpiresIn)>> factory,
         CancellationToken cancellationToken = default)
     {
-        var key = $"msg:token:{(string.IsNullOrWhiteSpace(tenantId) ? "PLATFORM" : tenantId)}:{(int)channel}:{appKey}";
+        // 2026-11：带应用前缀（AppKeyScope），同机多应用共库时不会共用同一个渠道令牌缓存。
+        var key = AppKeyScope.Scope($"msg:token:{(string.IsNullOrWhiteSpace(tenantId) ? "PLATFORM" : tenantId)}:{(int)channel}:{appKey}");
 
         if (_redis is not null)
         {

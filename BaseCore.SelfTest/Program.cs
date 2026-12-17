@@ -58,6 +58,7 @@ internal static class Program
         Run("后台界面后端（导航树 / 界面配置）", UiBackendReady);
         Run("种子菜单与界面页面对齐", SeedMenusMatchUi);
         Run("打包（不含宿主程序集）", PackageExcludesHost);
+        Run("Redis 键带应用命名空间（AppCode）", RedisKeysCarryAppScope);
         Run("静态约定回归（锁 / 事务 / 租户范围）", ArchitectureInvariants);
 
         Console.WriteLine();
@@ -1268,11 +1269,12 @@ internal static class Program
         Check($"系统菜单节点 {sysDirs + sysTabs} 个（{sysDirs} 个目录 + {sysTabs} 个页面）",
             sysNodes == 24 && sysDirs == 4 && sysTabs == 20, $"节点 {sysNodes} / 目录 {sysDirs} / 页面 {sysTabs}");
         // 2026-11：平台管理新增「联表查询演示」页签（plat_join_demo，/plat/join-demo）→ 18；
-        // 同月运维管理新增「文件管理」页签（plat_ops_file，/plat/file）→ 19 = 3 目录 + 16 页面
+        // 同月运维管理新增「文件管理」页签（plat_ops_file，/plat/file）→ 19 = 3 目录 + 16 页面；
+        // 同月运维管理再补「打印模板」页签（plat_ops_print，/plat/ops/print）→ 20 = 3 目录 + 17 页面
         Check($"平台菜单节点 {platDirs + platTabs} 个（{platDirs} 个目录 + {platTabs} 个页面）",
-            platNodes == 19 && platDirs == 3 && platTabs == 16, $"节点 {platNodes} / 目录 {platDirs} / 页面 {platTabs}");
+            platNodes == 20 && platDirs == 3 && platTabs == 17, $"节点 {platNodes} / 目录 {platDirs} / 页面 {platTabs}");
         Check($"菜单节点合计 {sysNodes + platNodes} 个（{sysDirs + platDirs} 个目录 + {sysTabs + platTabs} 个页面）",
-            sysNodes + platNodes == 43, (sysNodes + platNodes).ToString());
+            sysNodes + platNodes == 44, (sysNodes + platNodes).ToString());
         Check("系统菜单种子不含按钮节点（按钮统一由 CreateButtons 生成）",
             !sysBody.Contains("Type = SysMenuEnum.Button", StringComparison.Ordinal));
 
@@ -1343,6 +1345,58 @@ internal static class Program
 
         Check("nuspec 不收集宿主程序集 BaseCore.dll",
             !xml.Contains(@"net10.0\BaseCore.dll""", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Redis 键统一带应用命名空间（<see cref="AppKeyScope"/>）：同一台服务器上多个引用 BaseCore 的应用
+    /// 连同一个 Redis 时，同租户同用户会共用会话 / 菜单权限缓存 / 流水号 / 分布式锁 / 限流计数 / Socket 频道，
+    /// 表现为「A 应用登录把 B 应用踢下线」「两个应用抢同一个流水号号段」。
+    /// 这里守住每个建键点都调过 <c>AppKeyScope.Scope</c> —— 新增一类键时漏了，隔离就有一个口子。
+    /// </summary>
+    private static void RedisKeysCarryAppScope()
+    {
+        var root = FindRepositoryRoot();
+        if (root is null)
+        {
+            Check("定位到仓库根目录（BaseCore.slnx）", false, "自检进程找不到仓库根，无法做源码扫描");
+            return;
+        }
+
+        // 每个建键点一条：路径 + 该文件里的「建键语义」标记（标记不存在说明文件改了名/挪了位置，这条守卫要跟着改）
+        var sites = new (string RelativePath, string Marker)[]
+        {
+            (@"BaseCore.Core\Service\Cache\LoginCacheService.cs", "LoginCache"),
+            (@"BaseCore.Redis\BaseCore.Redis.Domain\RedisCache\UserCacheService.cs", "Permission:RolePermissionCache"),
+            (@"BaseCore.Redis\BaseCore.Redis.Domain\RedisCache\CaptchaService.cs", "CaptchaKeyPrefix"),
+            (@"BaseCore.Base\BaseCore.Base.Domain\SysNumberRuleService.cs", "number:seq"),
+            (@"BaseCore.Core\Filter\DuplicateSubmit\DuplicateSubmitFilter.cs", "DuplicateSubmit"),
+            (@"BaseCore.Core\Filter\DlsTranLock\DlsTranLockLease.cs", "AcquireAsync"),
+            (@"BaseCore.Admin\Infrastructure\InternalSocket\InternalSocketBackplane.cs", "BaseCore:InternalSocket"),
+            (@"BaseCore.Messaging\BaseCore.Messaging.Domain\MessageCenter\Contracts\MessageCenterContracts.cs", "msg:token"),
+            (@"BaseCore.Admin\Infrastructure\UiSessionStore.cs", "UiSession"),
+            (@"BaseCore.Base\BaseCore.Base.Application\Hosting\UiOnlineSessionCleanup.cs", "UiOnline:CleanupLock"),
+            (@"BaseCore.Core\Ex\WebApplicationBuilderExtensions.cs", "AddStackExchangeRedisCache"),
+        };
+
+        foreach (var (relativePath, marker) in sites)
+        {
+            var file = Path.Combine(root, relativePath);
+            if (!File.Exists(file))
+            {
+                Check("Redis 建键点存在：" + marker, false, relativePath);
+                continue;
+            }
+
+            var text = File.ReadAllText(file);
+            Check("Redis 建键点带应用前缀：" + marker,
+                text.Contains("AppKeyScope.", StringComparison.Ordinal), relativePath);
+        }
+
+        // 开关本身：没有 AppCode 配置，AppKeyScope.Prefix 恒为空，上面全部形同虚设
+        var appsettings = Path.Combine(root, "BaseCore", "appsettings.json");
+        var json = File.Exists(appsettings) ? File.ReadAllText(appsettings) : string.Empty;
+        Check("appsettings.json 提供 AppCode 标记（同机多应用隔离的开关）",
+            json.Contains("\"AppCode\"", StringComparison.Ordinal), appsettings);
     }
 
     #endregion

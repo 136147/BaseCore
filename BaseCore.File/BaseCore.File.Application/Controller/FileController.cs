@@ -136,5 +136,101 @@ namespace BaseCore.Files.Application
         {
             return FileService.GetUrlAsync(request.Id, request.ExpireSeconds);
         }
+
+        /// <summary>
+        /// 报表/看板背景图专用的业务类型（SYS_FILE.BizType）。
+        /// <para>
+        /// 用它把背景图与其它业务文件分开：删旧图时只认这个标记，避免误删别的业务文件。
+        /// </para>
+        /// </summary>
+        public const string ReportBackgroundBizType = "report-bg";
+
+        /// <summary>
+        /// 上传报表/看板背景图（报表工作台与画布设计器用）
+        /// <para>
+        /// 与通用 <c>Upload</c> 分开的两个理由：① 通用上传要 <c>file:upload</c>，报表制作者通常没有；
+        /// ② 这里带 <c>oldFileId</c>，换图时把被替换的旧图一并删掉（用户要求「上传新的把旧的删掉」）。
+        /// 落库一律 <c>BizType=report-bg</c>、<c>IsPublic=true</c>——背景要能被 <c>&lt;img&gt;</c> /
+        /// <c>background-image</c> 直接引用，匿名分享的大屏也要能加载。
+        /// </para>
+        /// </summary>
+        [HttpPost]
+        [Consumes("multipart/form-data")]
+        public async Task<SysFileOutDto> UploadReportBackground([Required] IFormFile file, [FromForm] decimal? oldFileId = null, CancellationToken cancellationToken = default)
+        {
+            if (file is null || file.Length <= 0)
+            {
+                throw Oops.Oh("请选择要上传的背景图片");
+            }
+
+            if (!IsImageFile(file.ContentType, file.FileName))
+            {
+                throw Oops.Oh("背景图只支持图片文件（png / jpg / jpeg / webp / gif / bmp）");
+            }
+
+            await using var stream = file.OpenReadStream();
+            var saved = await FileService.UploadAsync(
+                stream,
+                file.FileName,
+                file.ContentType,
+                ReportBackgroundBizType,
+                null,
+                true,
+                null,
+                cancellationToken);
+
+            // 先传新的、再删旧的：新图失败时旧图还在，页面上不会出现空白背景
+            if (oldFileId is > 0)
+            {
+                await TryDeleteReportBackgroundAsync(oldFileId.Value);
+            }
+
+            return saved;
+        }
+
+        /// <summary>
+        /// 删除报表/看板背景图（把背景重置成「默认背景」时调用）：只删 <c>BizType=report-bg</c> 的文件
+        /// </summary>
+        [HttpPost]
+        public Task<bool> DelReportBackground(IdRequest request)
+        {
+            return request.Id <= 0 ? Task.FromResult(false) : TryDeleteReportBackgroundAsync(request.Id);
+        }
+
+        /// <summary>
+        /// 删背景图：确认业务类型后再删，删除失败不抛出（旧文件残留比让保存失败更可接受）
+        /// </summary>
+        private async Task<bool> TryDeleteReportBackgroundAsync(decimal fileId)
+        {
+            var file = await FileService.GetByIdAsync(fileId);
+            if (file is null || !string.Equals(file.BizType, ReportBackgroundBizType, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            try
+            {
+                return await FileService.DelByIdAsync(fileId);
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// 是不是图片：优先看 Content-Type，其次看扩展名（有些浏览器传 octet-stream）
+        /// </summary>
+        private static bool IsImageFile(string? contentType, string? fileName)
+        {
+            if (!string.IsNullOrWhiteSpace(contentType)
+                && contentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            var ext = System.IO.Path.GetExtension(fileName ?? string.Empty).ToLowerInvariant();
+            return ext is ".png" or ".jpg" or ".jpeg" or ".webp" or ".gif" or ".bmp";
+        }
     }
 }

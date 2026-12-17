@@ -1,0 +1,248 @@
+@namespace BaseCore.Admin.Components.Shared
+@using System.Text.Json
+@inject UiApiClient Api
+@inject UiPermissionService Permissions
+
+@* 租户「所属物料行业」按钮 + 弹窗。
+   为什么单独一个组件：租户清单页的 EntityCrud 是 AllowEdit=false（资料维护走租户自己的页面），
+   而「所属物料行业」是平台管理员在开通/移交时定的默认过滤口径，需要能随时改、也能清空。
+   保存走框架的通用 Upd 接口（而不是再写一个专用接口）：
+   - 补丁语义下传 null 会被忽略（清不掉），所以用界面表单同款的 `__fields=materialIndustryCode`
+     让 BaseServiceT.WriteSubmittedColumnsAsync 把这一列按提交值再写一次（空串即清空）；
+   - 校验仍在 SysTenantService.NormalizeAsync：编码不存在 / 行业已停用会直接报错，界面只负责展示。 *@
+
+@if (_canEdit)
+{
+    <button type="button" class="btn btn-sm btn-outline-secondary" data-tenant-industry @onclick="OpenAsync">所属行业</button>
+}
+
+@if (_open)
+{
+    <div class="bc-modal-mask" @onclick="Close">
+        <div class="bc-modal" @onclick:stopPropagation="true">
+            <div class="bc-modal-head">
+                <h3>所属物料行业</h3>
+                <button type="button" class="btn btn-link" @onclick="Close">关闭</button>
+            </div>
+            <div class="bc-modal-body">
+                <div class="bc-form-row">
+                    <label>租户</label>
+                    <div>
+                        <input class="form-control" type="text" value="@DisplayOfTenant" readonly disabled />
+                    </div>
+                </div>
+                <div class="bc-form-row">
+                    <label>所属行业</label>
+                    <div>
+                        @if (_loading)
+                        {
+                            <div class="bc-muted">正在加载行业列表…</div>
+                        }
+                        else if (_loadHint is not null)
+                        {
+                            <div class="bc-alert bc-alert-warning" data-tenant-industry-hint>@_loadHint</div>
+                        }
+                        else
+                        {
+                            <select class="form-select" data-tenant-industry-select @bind="_selected">
+                                <option value="">（不指定，不按行业过滤）</option>
+                                @foreach (var option in _options)
+                                {
+                                    <option value="@option.Code">@option.Name（@option.Code）</option>
+                                }
+                            </select>
+                        }
+                        <div class="bc-muted">
+                            租户使用公共物料信息（物料主数据 / 分类 / 属性）时按这个行业做默认过滤；
+                            空 = 不筛。它是筛选条件，不是数据隔离：租户仍可看到平台维护的其它行业公共数据。
+                        </div>
+                    </div>
+                </div>
+                @if (!string.IsNullOrWhiteSpace(_error))
+                {
+                    <div class="bc-alert bc-alert-danger" data-tenant-industry-error>@_error</div>
+                }
+            </div>
+            <div class="bc-modal-foot">
+                <ModalCloseToggle @bind-Value="_autoClose" />
+                <button type="button" class="btn btn-outline-secondary" @onclick="Close">取消</button>
+                <button type="button" class="btn btn-primary" data-tenant-industry-confirm disabled="@_busy" @onclick="ConfirmAsync">@(_busy ? "保存中…" : "确定")</button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    /// <summary>当前行（EntityCrud 的行数据）</summary>
+    [Parameter] public Dictionary<string, JsonElement> Row { get; set; } = new();
+
+    /// <summary>保存成功后的回调（父页面用它刷新网格）</summary>
+    [Parameter] public EventCallback OnChanged { get; set; }
+
+    private bool _canEdit;
+    private bool _open;
+    private bool _busy;
+    private bool _loading;
+    private bool _autoClose = true;
+    private string? _loadHint;
+    private string? _error;
+    private decimal _id;
+    private string _code = string.Empty;
+    private string? _name;
+    private string? _original;
+    private string _selected = string.Empty;
+
+    /// <summary>行业候选项（载荷很小：一行一个行业包）</summary>
+    private readonly List<IndustryOption> _options = new();
+
+    private sealed record IndustryOption(string Code, string Name);
+
+    /// <summary>弹窗里「租户」那一行的只读展示（编码 + 名称）</summary>
+    private string DisplayOfTenant => string.IsNullOrWhiteSpace(_name) ? _code : _code + " · " + _name;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _canEdit = await Permissions.CanAsync("plat_tenant", "upd");
+        SyncFromRow();
+    }
+
+    /// <summary>网格重拉数据后组件实例会被复用，这里按最新行同步（弹窗打开期间不动，别覆盖用户正在选的行业）</summary>
+    protected override void OnParametersSet()
+    {
+        if (_open)
+        {
+            return;
+        }
+
+        SyncFromRow();
+    }
+
+    private void SyncFromRow()
+    {
+        _id = decimal.TryParse(ReadString("id"), out var id) ? id : 0;
+        _code = ReadString("code");
+        _name = ReadString("name");
+        _original = ReadString("materialIndustryCode");
+    }
+
+    private async Task OpenAsync()
+    {
+        _selected = _original ?? string.Empty;
+        _error = null;
+        _loadHint = null;
+        _busy = false;
+        _autoClose = true;
+        _open = true;
+
+        if (_options.Count == 0)
+        {
+            await LoadOptionsAsync();
+        }
+    }
+
+    /// <summary>
+    /// 读行业候选值：只有超管和（本轮补过授权的）运营人员能读公共数据主表。
+    /// 403 不当成致命错误——租户开通过程本来就不强制指定行业，提示一句，允许直接保存为空。
+    /// </summary>
+    private async Task LoadOptionsAsync()
+    {
+        _loading = true;
+        try
+        {
+            var body = new Dictionary<string, object?>
+            {
+                ["pageIndex"] = 1,
+                ["pageSize"] = 200,
+                ["all"] = true,
+                ["queryParams"] = new Dictionary<string, object?> { ["filedParams"] = new List<object>() }
+            };
+
+            var result = await Api.PostAsync<UiPagedResult<Dictionary<string, JsonElement>>>("/api/PlatMaterialIndustry/List", body);
+            _options.Clear();
+
+            if (result.Succeeded && result.Data?.Datas is not null)
+            {
+                foreach (var item in result.Data.Datas)
+                {
+                    var code = Read(item, "code");
+                    if (string.IsNullOrWhiteSpace(code))
+                    {
+                        continue;
+                    }
+
+                    _options.Add(new IndustryOption(code, Read(item, "name")));
+                }
+
+                _options.Sort((a, b) => string.Compare(a.Code, b.Code, StringComparison.Ordinal));
+            }
+            else
+            {
+                // 没有公共数据权限的角色打开这个弹窗时，不让学生卡死在「加载中」
+                _loadHint = "无法读取物料行业列表（可能没有「公共数据 · 行业包」的查询权限），可以留空保存。";
+            }
+        }
+        finally
+        {
+            await UiWait.AfterResponseAsync();
+            _loading = false;
+        }
+    }
+
+    private void Close()
+    {
+        _open = false;
+        _busy = false;
+        _error = null;
+    }
+
+    private async Task ConfirmAsync()
+    {
+        var selected = _selected?.Trim() ?? string.Empty;
+
+        // 没改就别打扰后端（避免无意义的更新时间变动，也避免在库上写一次同样的值）
+        if (string.Equals(selected, _original ?? string.Empty, StringComparison.OrdinalIgnoreCase))
+        {
+            if (_autoClose)
+            {
+                _open = false;
+            }
+
+            return;
+        }
+
+        _busy = true;
+        _error = null;
+
+        // 显式带 __fields：补丁语义会把空串当「没传」忽略掉，清空行业时必须靠这条参数强制写一列
+        var path = "/api/PlatTenant/Upd?__fields=" + Uri.EscapeDataString("materialIndustryCode");
+        var result = await Api.PostAsync<bool>(path, new Dictionary<string, object?>
+        {
+            ["id"] = _id,
+            ["materialIndustryCode"] = selected
+        });
+        _busy = false;
+
+        if (!result.Succeeded)
+        {
+            _error = string.IsNullOrWhiteSpace(result.Message) ? "保存失败" : result.Message;
+            return;
+        }
+
+        _original = selected;
+
+        if (_autoClose)
+        {
+            _open = false;
+        }
+
+        if (OnChanged.HasDelegate)
+        {
+            await OnChanged.InvokeAsync();
+        }
+    }
+
+    private string ReadString(string name) => Read(Row, name);
+
+    private static string Read(Dictionary<string, JsonElement> row, string name)
+        => row.TryGetValue(name, out var element) ? UiFieldCatalog.RawOf(element) : string.Empty;
+}

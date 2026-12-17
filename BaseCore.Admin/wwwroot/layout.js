@@ -21,6 +21,29 @@ window.bcOpenUrlInNewTab = function (url) {
     }
 };
 
+// 首帧主题：服务端把用户偏好写在 [data-bc-theme] 上（后台 .bc-admin 用个人设置、登录页固定 light），
+// 这段静态脚本读出来交给 window.bcTheme.apply。
+// 为什么不在 MainLayout / LoginLayout 的 <HeadContent> 里写 <script>：HeadContent 是交互式渲染的，
+// Blazor 插 head 片段走 insertMarkup → 用 innerHTML 造节点再 appendChild，片段里带 <script> 时浏览器抛
+//   Uncaught SyntaxError: Failed to execute 'appendChild' on 'Node': Invalid or unexpected token
+// DOM 补丁被打断、电路随后被断（控制台跟着报 Connection disconnected with error 'Server returned an error on close'），
+// 表现是「语音录完点停止没反应、再点也没反应」。所以动态值一律走数据属性 + 静态脚本。
+(function () {
+    function applyThemeFromDom() {
+        var host = document.querySelector('[data-bc-theme]');
+        if (!host || !window.bcTheme) { return; }
+        var mode = (host.getAttribute('data-bc-theme') || '').trim();
+        if (!mode) { return; }
+        try { window.bcTheme.apply(mode); } catch (error) { /* 主题只是外观，失败不打断页面 */ }
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', applyThemeFromDom);
+    } else {
+        applyThemeFromDom();
+    }
+})();
+
 // 布局级浏览器端小工具（window.bcLayout）
 // 背景：.bc-content 是布局里持久存在的滚动容器，SPA 切换页签时 Blazor 只替换它的子内容，
 // 不会重置 scrollTop —— 上一页滚动过之后切到别的页签，新页会以“已经滚下去”的形态出现，
@@ -639,6 +662,24 @@ window.bcSessionEnd = (function () {
     };
 })();
 
+// 「用户自己点了退出登录」的标记：服务端登出会顺手把本会话的所有连接踢下线（同会话其它页签确实该看到提示），
+// 但本页马上整页跳去登录页，此时再弹「登录状态已失效，请重新登录」就是多余的（用户反馈的退出后冒弹窗）。
+// 标记只在当前文档有效：跳走以后自然失效，不会影响下一次登录。
+window.bcMarkSelfLogout = function () { window.__bcSelfLogout = true; };
+window.bcIsSelfLogout = function () { return window.__bcSelfLogout === true; };
+
+// 平台配置 · 选择模型弹窗：键盘 ↑↓ 移动高亮时，把那一行滚进可视区。
+// 列表自己有滚动条（max-height），浏览器不会替我们滚，所以要按 data-model-index 找到行。
+window.bcScrollAiModelIntoView = function (index) {
+    var list = document.querySelector('[data-ai-model-list]');
+    if (!list) { return; }
+    var item = list.querySelector('[data-model-index="' + Number(index) + '"]');
+    if (!item) { return; }
+    if (typeof item.scrollIntoView === 'function') {
+        item.scrollIntoView({ block: 'nearest' });
+    }
+};
+
 // ---- 页签关闭后清掉这个页面的网格现场 -------------------------------------
 // 关页签 = 这个页面的现场作废：下次再打开必须是空的查询框、重新查一次列表，
 // 不能把上次输入的条件和数据行又贴出来。
@@ -938,3 +979,31 @@ window.bcReportView = {
     }
 };
 
+
+/**
+ * 会话自愈：整页重载一次，让 Blazor 新建一个「带身份」的电路。
+ *
+ * 背景（真实缺陷）：登录页本身是交互式渲染的，在它上面点「继续」走的是 Blazor 增强导航，
+ * 于是后台页面在**登录页那张匿名电路**里被实例化——电路的身份在创建时就固定成匿名，
+ * UiSessionAccessor 拿不到会话 ID，所有界面接口都被判成未登录，界面显示空菜单并弹
+ * 「登录状态已失效」，随后把**其实仍然有效**的会话整份登出。
+ * Cookie 是好的，整页重载就能恢复（新电路的预渲染阶段带身份）。
+ *
+ * 只自愈一次：15 秒内已经重载过还失效，说明会话真的不能用，交给正常登出流程。
+ * @returns {boolean} true=已经触发重载（调用方不要再弹失效窗）
+ */
+window.bcSessionRecover = function () {
+    try {
+        var key = 'bc.sessionRecoverAt';
+        var last = Number(window.sessionStorage.getItem(key) || '0');
+        if (last > 0 && Date.now() - last < 15000) {
+            return false;
+        }
+        window.sessionStorage.setItem(key, String(Date.now()));
+        window.location.reload();
+        return true;
+    } catch (e) {
+        /* sessionStorage 不可用（隐私模式）：不重载，交给正常登出 */
+        return false;
+    }
+};

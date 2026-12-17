@@ -1,0 +1,553 @@
+@page "/admin/plat/apprelease"
+@inject UiApiClient Api
+@inject UiPermissionService Permissions
+@inject UiToastService Toast
+@inject UiConfirmService Confirm
+
+@*
+    平台「应用更新」：App 更新包管理与版本检查（安卓 apk / iOS / Web）。
+
+    1. 列表 / 修改 / 删除用通用 EntityCrud（后端 SysAppRelease：List / Load / Save / Dels）；
+       新增不走内置的 Add 表单：一个版本行必须带「上传后的 SYS_FILE id + url + sha256 + size」，
+       内置表单填不出这几个值，所以「新增版本」在下面自己画（选择文件 → 立即上传 → 登记版本）。
+    2. 同一个 平台+渠道 同时只有一条「已发布」：发布时后端自动把旧的改成「已下架」，
+       这里只负责确认与刷新，状态口径不要在前端再实现一遍。
+    3. 版本检查接口 POST /api/SysAppRelease/Check 是匿名接口（移动端未登录也能查），
+       appstore / google 这类上架渠道只做版本提示，后端不会给直链。
+*@
+
+<EntityCrud Title="应用更新"
+            Description="App 更新包与版本检查：安卓直链 apk、iOS 直链 ipa、Web 直链 wgt/zip；appstore / google 这类上架渠道只提示版本，不给直链。同一平台 + 渠道同时只有一条「已发布」，发布新版本时旧的会自动改成「已下架」。移动端版本检查接口：POST /api/SysAppRelease/Check（匿名）。"
+            Controller="SysAppRelease"
+            Entity="SysAppRelease"
+            PermissionPrefix="sys_app_release"
+            SearchField="version"
+            SearchPlaceholder="按版本号 / 更新说明模糊查询"
+            UpdateAction="Save"
+            AllowCreate="false"
+            PageSize="20"
+            EmptyHint="还没有任何 App 版本。点右上角「新增版本」上传更新包并登记版本信息。"
+            Fields="@Columns"
+            FormFields="@EditFields"
+            CellTemplates="@_cellTemplates"
+            RefreshKey="@_refreshKey">
+    <Toolbar>
+        @* 通用「新增」被 AllowCreate="false" 关掉了：内置表单没有上传入口，建出来的行没有更新包 *@
+        @if (_canUpload)
+        {
+            <button type="button" class="btn btn-sm btn-primary" data-action="create-app-release" @onclick="OpenForm">
+                <i class="fa-solid fa-cloud-arrow-up"></i> 新增版本
+            </button>
+        }
+    </Toolbar>
+    <RowActions Context="row">
+        @if (_canPublish)
+        {
+            @* 发布 = 把它变成「当前版本」（旧的自动下架）；下架 = 只改状态，历史版本仍可查 *@
+            <button type="button"
+                    class="btn btn-sm @(RowStatusOf(row) == 1 ? "btn-outline-warning" : "btn-outline-success")"
+                    data-action="publish-app-release"
+                    @onclick="() => TogglePublishAsync(row)">
+                @(RowStatusOf(row) == 1 ? "下架" : "发布")
+            </button>
+        }
+    </RowActions>
+</EntityCrud>
+
+@if (_showForm)
+{
+    <div class="bc-modal-mask">
+        <div class="bc-modal" style="max-width:880px">
+            <div class="bc-modal-head">
+                <div class="bc-modal-title">新增应用版本</div>
+                <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="CloseForm">×</button>
+            </div>
+            <div class="bc-modal-body" style="max-height:62vh;overflow:auto">
+                <div class="mb-2">
+                    <label class="form-label mb-1">平台 / 渠道（必填）</label>
+                    <div class="d-flex gap-2">
+                        <select class="form-select form-select-sm" data-create-platform @bind="_form.Platform">
+                            <option value="android">安卓（android）</option>
+                            <option value="ios">iOS（ios）</option>
+                            <option value="web">Web（web）</option>
+                        </select>
+                        <select class="form-select form-select-sm" data-create-channel @bind="_form.Channel">
+                            <option value="official">官方直链（official）</option>
+                            <option value="appstore">App Store（appstore，只做版本提示）</option>
+                            <option value="google">Google Play（google，只做版本提示）</option>
+                        </select>
+                    </div>
+                    <div class="bc-muted mt-1" style="font-size:.75rem">
+                        版本检查按「平台 + 渠道」各取一条已发布记录：官方渠道同时只能有一个当前版本；
+                        上架渠道（appstore / google）不需要上传更新包，只需填版本号与更新说明。
+                    </div>
+                </div>
+
+                <div class="mb-2">
+                    <label class="form-label mb-1">更新包（官方渠道必传；限 300MB，只允许 .apk / .ipa / .zip / .wgt）</label>
+                    <InputFile OnChange="UploadAsync" class="form-control form-control-sm" data-create-file />
+                    @if (_uploaded is not null)
+                    {
+                        <div class="bc-muted mt-1" style="font-size:.75rem" data-upload-result>
+                            已上传：@_uploaded.FileName（@FormatSize(_uploaded.SizeBytes)），SHA256 <code>@_uploaded.Sha256</code>
+                            <br />
+                            访问地址：<code>@_uploaded.Url</code>
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="bc-muted mt-1" style="font-size:.75rem">
+                            选择文件后立刻上传到文件服务（SYS_FILE，业务类型 app-release，公开可下载），保存版本时把文件 id / 地址 / 哈希一起登记。
+                        </div>
+                    }
+                </div>
+
+                <div class="mb-2">
+                    <label class="form-label mb-1">版本号（语义化版本，如 1.2.0）</label>
+                    <input class="form-control form-control-sm" data-create-version @bind="_form.Version" placeholder="如 1.2.0" />
+                </div>
+
+                <div class="mb-2">
+                    <label class="form-label mb-1">构建号（版本号相同时靠它比新旧）</label>
+                    <input type="number" class="form-control form-control-sm" data-create-build-no @bind="_form.BuildNo" />
+                </div>
+
+                <div class="mb-2">
+                    <label class="form-label mb-1">最低支持版本（低于它强制更新，留空按强制更新开关）</label>
+                    <input class="form-control form-control-sm" data-create-min-version @bind="_form.MinSupportVersion" placeholder="如 1.0.0" />
+                </div>
+
+                <div class="d-flex gap-4 mb-2">
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" id="forceUpdate" data-create-force @bind="_form.ForceUpdate" />
+                        <label class="form-check-label" for="forceUpdate">强制更新</label>
+                    </div>
+                    <div class="d-flex align-items-center gap-2">
+                        <label class="form-label mb-0">灰度百分比</label>
+                        <input type="number" min="0" max="100" class="form-control form-control-sm" style="width:90px"
+                               data-create-rollout @bind="_form.RolloutPercent" />
+                        <span class="bc-muted" style="font-size:.75rem">100 = 全量；不足 100 时按客户端标识分桶</span>
+                    </div>
+                </div>
+
+                <div class="mb-2">
+                    <label class="form-label mb-1">更新说明（移动端更新弹窗里展示）</label>
+                    <textarea class="form-control form-control-sm" rows="4" data-create-note @bind="_form.ReleaseNote"
+                              placeholder="如：修复若干问题；新增离线缓存。"></textarea>
+                </div>
+
+                @if (!string.IsNullOrWhiteSpace(_formError))
+                {
+                    <div class="alert alert-warning py-2 mb-2" data-create-error>@_formError</div>
+                }
+            </div>
+            <div class="bc-modal-foot">
+                <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="CloseForm">取消</button>
+                <button type="button" class="btn btn-sm btn-primary" data-action="submit-app-release"
+                        disabled="@_busy" @onclick="SaveAsync">
+                    @(_busy ? "保存中…" : "保存为草稿")
+                </button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private static readonly string[] Columns =
+    {
+        "platform|平台", "channel|渠道", "version|版本号", "buildNo|构建号",
+        "minSupportVersion|最低支持版本", "forceUpdate|强制更新|bool", "rolloutPercent|灰度%",
+        "status|状态", "publishAt|发布时间|datetime", "downloadCount|下载次数",
+        "sizeBytes|包大小", "releaseNote|更新说明"
+    };
+
+    private static readonly string[] EditFields =
+    {
+        "minSupportVersion|最低支持版本|text",
+        "forceUpdate|强制更新|bool",
+        "rolloutPercent|灰度百分比|number",
+        "packageUrl|更新包地址|text",
+        "sha256|SHA256|text",
+        "sizeBytes|包大小(字节)|number",
+        "releaseNote|更新说明|textarea"
+    };
+
+    /// <summary>「状态」列把 0/1/2 显示成中文（其余列保持接口原值）</summary>
+    private readonly Dictionary<string, RenderFragment<Dictionary<string, JsonElement>>> _cellTemplates = new();
+
+    private readonly Dictionary<string, string> _platformLabels = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["android"] = "安卓",
+        ["ios"] = "iOS",
+        ["web"] = "Web"
+    };
+
+    private readonly Dictionary<string, string> _channelLabels = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["official"] = "官方直链",
+        ["appstore"] = "App Store",
+        ["google"] = "Google Play"
+    };
+
+    private string _refreshKey = Guid.NewGuid().ToString("N");
+
+    /// <summary>上传卡片 / 新增版本是否可见（平台菜单权限码 sys_app_release:upload 或 :add）</summary>
+    private bool _canUpload;
+
+    /// <summary>行内「发布 / 下架」是否可见（权限码 sys_app_release:publish 或 :upd）</summary>
+    private bool _canPublish;
+
+    private bool _showForm;
+    private bool _busy;
+    private string? _formError;
+    private UploadedPackage? _uploaded;
+
+    private readonly CreateForm _form = new();
+
+    /// <inheritdoc />
+    protected override async Task OnInitializedAsync()
+    {
+        _canUpload = await Permissions.CanAsync("sys_app_release", "upload") || await Permissions.CanAsync("sys_app_release", "add");
+        _canPublish = await Permissions.CanAsync("sys_app_release", "publish") || await Permissions.CanAsync("sys_app_release", "upd");
+
+        _cellTemplates["status"] = row => @<text>@StatusLabel(RowStatusOf(row))</text>;
+        _cellTemplates["platform"] = row => @<text>@PlatformLabelOf(row)</text>;
+        _cellTemplates["channel"] = row => @<text>@ChannelLabelOf(row)</text>;
+        _cellTemplates["sizeBytes"] = row => @<text>@FormatSize(RowLongOf(row, "sizeBytes"))</text>;
+    }
+
+    private void OpenForm()
+    {
+        _form.Platform = "android";
+        _form.Channel = "official";
+        _form.Version = null;
+        _form.BuildNo = 1;
+        _form.MinSupportVersion = null;
+        _form.ForceUpdate = false;
+        _form.RolloutPercent = 100;
+        _form.ReleaseNote = null;
+        _formError = null;
+        _uploaded = null;
+        _showForm = true;
+    }
+
+    private void CloseForm()
+    {
+        _showForm = false;
+        _busy = false;
+        _formError = null;
+    }
+
+    /// <summary>选中更新包立刻上传：分两次请求，先拿文件元数据，再登记版本行</summary>
+    private async Task UploadAsync(InputFileChangeEventArgs args)
+    {
+        var file = args.File;
+        if (file is null)
+        {
+            return;
+        }
+
+        if (_busy)
+        {
+            return;
+        }
+
+        _busy = true;
+        _formError = null;
+        try
+        {
+            Toast.Show("正在上传更新包…", UiToastLevel.Info, 2);
+
+            var fields = new Dictionary<string, string>
+            {
+                ["platform"] = _form.Platform ?? string.Empty,
+                ["channel"] = _form.Channel ?? string.Empty
+            };
+
+            await using var stream = file.OpenReadStream(maxAllowedSize: 300L * 1024 * 1024);
+            var result = await Api.PostFormAsync<JsonElement>("/api/SysAppRelease/UploadPackage", fields, stream, file.Name, file.ContentType);
+            if (!result.Succeeded)
+            {
+                // 失败原因由 UiApiClient 统一弹「接口报错」对话框
+                _formError = result.Message;
+                return;
+            }
+
+            var uploaded = ReadUploadResult(result.Data, file.Name);
+            if (uploaded is null)
+            {
+                _formError = "上传接口没有返回文件信息（fileId / url）。";
+                return;
+            }
+
+            _uploaded = uploaded;
+            Toast.Success($"更新包已上传：{uploaded.FileName}（{FormatSize(uploaded.SizeBytes)}）");
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        var version = _form.Version?.Trim();
+        if (string.IsNullOrWhiteSpace(version))
+        {
+            _formError = "版本号必填（语义化版本，如 1.2.0）。";
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(_form.Platform) || string.IsNullOrWhiteSpace(_form.Channel))
+        {
+            _formError = "平台与渠道必填。";
+            return;
+        }
+
+        // 上架渠道不需要直链；官方渠道必须有更新包（后端发布时还会再校验一次 url + sha256）
+        var isSelfDistributed = string.Equals(_form.Channel, "official", StringComparison.OrdinalIgnoreCase);
+        if (isSelfDistributed && _uploaded is null)
+        {
+            _formError = "官方渠道请先上传更新包（appstore / google 这类上架渠道才不需要）。";
+            return;
+        }
+
+        _busy = true;
+        _formError = null;
+        try
+        {
+            var body = new Dictionary<string, object?>
+            {
+                ["platform"] = _form.Platform ?? string.Empty,
+                ["channel"] = _form.Channel ?? string.Empty,
+                ["version"] = version,
+                ["buildNo"] = _form.BuildNo,
+                ["minSupportVersion"] = string.IsNullOrWhiteSpace(_form.MinSupportVersion) ? null : _form.MinSupportVersion.Trim(),
+                ["forceUpdate"] = _form.ForceUpdate,
+                ["rolloutPercent"] = Math.Clamp(_form.RolloutPercent, 0, 100),
+                ["releaseNote"] = _form.ReleaseNote,
+                ["packageFileId"] = _uploaded?.FileId,
+                ["packageUrl"] = _uploaded?.Url,
+                ["sha256"] = _uploaded?.Sha256,
+                ["sizeBytes"] = _uploaded?.SizeBytes ?? 0L,
+                // 0 = 草稿：登记完再在列表里点「发布」上线，避免上传完就直接对外
+                ["status"] = 0
+            };
+
+            var result = await Api.PostAsync<bool>("/api/SysAppRelease/Save", body);
+            if (!result.Succeeded)
+            {
+                _formError = result.Message;
+                return;
+            }
+
+            Toast.Success($"版本 {version}（构建号 {_form.BuildNo}）已保存为草稿，确认无误后点列表里的「发布」。");
+            _showForm = false;
+            _uploaded = null;
+            _refreshKey = Guid.NewGuid().ToString("N");
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    /// <summary>发布 / 下架：发布时后端会把同平台+渠道的旧版本自动改成「已下架」</summary>
+    private async Task TogglePublishAsync(Dictionary<string, JsonElement> row)
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        var id = RowDecimalOf(row, "id");
+        var version = RowStringOf(row, "version") ?? string.Empty;
+        var platform = PlatformLabelOf(row);
+        var channel = ChannelLabelOf(row);
+        var publish = RowStatusOf(row) != 1;
+        var verb = publish ? "发布" : "下架";
+
+        var accepted = await Confirm.AskAsync(new UiConfirmRequest
+        {
+            Title = verb + "版本",
+            Message = publish
+                ? $"确定把 {platform} / {channel} 的版本 {version} 发布为当前版本吗？\n同一平台+渠道原来的已发布版本会被自动改成「已下架」，移动端下一次版本检查就会拿到这个新版本。"
+                : $"确定下架 {platform} / {channel} 的版本 {version} 吗？\n下架后移动端不再收到这个版本，已下载的客户端不受影响。",
+            ConfirmText = verb,
+            Danger = !publish
+        });
+        if (!accepted)
+        {
+            return;
+        }
+
+        _busy = true;
+        try
+        {
+            var result = await Api.PostAsync<bool>("/api/SysAppRelease/Publish", new Dictionary<string, object?>
+            {
+                ["id"] = id,
+                ["publish"] = publish
+            });
+
+            if (!result.Succeeded)
+            {
+                // 失败原因由 UiApiClient 统一弹「接口报错」对话框
+                return;
+            }
+
+            Toast.Success(publish ? $"版本 {version} 已发布为当前版本。" : $"版本 {version} 已下架。");
+            _refreshKey = Guid.NewGuid().ToString("N");
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    /// <summary>从上传接口返回体里取 fileId / url / sha256 / sizeBytes</summary>
+    private static UploadedPackage? ReadUploadResult(JsonElement data, string fallbackName)
+    {
+        if (data.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        decimal fileId = 0;
+        if (data.TryGetProperty("fileId", out var idElement))
+        {
+            if (idElement.ValueKind == JsonValueKind.Number && idElement.TryGetDecimal(out var parsedId))
+            {
+                fileId = parsedId;
+            }
+            else if (idElement.ValueKind == JsonValueKind.String && decimal.TryParse(idElement.GetString(), out var textId))
+            {
+                fileId = textId;
+            }
+        }
+
+        var url = data.TryGetProperty("url", out var urlElement) && urlElement.ValueKind == JsonValueKind.String
+            ? urlElement.GetString()
+            : null;
+
+        if (fileId <= 0 && string.IsNullOrWhiteSpace(url))
+        {
+            return null;
+        }
+
+        var sha256 = data.TryGetProperty("sha256", out var shaElement) && shaElement.ValueKind == JsonValueKind.String
+            ? shaElement.GetString()
+            : null;
+
+        var sizeBytes = 0L;
+        if (data.TryGetProperty("sizeBytes", out var sizeElement))
+        {
+            if (sizeElement.ValueKind == JsonValueKind.Number && sizeElement.TryGetInt64(out var bytes))
+            {
+                sizeBytes = bytes;
+            }
+            else if (sizeElement.ValueKind == JsonValueKind.String && long.TryParse(sizeElement.GetString(), out var textBytes))
+            {
+                sizeBytes = textBytes;
+            }
+        }
+
+        return new UploadedPackage
+        {
+            FileId = fileId,
+            Url = url,
+            Sha256 = sha256,
+            SizeBytes = sizeBytes,
+            FileName = fallbackName
+        };
+    }
+
+    private static int RowStatusOf(Dictionary<string, JsonElement> row) => (int)RowDecimalOf(row, "status");
+
+    private static string? RowStringOf(Dictionary<string, JsonElement> row, string key)
+        => row.TryGetValue(key, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
+    private static decimal RowDecimalOf(Dictionary<string, JsonElement> row, string key)
+    {
+        if (!row.TryGetValue(key, out var value))
+        {
+            return 0;
+        }
+
+        return value.ValueKind switch
+        {
+            JsonValueKind.Number when value.TryGetDecimal(out var number) => number,
+            JsonValueKind.String when decimal.TryParse(value.GetString(), out var parsed) => parsed,
+            _ => 0
+        };
+    }
+
+    private static long RowLongOf(Dictionary<string, JsonElement> row, string key) => (long)RowDecimalOf(row, key);
+
+    private string PlatformLabelOf(Dictionary<string, JsonElement> row)
+    {
+        var code = RowStringOf(row, "platform");
+        return code is null ? string.Empty : _platformLabels.TryGetValue(code, out var label) ? $"{label}（{code}）" : code;
+    }
+
+    private string ChannelLabelOf(Dictionary<string, JsonElement> row)
+    {
+        var code = RowStringOf(row, "channel");
+        return code is null ? string.Empty : _channelLabels.TryGetValue(code, out var label) ? $"{label}（{code}）" : code;
+    }
+
+    private static string StatusLabel(int status) => status switch
+    {
+        0 => "草稿",
+        1 => "已发布",
+        2 => "已下架",
+        _ => status.ToString()
+    };
+
+    /// <summary>字节数换成好读的单位</summary>
+    private static string FormatSize(long bytes)
+    {
+        if (bytes <= 0)
+        {
+            return "-";
+        }
+
+        if (bytes < 1024)
+        {
+            return bytes + " B";
+        }
+
+        if (bytes < 1024 * 1024)
+        {
+            return (bytes / 1024.0).ToString("0.#") + " KB";
+        }
+
+        return (bytes / 1024.0 / 1024.0).ToString("0.##") + " MB";
+    }
+
+    private sealed class CreateForm
+    {
+        public string? Platform { get; set; } = "android";
+        public string? Channel { get; set; } = "official";
+        public string? Version { get; set; }
+        public int BuildNo { get; set; } = 1;
+        public string? MinSupportVersion { get; set; }
+        public bool ForceUpdate { get; set; }
+        public int RolloutPercent { get; set; } = 100;
+        public string? ReleaseNote { get; set; }
+    }
+
+    private sealed class UploadedPackage
+    {
+        public decimal FileId { get; init; }
+        public string? Url { get; init; }
+        public string? Sha256 { get; init; }
+        public long SizeBytes { get; init; }
+        public string FileName { get; init; } = string.Empty;
+    }
+}

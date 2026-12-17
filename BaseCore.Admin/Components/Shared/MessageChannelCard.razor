@@ -3,6 +3,7 @@
 @inject UiApiClient Api
 @inject UiPermissionService Permissions
 @inject UiToastService Toast
+@inject UiFoldState Fold
 
 @*
     消息渠道配置卡片：同一张卡片挂两处 —— 平台配置（Scope=platform，写 PLATFORM 行，作为所有租户的默认）
@@ -16,15 +17,19 @@
             <InfoHint Text="站内信不需要额外配置；企业微信/飞书/钉钉可填群机器人 Webhook（最简单），也可填应用凭据按用户 ID 直发；短信填网关地址与令牌；邮件填 SMTP。租户留空的项自动继承平台配置。" />
         </div>
         <div class="bc-page-actions">
-            <button type="button" class="btn btn-outline-secondary" @onclick="ToggleExpanded" aria-expanded="@(_expanded ? "true" : "false")" title="@(_expanded ? "收起渠道配置" : "展开渠道配置")">
+            @* 收起状态只留「展开」：其它按钮都是对展开后的表单做事，折起来时点它们没有意义（2026-11-24 用户要求） *@
+            <button type="button" class="btn btn-outline-secondary" data-channel-toggle @onclick="ToggleExpanded" aria-expanded="@(_expanded ? "true" : "false")" title="@(_expanded ? "收起渠道配置" : "展开渠道配置")">
                 @(_expanded ? "收起" : "展开")
             </button>
-            <button type="button" class="btn btn-outline-secondary" disabled="@_loading" @onclick="ReloadAsync">重新读取</button>
-            @if (_canSave)
+            @if (_expanded)
             {
-                <button type="button" class="btn btn-primary" disabled="@_saving" @onclick="SaveAsync">
-                    @(_saving ? "保存中…" : "保存渠道配置")
-                </button>
+                <button type="button" class="btn btn-outline-secondary" disabled="@_loading" @onclick="ReloadAsync">重新读取</button>
+                @if (_canSave)
+                {
+                    <button type="button" class="btn btn-primary" disabled="@_saving" @onclick="SaveAsync">
+                        @(_saving ? "保存中…" : "保存渠道配置")
+                    </button>
+                }
             }
         </div>
     </div>
@@ -155,13 +160,20 @@
 
     protected override async Task OnInitializedAsync()
     {
+        // 切页签回来时恢复上次的展开状态（按电路 + 路由记忆，见 UiFoldState）：默认折叠，
+        // 但用户刚展开就去看了别的页签，切回来不该又收起来（菜单「切换时刷新界面」是禁用的）
+        _expanded = Fold.IsExpanded(FoldName);
         await ReloadAsync();
     }
+
+    /// <summary>这张卡的展开状态键：同一个组件在平台配置页与租户配置页各记各的</summary>
+    private string FoldName => "channel:" + (string.IsNullOrWhiteSpace(Scope) ? "tenant" : Scope);
 
     /// <summary>展开 / 收起渠道明细（默认折叠，需求：平台与租户配置里的消息渠道默认收起）</summary>
     private void ToggleExpanded()
     {
         _expanded = !_expanded;
+        Fold.SetExpanded(FoldName, _expanded);
     }
 
     private async Task ReloadAsync()
@@ -194,6 +206,7 @@
         }
         finally
         {
+            await UiWait.AfterResponseAsync();
             _loading = false;
         }
     }

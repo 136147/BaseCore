@@ -22,6 +22,20 @@
     <PackageReference Include="Quartz" />
     <!-- 二维码/条形码：只取码元矩阵，SVG 渲染在本工程里自己写（不引 SkiaSharp / System.Drawing） -->
     <PackageReference Include="ZXing.Net" />
+    <!-- App 版本检查：语义化版本比较必须用 NuGetVersion.Parse（字符串比较 "1.2.10" &lt; "1.2.9" 会错）。
+         版本号在 Directory.Packages.props 的 PackageVersion（中央包管理）。 -->
+    <PackageReference Include="NuGet.Versioning" />
+    <!-- 离线语音识别：Vosk（Apache-2.0），模型目录里放 vosk-model-small-cn-0.22 之类的中文模型，
+         识别过程不出网（见 Service/AI/Voice/VoskSpeechEngine.cs）。 -->
+    <PackageReference Include="Vosk" />
+    <!-- Elasticsearch：官方 .NET 客户端（版本在 Directory.Packages.props 的中央包管理里）。
+         只由 Service/Search/ElasticSearchService.cs 使用；配置项见 appsettings 的 Elasticsearch 段。 -->
+    <PackageReference Include="Elastic.Clients.Elasticsearch" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- AI 助手用 IHttpClientFactory 发 OpenAI 兼容请求；框架引用与 Application 层保持一致 -->
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
 
   <ItemGroup>
@@ -41,4 +55,8 @@
     <ProjectReference Include="..\..\BaseCore.File\BaseCore.File.Domain\BaseCore.File.Domain.csproj" />
   </ItemGroup>
 
+
+  <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)..\..\shared\SideHostPaths.cs" Link="SideHostPaths.cs" />
+  </ItemGroup>
 </Project>

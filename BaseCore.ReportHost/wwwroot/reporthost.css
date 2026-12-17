@@ -88,8 +88,18 @@ html[data-rh-embedded="1"] .rh-head {
     color: var(--rh-primary);
 }
 
-html[data-rh-embedded="1"] .rh-exit {
+/* 嵌入形态没有页头，「返回系统」既不能浮在右上角（会压住列表工具条上的「组件库 / 新建报表 /
+   新建看板」和设计器工具条右侧的按钮），也不该独占一行白白占高度。app.js 的 placeExitButton()
+   会把它挂进当前页签自己那一行工具条的最右边（.rh-ds-tools / .bc-print-tools / .rh-toolbar），
+   这里只负责让它跟旁边的按钮长成一样、不再带浮层的位移与阴影。 */
+html[data-rh-embedded="1"] .rh-exit.is-placed {
     display: inline-flex;
+    position: static;
+    align-self: center;
+    margin: 0 0 0 .35rem;
+    padding: .3rem .8rem;
+    font-size: .85rem;
+    box-shadow: none;
 }
 
 .rh-brand {
@@ -1219,6 +1229,42 @@ body.rh-modal-open {
     background: #f1f5f9;
     border-radius: 4px;
     padding: 0 .2rem;
+}
+
+/* 报表列表「背景」弹窗的预览块：与运行页同一套背景规则 */
+.rh-bg-preview {
+    height: 128px;
+    border-radius: .6rem;
+    border: 1px solid var(--rh-border, #dbe3ee);
+    margin: .5rem 0 .7rem;
+    background-color: #f8fafc;
+    background-position: center center;
+    background-repeat: no-repeat;
+    background-size: cover;
+}
+
+.rh-bg-preview.is-default {
+    background-color: #f5faff;
+    background-image:
+        radial-gradient(circle at 12% 8%, rgba(56, 189, 248, .30), transparent 46%),
+        radial-gradient(circle at 88% 4%, rgba(99, 102, 241, .26), transparent 48%),
+        radial-gradient(circle at 70% 96%, rgba(14, 165, 233, .20), transparent 52%),
+        repeating-linear-gradient(112deg, rgba(37, 99, 235, .055) 0 1px, transparent 1px 24px),
+        linear-gradient(135deg, #f7fbff 0%, #eaf2ff 46%, #dcebff 100%);
+}
+
+.rh-bg-preview.is-none {
+    background-image:
+        linear-gradient(45deg, #e2e8f0 25%, transparent 25%, transparent 75%, #e2e8f0 75%),
+        linear-gradient(45deg, #e2e8f0 25%, #f8fafc 25%, #f8fafc 75%, #e2e8f0 75%);
+    background-size: 16px 16px;
+    background-position: 0 0, 8px 8px;
+}
+
+.rh-bg-actions {
+    display: flex;
+    gap: .4rem;
+    margin: .5rem 0 .7rem;
 }
 
 .rh-pager {

@@ -15,6 +15,9 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\BaseCore.Dependencies\BaseCore.Dependencies.csproj" />
+    <!-- 「随站点启动 MinIO」由 FileStorageModule 通过 IBaseCoreModule 自动装配，
+         模块契约在 BaseCore.Core 里；Core 不反向依赖文件模块，不存在循环。 -->
+    <ProjectReference Include="..\..\BaseCore.Core\BaseCore.Core.csproj" />
     <ProjectReference Include="..\BaseCore.File.Domain\BaseCore.File.Domain.csproj" />
   </ItemGroup>
 

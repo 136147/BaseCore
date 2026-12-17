@@ -48,4 +48,9 @@
     <Copy SourceFiles="$(MSBuildProjectDirectory)\jwt.json" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
   </Target>
 
+
+  <ItemGroup>
+    <!-- 边车固定路径段助手：全仓唯一一份，靠链接编译进各项目（见 shared/SideHostPaths.cs 顶部约定）。 -->
+    <Compile Include="$(MSBuildThisFileDirectory)..\shared\SideHostPaths.cs" Link="SideHostPaths.cs" />
+  </ItemGroup>
 </Project>

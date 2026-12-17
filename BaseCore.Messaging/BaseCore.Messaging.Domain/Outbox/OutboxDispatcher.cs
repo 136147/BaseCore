@@ -118,7 +118,11 @@ public sealed class OutboxDispatcher : BackgroundService
                     TraceId = row.TraceId
                 };
 
-                await publisher.PublishAsync(row.Exchange ?? string.Empty, string.IsNullOrWhiteSpace(row.RoutingKey) ? row.Queue : row.RoutingKey, envelope, NoProperties, cancellationToken);
+                // 库里存的是「逻辑名」（basecore.log 这种契约名），投递这一刻才翻译成实际队列名：
+                // 同一套代码在不同部署上用不同名字空间（见 MqNaming），历史发件箱行因此不用迁移。
+                var exchange = MqNaming.Exchange(row.Exchange);
+                var routingKey = MqNaming.RoutingKey(string.IsNullOrWhiteSpace(row.RoutingKey) ? row.Queue : row.RoutingKey);
+                await publisher.PublishAsync(exchange, routingKey, envelope, NoProperties, cancellationToken);
                 sent++;
 
                 await db.Updateable<SysOutbox>()

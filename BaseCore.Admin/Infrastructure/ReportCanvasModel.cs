@@ -204,3 +204,99 @@ public sealed class ReportCanvasProps
 
     public string? Color { get; set; }
 }
+
+/// <summary>
+/// 报表整页背景（看板与表格报表共用一份）：存在 <c>SysReport.BackgroundDef</c>，
+/// JSON 形如 <c>{ "mode": "default|image|none", "url": "/api/file/stream?fileKey=…", "fileId": 123, "fit": "cover|contain|repeat" }</c>。
+/// 白名单与报表服务端的 <c>SysReportService.TryNormalizeBackground</c> 一致；解析失败一律退回默认背景。
+/// </summary>
+public sealed class ReportBackgroundSpec
+{
+    public const string ModeDefault = "default";
+    public const string ModeImage = "image";
+    public const string ModeNone = "none";
+
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
+    {
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+    };
+
+    /// <summary>default（浅色渐变 + 细网格）/ image / none</summary>
+    public string Mode { get; set; } = ModeDefault;
+
+    public string? Url { get; set; }
+
+    public decimal? FileId { get; set; }
+
+    /// <summary>cover / contain / repeat</summary>
+    public string Fit { get; set; } = "cover";
+
+    public bool IsNone => string.Equals(Mode, ModeNone, StringComparison.OrdinalIgnoreCase);
+
+    public bool IsImage => string.Equals(Mode, ModeImage, StringComparison.OrdinalIgnoreCase)
+        && !string.IsNullOrWhiteSpace(Url);
+
+    /// <summary>既不是图片也不是「无背景」→ 用样式表里的默认浅色网格</summary>
+    public bool IsDefault => !IsNone && !IsImage;
+
+    /// <summary>给容器加的类名：is-default / is-image / is-none（配合 .bc-report-bg）</summary>
+    public string CssClass => IsNone ? "is-none" : (IsImage ? "is-image" : "is-default");
+
+    /// <summary>
+    /// 给 <c>.bc-canvas</c> 加的类名。默认背景要用 <c>is-default-bg</c> 才会多画一层浅色渐变
+    /// （<c>.bc-canvas</c> 自带的白底 + 网格只够当"细网格"用）；图片由内联样式覆盖，不加类。
+    /// </summary>
+    public string CanvasClass => IsNone ? "is-none-bg" : (IsImage ? string.Empty : "is-default-bg");
+
+    public static ReportBackgroundSpec Parse(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return new ReportBackgroundSpec();
+        }
+
+        try
+        {
+            var spec = JsonSerializer.Deserialize<ReportBackgroundSpec>(json, JsonOptions) ?? new ReportBackgroundSpec();
+            var mode = (spec.Mode ?? string.Empty).Trim().ToLowerInvariant();
+            spec.Mode = mode is ModeImage or ModeNone ? mode : ModeDefault;
+            var fit = (spec.Fit ?? string.Empty).Trim().ToLowerInvariant();
+            spec.Fit = fit is "contain" or "repeat" ? fit : "cover";
+            if (spec.Mode == ModeImage && string.IsNullOrWhiteSpace(spec.Url))
+            {
+                spec.Mode = ModeDefault;
+            }
+
+            return spec;
+        }
+        catch (JsonException)
+        {
+            return new ReportBackgroundSpec();
+        }
+    }
+
+    /// <summary>
+    /// 容器内联样式。默认背景返回空串（浅色网格由 <c>.bc-canvas</c> / <c>.bc-report-bg</c> 的样式表给），
+    /// 图片与「无背景」才需要覆盖。
+    /// </summary>
+    public string Css()
+    {
+        if (IsNone)
+        {
+            return "background-image:none;background-color:transparent;";
+        }
+
+        if (!IsImage)
+        {
+            return string.Empty;
+        }
+
+        var url = $"url('{EscapeUrl(Url!)}')";
+        return Fit == "repeat"
+            ? $"background-image:{url};background-repeat:repeat;background-size:auto;"
+            : $"background-image:{url};background-repeat:no-repeat;background-position:center center;background-size:{(Fit == "contain" ? "contain" : "cover")};";
+    }
+
+    private static string EscapeUrl(string url)
+        => url.Replace("\\", "\\\\").Replace("'", "\\'");
+}

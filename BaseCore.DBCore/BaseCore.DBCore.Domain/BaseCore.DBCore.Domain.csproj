@@ -14,4 +14,8 @@
     <ProjectReference Include="..\BaseCore.DBCore.ViewModel\BaseCore.DBCore.ViewModel.csproj" />
   </ItemGroup>
 
+
+  <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)..\..\shared\SideHostPaths.cs" Link="SideHostPaths.cs" />
+  </ItemGroup>
 </Project>

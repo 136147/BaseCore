@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using BaseCore.Shared;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -146,7 +147,8 @@ public sealed class ReportHostLaunchService : IHostedService, IDisposable
     {
         var arguments = new List<string> { "--ReportHost:Enabled=true" };
 
-        var urls = GetString("PublicUrl");
+        // 监听地址与对外地址分开：PublicUrl 可能带固定段（/report），不能当 listen url 传给 Kestrel。
+        var urls = SideHostPaths.ListenUrls(_configuration, ReportHostOptions.SectionName, SideHostPaths.ReportDefaultOrigin);
         if (!string.IsNullOrWhiteSpace(urls))
         {
             arguments.Add($"--ReportHost:Urls={urls}");
@@ -156,6 +158,13 @@ public sealed class ReportHostLaunchService : IHostedService, IDisposable
         if (!string.IsNullOrWhiteSpace(baseCoreBaseUrl))
         {
             arguments.Add($"--ReportHost:BaseCoreBaseUrl={baseCoreBaseUrl}");
+        }
+
+        // 发给浏览器的地址（独立端口/独立域名对外的逃生口）：只有显式配了才传，留空让子宿主按请求现算。
+        var browserBaseUrl = GetString("BrowserBaseUrl");
+        if (!string.IsNullOrWhiteSpace(browserBaseUrl))
+        {
+            arguments.Add($"--ReportHost:BrowserBaseUrl={browserBaseUrl}");
         }
 
         var timeoutSeconds = GetString("TimeoutSeconds");

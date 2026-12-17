@@ -37,6 +37,9 @@ nuget/
 Data/
 # 例外：JobHost 的 Data/ 是源码目录（JobStore/JobEntities 等），不是运行时产物；漏提交会让 Linux CI 报 CS0234
 !BaseCore.JobHost/Data/
+# 例外：BaseCore 的 build/ 是包内 MSBuild 目标（BaseCore.targets），不是构建产物；
+# 漏提交会让干净检出的 pack 缺 build/ 条目，引用方就不会自动复制 Job/Print/Report 三个服务目录
+!BaseCore/build/
 AInitDB.txt
 *.log
 logs/

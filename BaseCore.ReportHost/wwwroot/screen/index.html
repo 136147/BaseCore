@@ -7,7 +7,9 @@
     <!--
         报表大屏（工作台独立页面）。
         和列表页不同：这里不挂 app.js，只有 screen.js —— 大屏是一个独立窗口，
-        不需要页签/导航，只要「标题 + 时钟 + 立即刷新/全屏/关闭 + 内容 + 页脚」。
+        不需要页签/导航，登录态只要「标题 + 时钟 + 立即刷新/全屏/关闭 + 内容 + 页脚」。
+        分享链接（?share=）是给外人看的：screen.js 会给 <body> 加 .bc-screen-share，
+        app.css 据此隐藏顶栏与页脚、只留报表本体，并默认铺满 + 尝试进入全屏（Esc 退出）。
         样式复用后台的 app.css（.bc-screen-* / .bc-canvas-* / .bc-sheet-* / .bc-report-svg），
         跨站引入在 screen.js 里注入（地址要等 /api/host-info 拿到 BaseCore 站点地址才知道）。
     -->
@@ -18,6 +20,22 @@
             background: #0b1220;
             color: #e5edf7;
             font-family: "Segoe UI", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+        }
+
+        /* 分享链接（?share=）的兜底：app.css 要等 /api/host-info 拿到主站地址后才注入，
+           这之前也别先把顶栏/页脚画出来（screen.js 在 boot 时给 body 加 .bc-screen-share） */
+        body.bc-screen-share {
+            overflow: hidden;
+        }
+
+        body.bc-screen-share .bc-screen-head,
+        body.bc-screen-share .bc-screen-foot {
+            display: none;
+        }
+
+        body.bc-screen-share .bc-screen {
+            padding: 0;
+            gap: 0;
         }
     </style>
 </head>

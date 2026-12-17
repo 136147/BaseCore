@@ -99,6 +99,7 @@ namespace BaseCore.Admin.Infrastructure
             var sessionId = await GetSessionIdAsync();
             if (string.IsNullOrWhiteSpace(sessionId))
             {
+                Logger.LogWarning("BCSESS GetAsync 无会话 id");
                 return null;
             }
 

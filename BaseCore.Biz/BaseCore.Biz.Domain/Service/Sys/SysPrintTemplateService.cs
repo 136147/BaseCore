@@ -113,6 +113,10 @@ namespace BaseCore.Biz.Domain
                 })
                 .ToPageListAsync(pageIndex, pageSize, total);
 
+            // 平台「运维管理 → 打印模板」是跨租户总览：把 TenantId 翻成租户名（平台 → 「平台」），
+            // 候选与文案统一走 TenantScopeLabels，别在页面里各拼一份。
+            await TenantScopeLabels.FillAsync(Db, rows, x => x.TenantId, (x, name) => x.TenantName = name);
+
             // 列表不返回模板正文（可能几十 KB × 每页 20 行），正文只在「编辑 / 预览 / 设计」时按主键取。
             return new PagedRes<SysPrintTemplateOutDto>
             {

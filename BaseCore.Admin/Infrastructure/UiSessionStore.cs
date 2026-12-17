@@ -82,12 +82,16 @@ namespace BaseCore.Admin.Infrastructure
             }
 
             var db = Multiplexer.GetDatabase();
-            if (!await db.KeyExistsAsync(key))
+
+            // 走原生连接的那几处不走 IDistributedCache，拿不到注册时的 InstanceName 前缀，
+            // 所以这里显式加应用前缀（AppKeyScope），否则会和缓存路径读写到两个不同的键。
+            var rawKey = AppKeyScope.Scope(key);
+            if (!await db.KeyExistsAsync(rawKey))
             {
                 return false;
             }
 
-            await db.KeyExpireAsync(key, ttl);
+            await db.KeyExpireAsync(rawKey, ttl);
             return true;
         }
 
@@ -129,7 +133,7 @@ namespace BaseCore.Admin.Infrastructure
                 return !string.IsNullOrWhiteSpace(await Cache.GetStringAsync(BuildKey(sessionId), cancellationToken));
             }
 
-            return await Multiplexer.GetDatabase().KeyExistsAsync(BuildKey(sessionId));
+            return await Multiplexer.GetDatabase().KeyExistsAsync(AppKeyScope.Scope(BuildKey(sessionId)));
         }
 
         /// <summary>
@@ -146,7 +150,7 @@ namespace BaseCore.Admin.Infrastructure
                 return null;
             }
 
-            var ttl = await Multiplexer.GetDatabase().KeyTimeToLiveAsync(BuildKey(sessionId));
+            var ttl = await Multiplexer.GetDatabase().KeyTimeToLiveAsync(AppKeyScope.Scope(BuildKey(sessionId)));
             return ttl is null || ttl.Value <= TimeSpan.Zero ? null : DateTime.Now.Add(ttl.Value);
         }
 
@@ -203,7 +207,7 @@ namespace BaseCore.Admin.Infrastructure
                 return await GetDeviceSessionIdAsync(deviceId, cancellationToken);
             }
 
-            var value = await Multiplexer.GetDatabase().HashGetAsync(BuildDeviceKey(deviceId), CacheDataField);
+            var value = await Multiplexer.GetDatabase().HashGetAsync(AppKeyScope.Scope(BuildDeviceKey(deviceId)), CacheDataField);
             return value.IsNullOrEmpty ? null : value.ToString();
         }
 

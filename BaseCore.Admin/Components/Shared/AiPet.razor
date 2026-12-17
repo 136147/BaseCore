@@ -1,0 +1,2111 @@
+@using System.Text
+@using System.Text.Json
+@using BaseCore.Admin.Infrastructure
+@inject UiApiClient Api
+@inject NavigationManager Nav
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+@* 右下角的智能宠物：球体可拖动、贴边收起，点开是对话面板。 *@
+<div id="bc-ai-pet" class="bc-pet" hidden="@(!_visible)">
+    @* 点击处理挂在外层 anchor 上：JS 拖拽时会 setPointerCapture，真实鼠标点下去 click 的目标会变成
+       捕获元素本身，挂在里面 avatar 上的 onclick 就收不到（2026-11-22「宠物点击没反应」）。 *@
+    <div class="bc-pet-anchor" title="AI 助手（单击打开、双击复位、可拖动）" @onclick="TogglePanelAsync">
+        <div class="bc-pet-avatar">
+            <span class="bc-pet-face">🐾</span>
+        </div>
+    </div>
+
+    @if (_open)
+    {
+        <div class="bc-pet-panel" role="dialog" aria-label="AI 助手">
+            <div class="bc-pet-head">
+                <div class="bc-pet-title">
+                    <span class="bc-pet-dot @(_status?.Ready == true ? "is-ready" : "")"></span>
+                    <strong>AI 助手</strong>
+                    @if (!string.IsNullOrWhiteSpace(_status?.ProviderLabel))
+                    {
+                        <small>@_status!.ProviderLabel · @_status.Model</small>
+                    }
+                </div>
+                <button type="button" class="bc-pet-close" title="收起" @onclick="ClosePanelAsync">×</button>
+            </div>
+
+            <div class="bc-pet-body" @ref="_body">
+                @if (_status?.Ready != true)
+                {
+                    <div class="bc-pet-setup">
+                        <strong>@(_status?.Enabled == false ? "平台已关闭 AI 对话" : "还没接上大模型")</strong>
+                        <p>@(_status?.Enabled == false
+                                ? "本地功能照旧可用：读这一页、整理表格、点按钮（查询/重置/列设置）、按关键词带你去页面（如「打开租户管理」）。要恢复对话请在平台配置里打开 AI 助手。"
+                                : "填了 AI 密钥我就能对话、按字段填表、替你点按钮、带你去别的页面；现在本地功能也能用：读页面、整理表格、点按钮（查询/重置/列设置）、按关键词跳转。")</p>
+                        @if (IsPlatformSide())
+                        {
+                            <button type="button" class="bc-pet-action" @onclick="GoConfigAsync">去平台配置 · AI 助手</button>
+                        }
+                        else
+                        {
+                            <p class="bc-muted">AI 密钥由平台管理员在「平台配置 · AI 助手」统一维护，租户端不提供这个入口。</p>
+                        }
+                    </div>
+                }
+
+                <div class="bc-pet-skills">
+                    @foreach (var skill in SkillItems)
+                    {
+                        <button type="button" class="bc-pet-skill" @onclick="() => RunSkillAsync(skill.Key)">@skill.Text</button>
+                    }
+                </div>
+
+                @if (_messages.Count == 0)
+                {
+                    <div class="bc-pet-hint">
+                        <p>@(_status?.Message ?? "你好，我是这个后台的智能宠物。")</p>
+                        <ul>
+                            <li>直接说命令：「打开租户管理」「去消息中心」「平台配置」（不用密钥）</li>
+                            <li>替你操作：「查询近7天数据」（当前列表按近 7 天筛）、「查近 7 天的消息发送日志」「打开列设置」「重置查询」「点查询」「刷新列表」（不用密钥，按菜单名自己找页面）</li>
+                            <li>「这一页能做什么」：读当前页的列表列、可填字段、按钮</li>
+                            <li>「帮我把列表整理成清单」：把表格读成可复制的文本</li>
+                        </ul>
+                    </div>
+                }
+
+                @foreach (var item in _messages)
+                {
+                    <div class="bc-pet-msg @(item.Role == "user" ? "is-user" : "is-bot")">
+                        <div class="bc-pet-bubble">@item.Text</div>
+                        @* 接口日志编号：用户说「用完了也不知道生效没有」，
+                           把这一轮落下的日志 Id 摆在气泡下面，到「操作日志」按消息 ID 一查就能对上。 *@
+                        @if (!string.IsNullOrEmpty(item.Note))
+                        {
+                            <div class="bc-pet-note">@item.Note</div>
+                        }
+                    </div>
+
+                    @* 语音自动提交的那条给个「改一下」：把原文放回输入框、连同它的回答一起撤掉，改完再发。 *@
+                    @if (item.Role == "user" && item.Exchange > 0 && item.Exchange == _voiceExchange)
+                    {
+                        <button type="button" class="bc-pet-retract" disabled="@(_busy)" @onclick="() => RetractAsync(item)">改一下</button>
+                    }
+
+                    @if (item.Table is { Length: > 0 })
+                    {
+                        <div class="bc-pet-table">
+                            <div class="bc-pet-table-head">
+                                <span>当前列表（@item.TableLines 行）</span>
+                                <button type="button" class="bc-pet-action" @onclick="() => CopyAsync(item.Table)">复制</button>
+                            </div>
+                            <pre>@item.Table</pre>
+                        </div>
+                    }
+
+                    @if (item.Actions.Count > 0)
+                    {
+                        <div class="bc-pet-actions">
+                            @foreach (var action in item.Actions)
+                            {
+                                var captured = action;
+                                <button type="button" class="bc-pet-action" disabled="@(_busy)" @onclick="() => RunActionAsync(captured)">
+                                    @ActionLabel(captured)
+                                </button>
+                            }
+                        </div>
+                    }
+                }
+
+                @if (_suggestions.Count > 0)
+                {
+                    <div class="bc-pet-actions">
+                        @foreach (var candidate in _suggestions)
+                        {
+                            var picked = candidate;
+                            <button type="button" class="bc-pet-action" disabled="@(_busy)" @onclick="() => PickLocalCommandAsync(picked)">
+                                @candidate.Name
+                            </button>
+                        }
+                    </div>
+                }
+
+                @if (_busy)
+                {
+                    <div class="bc-pet-msg is-bot">
+                        <div class="bc-pet-bubble is-typing">正在思考…</div>
+                    </div>
+                }
+            </div>
+
+            @* 录音状态条：电平条 + 计时 + 取消。
+               这块**一直渲染**、由 CSS 控制显隐（`.bc-pet.is-recording .bc-pet-listening`），
+               因为显隐/麦克风图标由 ai-pet.js 在录音开始和结束时立刻改（纯 DOM），
+               不依赖 Blazor 二次渲染——电路在重连时渲染会失败，用户就会觉得「点了没反应」。
+               注意：JS 只改**根节点的 class** 和这两个**空容器里的内容**。
+               别再让 JS 写 Blazor 渲染出来的文字节点（图标、计时器原来就是这样），
+               Blazor 的 DOM 补丁是按自己的渲染树算的，文字被外部改掉之后下一次补丁会抛
+               `Failed to execute 'appendChild' on 'Node': Invalid or unexpected token`，
+               整个电路跟着断，表现就是「用一次语音之后点什么都没反应」。 *@
+            <div class="bc-pet-listening">
+                <span class="bc-pet-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+                <span class="bc-pet-listen-text">正在听…说完会自动识别</span>
+                @* 这里原本还有一个由 JS 每 100ms 写数字的计时器（#bc-pet-timer）。
+                   它是 Blazor 渲染出来的节点、却被 JS 改文字 —— 正是下面注释说的那种「补丁算错位置」的隐患，
+                   而且录音进度已经由波形动画表达，所以直接去掉，JS 不再往 Blazor 的节点里写任何文字。 *@
+                <button type="button" class="bc-pet-listen-cancel" @onclick="CancelRecordAsync">取消</button>
+            </div>
+
+            <div class="bc-pet-input">
+                <textarea rows="1" maxlength="2000" placeholder="@(_recording ? "正在听你说…说完会自动结束" : (_status?.Ready == true ? "说点什么，回车发送" : "还没配密钥，也能先问我这一页有什么"))"
+                          disabled="@_busy"
+                          @bind="_input" @bind:event="oninput"
+                          @onkeydown="OnKeyDownAsync" @ref="_inputElement"></textarea>
+                @* 麦克风一直画出来：语音没开/模型没配时**不再整个消失**（用户会以为功能丢了），
+                   改用灰态 + 悬浮说明，点一下把「为什么不可用、去哪儿开」写进对话里。
+                   两个图标都画出来、谁显示由根节点的 `is-recording` 类决定：
+                   JS 不需要碰按钮里的文字，Blazor 也不会因为文字被改而算错补丁。 *@
+                <button type="button" class="bc-pet-mic @(_recording ? "is-recording" : string.Empty) @(_voiceOk ? string.Empty : "is-off")"
+                        title="@MicTitle"
+                        disabled="@(_busy && !_recording)"
+                        @onclick="ToggleRecordAsync"><span class="bc-pet-mic-idle">🎤</span><span class="bc-pet-mic-busy">⏹</span></button>
+                <button type="button" class="bc-pet-mic @(_speakEnabled ? "is-on" : string.Empty)"
+                        title="@(_speakEnabled ? "朗读答复：开（点击关闭）" : "朗读答复：关（点击打开）")"
+                        @onclick="ToggleSpeak">🔊</button>
+                <label class="bc-pet-attach" for="bc-pet-file"
+                       title="选一个文件：我会把它填进页面上对应的上传框（文件只能由你自己挑，浏览器不允许我代选）">📎</label>
+                <input type="file" id="bc-pet-file" class="bc-pet-file" tabindex="-1" aria-hidden="true" />
+                <button type="button" class="bc-pet-send" title="发送" disabled="@(_busy || string.IsNullOrWhiteSpace(_input))"
+                        @onclick="SendAsync">发送</button>
+            </div>
+        </div>
+    }
+</div>
+
+@code {
+    /// <summary>
+    /// 当前身份的导航树（由 MainLayout 传下来）。宠物靠它「认识这套菜单」：
+    /// 用户说「查近 7 天的消息发送日志」时，先在树上按菜单名找到页面，再跳过去填条件、点查询，
+    /// 而不是只认死写的那几个页面地址。
+    /// </summary>
+    [Parameter] public List<MenuTreeOut>? Menus { get; set; }
+
+    /// <summary>
+    /// 是否显示宠物球。默认不显示：要等 <c>/api/UiAi/Status</c> 回话，确认这个小球该不该出现
+    /// （未登录、接口异常、无权限时都不该出现）之后再显示。
+    /// </summary>
+    /// <remarks>
+    /// 2026-11-24 用户明确要求「宠物默认不显示，等接口返回是否显示再显示」——此前试过默认显示，
+    /// 好处是接管时不会「迟一步冒出来」，但状态没回来就先画出来是不对的；现在反过来：
+    /// 预渲染的 HTML 里带 <c>hidden</c>，不占视觉、也不闪，状态回来再置 true 并重画一次。
+    /// </remarks>
+    private bool _visible;
+    private bool _open;
+    private bool _busy;
+    private bool _jsReady;
+    private string _input = string.Empty;
+
+    /// <summary>
+    /// 上一次渲染时输入框里是什么。用来发现「输入已经从有字变空」，再用 JS 把 DOM 抹干净
+    /// （Blazor 的 @bind 在「新值等于上次渲染值」时不会写 DOM，手打的内容发送后可能还留在框里）。
+    /// </summary>
+    private string _lastRenderedInput = string.Empty;
+    private UiAiStatusOut? _status;
+
+    /// <summary>语音输入是否可用（平台开了语音、模型在）：不可用时麦克风变灰并给出原因。</summary>
+    private bool _voiceOk;
+    private bool _recording;
+    private bool _finishing;
+    private bool _speakEnabled;
+    private string _voiceMessage = string.Empty;
+    private ElementReference _body;
+    private ElementReference _inputElement;
+    private DotNetObjectReference<AiPet>? _selfRef;
+    private readonly List<ChatItem> _messages = new();
+
+    /// <summary>这一句是不是刚从语音听写来的（决定要不要给「像哪个菜单」的候选）。</summary>
+    private bool _voicePending;
+
+    /// <summary>轮次自增器：每次语音自动提交开一轮，用来把「问 + 答」标成同一组，撤回时一起撤。</summary>
+    private int _exchangeSeq;
+
+    /// <summary>当前还允许撤回的那一轮（0 = 没有；手打新消息会清掉它）。</summary>
+    private int _voiceExchange;
+
+    /// <summary>下一轮语音提交要用的轮次号，由 FinishRecordAsync 在调用 SendAsync 之前写好。</summary>
+    private int _pendingExchange;
+
+    /// <summary>
+    /// 待滚动标记：StateHasChanged 之后 DOM 还没更新完，此刻量 scrollHeight 是旧值，
+    /// 所以只置标记，真正滚动放到 OnAfterRenderAsync（渲染完成）里做。
+    /// </summary>
+    private bool _scrollPending;
+
+    /// <summary>语音没听准时给出的候选菜单，点一下就等于执行那条本地命令。</summary>
+    private List<LocalCommand> _suggestions = new();
+
+    /// <summary>
+    /// 技能条：这些不需要大模型也能用（只读 DOM / 本地跳转），配好密钥之后再叠上对话与写操作。
+    /// Key 在 RunSkillAsync 里分流，Text 是按钮上的中文。
+    /// </summary>
+    private static readonly (string Key, string Text)[] Skills =
+    {
+        ("digest", "这一页能做什么"),
+        ("table", "整理当前表格"),
+        ("weekdata", "查询近7天数据"),
+        ("config", "去平台配置"),
+        ("help", "怎么用我")
+    };
+
+    /// <summary>
+    /// 内置命令：不依赖大模型，认关键词直接跳转。
+    /// 平台端与租户端路由不同（/admin/plat/** 与 /admin/sys/**），两边各写一条；空串 = 这一端没有该页面。
+    /// 别名按长度优先匹配（「在线用户」不会被「用户」抢走），所以短的通用词也可以放心写。
+    /// </summary>
+    private sealed record LocalCommand(string Name, string PlatformPath, string TenantPath, string[] Aliases);
+
+    private static readonly LocalCommand[] LocalCommands =
+    {
+        new("租户管理", "/admin/plat/tenant", "/admin/sys/tenant", new[] { "租户管理", "租户列表", "租户" }),
+        new("租户审核", "/admin/plat/tenant-audit", string.Empty, new[] { "租户审核", "审核租户" }),
+        new("用户管理", "/admin/plat/admin", "/admin/sys/user", new[] { "用户管理", "用户列表", "用户" }),
+        new("角色管理", "/admin/plat/role", "/admin/sys/role", new[] { "角色管理", "角色" }),
+        new("菜单管理", "/admin/plat/menu", "/admin/sys/menu", new[] { "菜单管理", "菜单" }),
+        new("应用管理", "/admin/plat/app", "/admin/sys/app", new[] { "应用管理", "外部应用", "应用" }),
+        new("平台配置", "/admin/plat/config", "/admin/sys/config", new[] { "平台配置", "系统配置", "配置" }),
+        new("操作日志", "/admin/plat/operation-log", "/admin/sys/operation-log", new[] { "操作日志", "操作记录", "日志" }),
+        new("在线用户", "/admin/plat/online", "/admin/sys/online", new[] { "在线用户", "在线" }),
+        new("消息中心", "/admin/plat/message/inbox", "/admin/sys/message/inbox", new[] { "消息中心", "站内信", "消息" }),
+        new("数据字典", string.Empty, "/admin/sys/param", new[] { "数据字典", "字典", "参数" }),
+        new("组织管理", string.Empty, "/admin/sys/org", new[] { "组织管理", "组织架构", "部门" }),
+        new("定时任务", string.Empty, "/admin/sys/job", new[] { "定时任务", "任务列表", "任务" }),
+        new("打印模板", string.Empty, "/admin/sys/print", new[] { "打印模板", "打印" }),
+        new("报表", "/admin/plat/report", "/admin/sys/report", new[] { "报表列表", "报表" }),
+        new("文件管理", "/admin/plat/file", "/admin/sys/file", new[] { "文件管理", "文件" }),
+        new("编号规则", "/admin/plat/number-rule", "/admin/sys/number-rule", new[] { "编号规则", "流水号" }),
+        new("数据库连接", "/admin/plat/db-connection", "/admin/sys/db-connection", new[] { "数据库连接", "数据库" }),
+        new("接口令牌", "/admin/plat/api-token", "/admin/sys/api-token", new[] { "接口令牌", "令牌" }),
+        new("导入配置", string.Empty, "/admin/sys/import-config", new[] { "导入配置", "导入" })
+    };
+
+    private sealed class ChatItem
+    {
+        public string Role { get; init; } = "bot";
+        public string Text { get; init; } = string.Empty;
+        public List<UiAiActionOut> Actions { get; init; } = new();
+        public string? Table { get; init; }
+        public int TableLines { get; init; }
+
+        /// <summary>语音自动提交那一轮的序号：>0 表示这条属于可撤回的一问一答（0 = 手打的消息，不可撤回）。</summary>
+        public int Exchange { get; init; }
+
+        /// <summary>气泡下方的一行小字（如「接口日志 #123…」），空 = 不显示。</summary>
+        public string? Note { get; init; }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            await LoadStatusAsync();
+
+            if (!_visible)
+            {
+                return;
+            }
+
+            // hidden="@(!_visible)" 是渲染期算出来的：OnAfterRenderAsync 里把 _visible 改成 true
+            // 不会自动重画，DOM 上会一直留着 hidden 属性 —— 表现就是「球已经摆好位置，但整块被藏住」。
+            // 所以这里必须主动重渲染一次，再交给 JS 初始化拖拽/贴边。
+            await InvokeAsync(StateHasChanged);
+
+            await EnsureJsAsync();
+        }
+
+        // 消息渲染完才滚：在 StateHasChanged 之后立刻滚动量到的是旧的 scrollHeight，
+        // 表现就是「打开面板/发完消息，聊天框停在上面，看不到最新一条」。
+        if (_scrollPending)
+        {
+            _scrollPending = false;
+            await ScrollToEndNowAsync();
+        }
+
+        // 输入框「从有字变空」时用 JS 直接把 DOM 抹掉：@bind 认为新值等于上次渲染值就不写 DOM，
+        // 于是手打的字发送后还留在框里（用户反馈「回车后输入没清理」）。
+        if (string.IsNullOrEmpty(_input) && !string.IsNullOrEmpty(_lastRenderedInput))
+        {
+            await ClearInputBoxAsync();
+        }
+
+        _lastRenderedInput = _input;
+    }
+
+    /// <summary>把输入框在 DOM 里抹空（配合 @bind 的漏更新，见 OnAfterRenderAsync 里的说明）。</summary>
+    private async Task ClearInputBoxAsync()
+    {
+        if (!_jsReady)
+        {
+            return;
+        }
+
+        try
+        {
+            await JS.InvokeVoidAsync("bcPet.clearInput");
+        }
+        catch (Exception ex) when (IsJsGone(ex))
+        {
+        }
+        catch (InvalidOperationException)
+        {
+        }
+    }
+
+    private async Task LoadStatusAsync()
+    {
+        try
+        {
+            var result = await Api.PostAsync<UiAiStatusOut>("/api/UiAi/Status", new { });
+            if (!result.Succeeded || result.Data is null)
+            {
+                _visible = false;
+                return;
+            }
+
+            _status = result.Data;
+
+            // 总开关关掉（平台配置 · AI 助手里的「启用 AI 对话」）就整个不显示宠物：用户关了功能却还在右下角
+            // 看到球，会以为没关掉（2026-11-24 反馈「启用AI对话关了，刷新界面还是出现了」）。
+            // 注意与「没配 Key」区分开：没配 Key 只是不能真的对话，本地技能/命令仍然可用，球照常显示。
+            _visible = result.Data.Enabled;
+        }
+        catch (Exception)
+        {
+            // 读不到状态（未登录/接口异常）就整个不渲染，宠物不能把后台页面搞出红字
+            _visible = false;
+        }
+
+        if (_visible)
+        {
+            await LoadVoiceAsync();
+        }
+    }
+
+    /// <summary>
+    /// 问一次语音输入可用性：不可用时麦克风变灰（不再消失），hover / 点按都会把原因说清楚。
+    /// </summary>
+    private async Task LoadVoiceAsync()
+    {
+        try
+        {
+            var result = await Api.PostAsync<UiVoiceOut>("/api/UiAiVoice/Status", new { });
+            _voiceMessage = result.Data?.Message ?? string.Empty;
+            _voiceOk = result.Succeeded && result.Data is not null && string.IsNullOrEmpty(_voiceMessage);
+        }
+        catch (Exception)
+        {
+            // 问不到状态也别让麦克风「消失」：留一句原因，用户点它就能知道去查哪里
+            _voiceOk = false;
+            _voiceMessage = "问不到语音状态（接口异常），刷新页面再试。";
+        }
+    }
+
+    /// <summary>麦克风的悬浮说明：不可用时把原因（没开 / 模型目录不对）直接写出来，别让按钮无声无息。</summary>
+    private string MicTitle
+        => _recording
+            ? "点这里立刻结束并识别（说完会自动结束）"
+            : _voiceOk
+                ? "语音输入：点一下开始，说完自动识别（本机离线）"
+                : "语音输入不可用：" + (string.IsNullOrWhiteSpace(_voiceMessage) ? "还没就绪" : _voiceMessage);
+
+    private async Task ToggleRecordAsync()
+    {
+        if (_recording)
+        {
+            // 用户等不及自动结束：点 ⏹ 立刻结束并识别
+            await FinishRecordAsync("manual");
+            return;
+        }
+
+        if (_busy || _finishing)
+        {
+            return;
+        }
+
+        // 语音没就绪时按钮仍然在（不再整个消失），点一下把原因和开关位置说清楚
+        if (!_voiceOk)
+        {
+            _messages.Add(new ChatItem
+            {
+                Role = "bot",
+                Text = "语音输入现在用不了：" + (string.IsNullOrWhiteSpace(_voiceMessage) ? "还没就绪（开关没开或模型没找到）" : _voiceMessage),
+                Note = "模型已随程序发布（程序目录下的 vosk-model-small-cn-0.22），通常只需要平台管理员在「平台配置 → AI 助手 → 语音输入」里把开关打开；要换模型才需要填目录。文字对话和本地命令不受影响。"
+            });
+            StateHasChanged();
+            await Task.CompletedTask;
+            return;
+        }
+
+        string raw;
+        try
+        {
+            raw = await JS.InvokeAsync<string>("bcPet.startRecording");
+        }
+        catch (Exception ex) when (IsJsGone(ex))
+        {
+            raw = "{\"ok\":false,\"message\":\"页面脚本还没准备好，刷新一下再试。\"}";
+        }
+
+        if (!ReadRecordResult(raw, out var message, out _))
+        {
+            _messages.Add(new ChatItem { Role = "bot", Text = message });
+            await ScrollToEndAsync();
+            return;
+        }
+
+        // 不再往对话里塞「在听了」：状态条就在输入框上方，能看见在听、已录多久、还能取消
+        _recording = true;
+        StateHasChanged();
+    }
+
+    /// <summary>JS 侧自动结束了录音（说完静音 1.3 秒 / 说了 20 秒 / 8 秒没人说话）：直接停止并识别。</summary>
+    [JSInvokable]
+    public async Task OnRecorderAutoStop(string reason)
+    {
+        if (!_recording)
+        {
+            return;
+        }
+
+        try
+        {
+            await FinishRecordAsync(string.IsNullOrWhiteSpace(reason) ? "auto" : reason);
+        }
+        catch (Exception ex) when (IsJsGone(ex))
+        {
+            // 电路刚好在这一刻断了：录音已经停了，什么都不用补
+        }
+        catch (Exception ex)
+        {
+            // 这条链路是 JS 主动回调进来的，异常逃出去会被 Renderer 当成电路级错误直接关掉电路
+            _recording = false;
+            _messages.Add(new ChatItem { Role = "bot", Text = "识别出错了：" + ex.Message + "。可以再说一次，或者改成打字。" });
+            StateHasChanged();
+        }
+    }
+
+    /// <summary>
+    /// 「改一下」：把语音自动提交的那句放回输入框，连同它的回答一起撤掉，让用户改完再发。
+    /// 只对语音轮次生效（手打的消息 Exchange = 0，不出现这个按钮）。
+    /// </summary>
+    private async Task RetractAsync(ChatItem item)
+    {
+        if (_busy || item is null || item.Exchange <= 0)
+        {
+            return;
+        }
+
+        _input = item.Text;
+        _messages.RemoveAll(m => m.Exchange == item.Exchange);
+        _voiceExchange = 0;
+
+        await ScrollToEndAsync();
+        StateHasChanged();
+
+        try
+        {
+            await JS.InvokeVoidAsync("bcPet.focus", _inputElement);
+        }
+        catch (Exception ex) when (IsJsGone(ex))
+        {
+        }
+    }
+
+    private async Task CancelRecordAsync()
+    {
+        if (!_recording)
+        {
+            return;
+        }
+
+        _recording = false;
+        try
+        {
+            await JS.InvokeVoidAsync("bcPet.cancelRecording");
+        }
+        catch (Exception ex) when (IsJsGone(ex))
+        {
+        }
+
+        StateHasChanged();
+    }
+
+    /// <summary>
+    /// 停止录音 → 后端本地模型识别 → 填进输入框并直接发送。
+    /// reason：auto/silence/timeout（JS 自动结束）或 manual（用户点 ⏹）。
+    /// </summary>
+    private async Task FinishRecordAsync(string reason)
+    {
+        if (_finishing)
+        {
+            return;
+        }
+
+        _finishing = true;
+        _recording = false;
+        StateHasChanged();
+
+        try
+        {
+            string raw;
+            try
+            {
+                raw = await JS.InvokeAsync<string>("bcPet.stopRecording", reason);
+            }
+            catch (Exception ex) when (IsJsGone(ex))
+            {
+                raw = "{}";
+            }
+
+            using var doc = string.IsNullOrWhiteSpace(raw) ? null : JsonDocument.Parse(raw);
+            var root = doc?.RootElement;
+            var audio = StringOf(root, "audio");
+            var spentMs = NumberOf(root, "ms");
+            var jsMessage = StringOf(root, "message");
+
+            if (string.IsNullOrEmpty(audio))
+            {
+                _messages.Add(new ChatItem
+                {
+                    Role = "bot",
+                    Text = string.IsNullOrWhiteSpace(jsMessage) ? "没录到声音，再说一次试试？" : jsMessage!
+                });
+                await ScrollToEndAsync();
+                return;
+            }
+
+            if (spentMs < 350)
+            {
+                _messages.Add(new ChatItem { Role = "bot", Text = "这段太短了（不到 0.4 秒），说完停顿一下会自动识别。" });
+                await ScrollToEndAsync();
+                return;
+            }
+
+            _busy = true;
+            StateHasChanged();
+
+            var result = await Api.PostAsync<UiVoiceOut>("/api/UiAiVoice/Transcribe", new { audio });
+            var text = (result.Data?.Text ?? string.Empty).Trim();
+
+            if (!result.Succeeded || text.Length == 0)
+            {
+                _messages.Add(new ChatItem
+                {
+                    Role = "bot",
+                    Text = result.Data?.Message ?? result.Message ?? "语音识别失败，可以改成打字。",
+                    Note = LogNote(result.Data?.LogId ?? 0)
+                });
+                await ScrollToEndAsync();
+                return;
+            }
+
+            _messages.Add(new ChatItem { Role = "bot", Text = "听成：「" + text + "」", Note = LogNote(result.Data!.LogId) });
+            _input = text;
+            _busy = false;
+            await ScrollToEndAsync();
+
+            _voicePending = true;
+            _pendingExchange = ++_exchangeSeq;
+            await SendAsync();
+        }
+        finally
+        {
+            _busy = false;
+            _finishing = false;
+            StateHasChanged();
+        }
+    }
+
+    /// <summary>解析 JS 返回的 {ok,message} 或 {audio,ms,reason,message}。</summary>
+    private static bool ReadRecordResult(string? raw, out string message, out string? audio)
+    {
+        message = "打不开麦克风，检查一下系统麦克风权限。";
+        audio = null;
+
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return false;
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(raw);
+            var root = (JsonElement?)doc.RootElement;
+            audio = StringOf(root, "audio");
+
+            var text = StringOf(root, "message");
+            if (!string.IsNullOrWhiteSpace(text))
+            {
+                message = text!;
+            }
+
+            return root!.Value.TryGetProperty("ok", out var okValue) && okValue.ValueKind == JsonValueKind.True;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static string? StringOf(JsonElement? root, string name)
+        => root is { ValueKind: JsonValueKind.Object } element
+           && element.TryGetProperty(name, out var value)
+           && value.ValueKind == JsonValueKind.String
+            ? value.GetString()
+            : null;
+
+    private static int NumberOf(JsonElement? root, string name)
+        => root is { ValueKind: JsonValueKind.Object } element
+           && element.TryGetProperty(name, out var value)
+           && value.ValueKind == JsonValueKind.Number
+           && value.TryGetInt32(out var number)
+            ? number
+            : 0;
+
+    private void ToggleSpeak()
+    {
+        _speakEnabled = !_speakEnabled;
+
+        if (!_speakEnabled)
+        {
+            _ = JS.InvokeVoidAsync("bcPet.stopSpeak");
+        }
+
+        StateHasChanged();
+    }
+
+    /// <summary>朗读答复：走浏览器 speechSynthesis（系统本地语音，不联网）；失败静默。</summary>
+    private async Task SpeakAsync(string? text)
+    {
+        if (!_speakEnabled || string.IsNullOrWhiteSpace(text))
+        {
+            return;
+        }
+
+        try
+        {
+            await JS.InvokeVoidAsync("bcPet.speak", text);
+        }
+        catch (Exception ex) when (IsJsGone(ex))
+        {
+            // 不支持的浏览器就当没这功能
+        }
+    }
+
+    private async Task EnsureJsAsync()
+    {
+        if (_jsReady)
+        {
+            return;
+        }
+
+        try
+        {
+            _selfRef ??= DotNetObjectReference.Create(this);
+            _jsReady = await JS.InvokeAsync<bool>("bcPet.init", _selfRef);
+        }
+        catch (Exception ex) when (IsJsGone(ex))
+        {
+            _jsReady = false;
+        }
+    }
+
+    private async Task TogglePanelAsync()
+    {
+        if (_open)
+        {
+            await ClosePanelAsync();
+            return;
+        }
+
+        _open = true;
+
+        // 语音开关可能在「平台配置 → AI 助手」刚被打开，重新问一次状态：
+        // 不然用户得刷新整页才看到麦克风亮起来（2026-11-25）
+        if (!_voiceOk && !_recording)
+        {
+            await LoadVoiceAsync();
+        }
+
+        // 每次展开都直接落到最新一条：面板关着的时候内容还在变（技能条、本地命令回复都可能追加）
+        _scrollPending = true;
+        StateHasChanged();
+        await Task.Yield();
+
+        try
+        {
+            await JS.InvokeVoidAsync("bcPet.reveal");
+            await _inputElement.FocusAsync();
+        }
+        catch (Exception ex) when (IsJsGone(ex))
+        {
+            // JS 没准备好不影响对话本身
+        }
+    }
+
+    /// <summary>
+    /// 收起面板的统一出口：**顺手清空输入框和候选**。
+    /// 不清的话用户打完一段、关掉宠物、下次再打开，上次那段字还躺在框里（用户反馈的「没有清空」）。
+    /// 只清输入，不动对话记录——记录是这一整场会话的上下文，重新打开应该还看得见。
+    /// </summary>
+    private void HidePanel()
+    {
+        _open = false;
+        _input = string.Empty;
+        _suggestions = new List<LocalCommand>();
+    }
+
+    private async Task ClosePanelAsync()
+    {
+        if (_recording)
+        {
+            await CancelRecordAsync();
+        }
+
+        HidePanel();
+        StateHasChanged();
+        await Task.CompletedTask;
+    }
+
+    private async Task OnKeyDownAsync(KeyboardEventArgs args)
+    {
+        if (args.Key == "Escape" && _recording)
+        {
+            await CancelRecordAsync();
+            return;
+        }
+
+        if (args.Key != "Enter" || args.ShiftKey)
+        {
+            return;
+        }
+
+        await SendAsync();
+    }
+
+    [JSInvokable]
+    public async Task OnEscapePressed()
+    {
+        if (_open)
+        {
+            HidePanel();
+            StateHasChanged();
+        }
+
+        await Task.CompletedTask;
+    }
+
+    [JSInvokable]
+    public Task OnPetSnapped(string side) => Task.CompletedTask;
+
+    /// <summary>
+    /// 用户从宠物的 📎 里选了文件：JavaScript 已经把它塞进页面上那个上传框的 input.files，
+    /// 这里只负责回一句反馈（真正的上传由页面自己的控件发起，AI 不碰文件内容）。
+    /// </summary>
+    [JSInvokable]
+    public async Task OnFileAttached(string names)
+    {
+        _messages.Add(new ChatItem
+        {
+            Role = "bot",
+            Text = string.IsNullOrWhiteSpace(names)
+                ? "文件已交给页面上的上传框，等页面自己上传完成。"
+                : $"已把「{names}」交给页面上的上传框，接下来由页面自己上传。"
+        });
+
+        await ScrollToEndAsync();
+        StateHasChanged();
+    }
+
+    /// <summary>
+    /// 没有找到可填充的文件框、或者浏览器拒绝写入 input.files 时，由 JavaScript 回调过来。
+    /// </summary>
+    [JSInvokable]
+    public async Task OnFileRejected(string reason)
+    {
+        _messages.Add(new ChatItem
+        {
+            Role = "bot",
+            Text = string.IsNullOrWhiteSpace(reason) ? "这个上传框接不住文件，请直接在页面上手动选。" : reason
+        });
+
+        await ScrollToEndAsync();
+        StateHasChanged();
+    }
+
+    /// <summary>
+    /// 技能条：租户端不给「去平台配置」（那是平台管理员才有的入口，放出去就是越权跳转）。
+    /// </summary>
+    private IEnumerable<(string Key, string Text)> SkillItems
+        => IsPlatformSide() ? Skills : Skills.Where(skill => skill.Key != "config");
+
+    private async Task GoConfigAsync()
+    {
+        // 双保险：桌面上即便有残留入口，租户端也不许跳到平台配置（2026-11-22 用户反馈的越权）。
+        if (!IsPlatformSide())
+        {
+            _messages.Add(new ChatItem
+            {
+                Role = "bot",
+                Text = "平台配置只有平台管理员能进，租户端不提供这个入口。要配 AI 密钥，请用平台账号登录后台。"
+            });
+            StateHasChanged();
+            return;
+        }
+
+        HidePanel();
+        Nav.NavigateTo("/admin/plat/config");
+        await Task.CompletedTask;
+    }
+
+    private bool IsPlatformSide()
+        => Nav.ToBaseRelativePath(Nav.Uri).StartsWith("admin/plat", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// 认关键词：最长命中优先（避免「在线用户」被「用户」抢走）。只处理短句，长句子交给大模型。
+    /// </summary>
+    private static bool TryMatchLocalCommand(string text, out LocalCommand? command, out string alias)
+    {
+        command = null;
+        alias = string.Empty;
+
+        var normalized = text.Trim().TrimEnd('。', '？', '?', '！', '!', '.', '，', ',', ' ');
+        if (normalized.Length == 0 || normalized.Length > 24)
+        {
+            return false;
+        }
+
+        foreach (var candidate in LocalCommands)
+        {
+            foreach (var word in candidate.Aliases)
+            {
+                if (word.Length <= alias.Length)
+                {
+                    continue;
+                }
+
+                if (normalized.Contains(word, StringComparison.OrdinalIgnoreCase))
+                {
+                    command = candidate;
+                    alias = word;
+                }
+            }
+        }
+
+        return command is not null;
+    }
+
+    /// <summary>
+    /// 语音听写常把同音字听错（小模型把「租户管理」听成「窗户管理」）：
+    /// 没命中本地命令时，按编辑距离找出最近的两个菜单，给按钮让用户点一下，不用重录。
+    /// 只在「这一句来自语音」且是短句时启用，避免把正常的对话/长句拦成猜菜单。
+    /// </summary>
+    private List<LocalCommand> SuggestLocalCommands(string text)
+    {
+        var normalized = NormalizeForMatch(text);
+        if (normalized.Length == 0 || normalized.Length > 16)
+        {
+            return new List<LocalCommand>();
+        }
+
+        var scored = new List<(LocalCommand Command, int Distance)>();
+        foreach (var command in LocalCommands)
+        {
+            var best = int.MaxValue;
+            foreach (var word in command.Aliases.Append(command.Name))
+            {
+                var candidate = NormalizeForMatch(word);
+                if (candidate.Length == 0)
+                {
+                    continue;
+                }
+
+                var distance = Levenshtein(normalized, candidate);
+                if (distance < best)
+                {
+                    best = distance;
+                }
+            }
+
+            // 差 2 个字以内才算「像」：再远就成了瞎猜
+            if (best <= 2)
+            {
+                scored.Add((command, best));
+            }
+        }
+
+        return scored
+            .OrderBy(item => item.Distance)
+            .ThenBy(item => item.Command.Name, StringComparer.Ordinal)
+            .Select(item => item.Command)
+            .Take(2)
+            .ToList();
+    }
+
+    /// <summary>比较用：去掉空白与常见口语前缀（打开/去/进入/带我去/帮我打开）。</summary>
+    private static string NormalizeForMatch(string? text)
+    {
+        var value = (text ?? string.Empty).Trim();
+        foreach (var prefix in LocalCommandPrefixes)
+        {
+            if (value.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                value = value[prefix.Length..];
+                break;
+            }
+        }
+
+        return value.Replace(" ", string.Empty, StringComparison.Ordinal)
+                    .Replace("　", string.Empty, StringComparison.Ordinal)
+                    .Trim();
+    }
+
+    private static readonly string[] LocalCommandPrefixes = ["请帮我", "帮我", "带我去", "给我打开", "打开", "进入", "去", "看看"];
+
+    private static int Levenshtein(string left, string right)
+    {
+        if (left.Length == 0)
+        {
+            return right.Length;
+        }
+
+        if (right.Length == 0)
+        {
+            return left.Length;
+        }
+
+        var previous = new int[right.Length + 1];
+        var current = new int[right.Length + 1];
+        for (var j = 0; j <= right.Length; j++)
+        {
+            previous[j] = j;
+        }
+
+        for (var i = 1; i <= left.Length; i++)
+        {
+            current[0] = i;
+            for (var j = 1; j <= right.Length; j++)
+            {
+                var cost = left[i - 1] == right[j - 1] ? 0 : 1;
+                current[j] = Math.Min(Math.Min(current[j - 1] + 1, previous[j] + 1), previous[j - 1] + cost);
+            }
+
+            (previous, current) = (current, previous);
+        }
+
+        return previous[right.Length];
+    }
+
+    private static bool LooksLikeHelp(string text)
+        => text.Contains("帮助", StringComparison.Ordinal)
+           || text.Contains("命令", StringComparison.Ordinal)
+           || text.Contains("能做什么", StringComparison.Ordinal)
+           || text.Contains("怎么用", StringComparison.Ordinal)
+           || text.Contains("功能", StringComparison.Ordinal) && text.Length <= 12;
+
+    /// <summary>点候选按钮：等于执行那条本地命令，并清掉候选。</summary>
+    private async Task PickLocalCommandAsync(LocalCommand command)
+    {
+        _suggestions = new List<LocalCommand>();
+        await OpenLocalCommandAsync(command);
+        await ScrollToEndAsync();
+        StateHasChanged();
+    }
+
+    private Task OpenLocalCommandAsync(LocalCommand command)
+    {
+        var platform = IsPlatformSide();
+        var path = platform ? command.PlatformPath : command.TenantPath;
+
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            _messages.Add(new ChatItem
+            {
+                Role = "bot",
+                Text = $"「{command.Name}」在{(platform ? "平台端" : "租户端")}没有对应页面。换个说法，或者点技能条看看我还能做什么。"
+            });
+
+            return Task.CompletedTask;
+        }
+
+        _messages.Add(new ChatItem
+        {
+            Role = "bot",
+            Text = $"这就带你去「{command.Name}」。",
+            Actions = new List<UiAiActionOut> { new() { Type = "navigate", Path = path, Label = command.Name } }
+        });
+
+        // 直接跳过去：用户说的是命令，不是想看一个"是否跳转"的确认按钮。
+        Nav.NavigateTo(path);
+        return Task.CompletedTask;
+    }
+
+    /// <summary>一条「页面操作」命令：先回一句说明，再按顺序执行动作（不再等用户点按钮）。</summary>
+    private sealed record PagePlan(string Reply, List<UiAiActionOut> Actions);
+
+    /// <summary>
+    /// 不依赖大模型的页面操作命令：点按钮、填查询条件、查近 7 天数据（当前页或话里点名的那一页）。
+    /// 和本地菜单跳转同一档待遇——「不用配密钥也能用」，所以判定全在客户端做完，不走模型。
+    /// </summary>
+    private PagePlan? BuildPagePlan(string message)
+    {
+        var compact = message.Replace(" ", string.Empty).Replace("　", string.Empty);
+
+        // 「查近 7 天的消息发送日志」「看看今天失败的操作日志」「查昨天的消息发送日志」这类说法：
+        // 先在导航树里按菜单名找页面（消息发送日志 / 操作日志 / 接口访问日志…），再跳过去填日期、点查询。
+        // 不再写死「操作日志」——用户说哪一页就去哪一页，这是他抱怨的根源。
+        var span = ExtractTimeSpan(compact);
+        var target = ResolveMenuTarget(compact);
+        var wantsQuery = LooksLikeQueryIntent(compact);
+        var currentPath = "/" + Nav.ToBaseRelativePath(Nav.Uri).Split('?')[0].TrimStart('/');
+
+        if (target is not null || (span is not null && wantsQuery))
+        {
+            var actions = new List<UiAiActionOut>();
+            var pagePath = target is null ? null : AbsoluteMenuPath(target);
+            var pageName = target?.Name?.Trim();
+
+            if (!string.IsNullOrWhiteSpace(pagePath) && !SamePath(currentPath, pagePath!))
+            {
+                actions.Add(new UiAiActionOut { Type = "navigate", Path = pagePath, Label = pageName });
+            }
+
+            if (span is null)
+            {
+                // 只说页面、没给条件：打开就行，别自作主张点查询。
+                return actions.Count == 0
+                    ? new PagePlan("已经在「" + pageName + "」这一页了。", actions)
+                    : new PagePlan("好，带你去「" + pageName + "」。", actions);
+            }
+
+            actions.Add(new UiAiActionOut { Type = "autoDate", Field = span, Label = "按时间筛选：" + span });
+            actions.Add(new UiAiActionOut { Type = "click", Target = "查询", Label = "点「查询」" });
+
+            var parts = new List<string>();
+            if (actions.Count > 2)
+            {
+                parts.Add("去「" + pageName + "」页");
+            }
+
+            parts.Add("按「" + DisplaySpan(span) + "」筛");
+            parts.Add("点「查询」");
+            return new PagePlan("好，" + string.Join("、", parts) + "。", actions);
+        }
+
+        if (compact.Contains("列设置", StringComparison.Ordinal))
+        {
+            return new PagePlan("这就把「列设置」打开。", new List<UiAiActionOut>
+            {
+                new() { Type = "click", Target = "列设置", Label = "打开列设置" }
+            });
+        }
+
+        // 只认「重置查询条件」这一种：单独一个「重置」可能指表单里的重置密码之类的动作，别乱点
+        var isReset = compact is "重置" or "重置一下" or "重置查询" or "重置条件" or "重置筛选"
+                      || (compact.Contains("重置", StringComparison.Ordinal)
+                          && (compact.Contains("查询", StringComparison.Ordinal)
+                              || compact.Contains("条件", StringComparison.Ordinal)
+                              || compact.Contains("筛选", StringComparison.Ordinal)));
+        if (isReset)
+        {
+            return new PagePlan("这就重置当前的查询条件。", new List<UiAiActionOut>
+            {
+                new() { Type = "click", Target = "重置", Label = "重置查询条件" }
+            });
+        }
+
+        if (compact.Contains("刷新", StringComparison.Ordinal) && compact.Length <= 8)
+        {
+            return new PagePlan("这就刷新列表。", new List<UiAiActionOut>
+            {
+                new() { Type = "click", Target = "刷新", Label = "刷新列表" }
+            });
+        }
+
+        if (compact.Length <= 12 && (compact.Contains("查询", StringComparison.Ordinal) || compact.Contains("搜一下", StringComparison.Ordinal)))
+        {
+            return new PagePlan("这就点「查询」执行当前条件。", new List<UiAiActionOut>
+            {
+                new() { Type = "click", Target = "查询", Label = "点「查询」" }
+            });
+        }
+
+        return null;
+    }
+
+    // ---------------------------- 自然语言 → 页面 / 时间口径 ----------------------------
+
+    /// <summary>去掉空白，用来做「这句话里有没有出现这个菜单名」的匹配。</summary>
+    private static string NormalizeCompact(string? text)
+        => (text ?? string.Empty).Replace(" ", string.Empty).Replace("　", string.Empty);
+
+    /// <summary>
+    /// 从一句话里抠出时间口径：「近7天」「最近一周」「昨天」「今天」「近一个月」「2026-11-01」。
+    /// 认出来就返回一个能直接交给 JS 解析的短串（parseDateSpan 认这些写法），认不出返回 null。
+    /// </summary>
+    private static string? ExtractTimeSpan(string compact)
+    {
+        var explicitDate = System.Text.RegularExpressions.Regex.Match(compact, @"\d{4}-\d{1,2}(?:-\d{1,2})?");
+        if (explicitDate.Success)
+        {
+            return explicitDate.Value;
+        }
+
+        if (compact.Contains("今天", StringComparison.Ordinal) || compact.Contains("今日", StringComparison.Ordinal))
+        {
+            return "今天";
+        }
+
+        if (compact.Contains("昨天", StringComparison.Ordinal) || compact.Contains("昨日", StringComparison.Ordinal))
+        {
+            return "昨天";
+        }
+
+        var days = System.Text.RegularExpressions.Regex.Match(compact, @"(\d+|[一二三四五六七八九十两]+)\s*(天|日)");
+        if (days.Success)
+        {
+            return "近" + ChineseNumberToDigits(days.Groups[1].Value) + "天";
+        }
+
+        if (compact.Contains("半个月", StringComparison.Ordinal) || compact.Contains("半月", StringComparison.Ordinal))
+        {
+            return "近半个月";
+        }
+
+        if (compact.Contains("一周", StringComparison.Ordinal) || compact.Contains("一星期", StringComparison.Ordinal))
+        {
+            return "近7天";
+        }
+
+        if (compact.Contains("一个月", StringComparison.Ordinal) || compact.Contains("30天", StringComparison.Ordinal))
+        {
+            return "近一个月";
+        }
+
+        return null;
+    }
+
+    /// <summary>「七」→「7」、「十五」→「15」：日期区间最终要交给 JS 按天数算，保持数字最省事。</summary>
+    private static string ChineseNumberToDigits(string text)
+    {
+        if (text.Length == 0 || int.TryParse(text, out _))
+        {
+            return text;
+        }
+
+        var digits = new Dictionary<char, int>
+        {
+            ['一'] = 1, ['二'] = 2, ['两'] = 2, ['三'] = 3, ['四'] = 4,
+            ['五'] = 5, ['六'] = 6, ['七'] = 7, ['八'] = 8, ['九'] = 9
+        };
+
+        if (text == "十")
+        {
+            return "10";
+        }
+
+        if (text[0] == '十')
+        {
+            return "1" + (text.Length > 1 && digits.TryGetValue(text[1], out var one) ? one : 0);
+        }
+
+        if (text.Length >= 2 && text[1] == '十')
+        {
+            var tens = digits.TryGetValue(text[0], out var t) ? t : 0;
+            var ones = text.Length > 2 && digits.TryGetValue(text[2], out var o) ? o : 0;
+            return (tens * 10 + ones).ToString();
+        }
+
+        return digits.TryGetValue(text[0], out var value) ? value.ToString() : text;
+    }
+
+    /// <summary>这句话是不是在「让我查东西」（决定有时间口径时要不要真去点查询）。</summary>
+    private static bool LooksLikeQueryIntent(string compact)
+        => compact.Contains("查", StringComparison.Ordinal)
+           || compact.Contains("搜", StringComparison.Ordinal)
+           || compact.Contains("筛选", StringComparison.Ordinal)
+           || compact.Contains("过滤", StringComparison.Ordinal)
+           || compact.Contains("列出", StringComparison.Ordinal)
+           || compact.Contains("看看", StringComparison.Ordinal)
+           || compact.Contains("显示", StringComparison.Ordinal);
+
+    /// <summary>
+    /// 在导航树里找用户说的那一页：菜单名「整体出现」在话里就算命中，多个命中取名字最长的那个
+    /// （「消息发送日志」优先于「日志」这种短名字）。只认能点进去的叶子（有 Path、不是外部应用）。
+    /// </summary>
+    private MenuTreeOut? ResolveMenuTarget(string compact)
+    {
+        MenuTreeOut? best = null;
+        var bestScore = 0;
+        foreach (var menu in LeafMenus())
+        {
+            var title = NormalizeCompact(menu.Name);
+            if (title.Length < 2 || !compact.Contains(title, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (title.Length > bestScore)
+            {
+                best = menu;
+                bestScore = title.Length;
+            }
+        }
+
+        return best;
+    }
+
+    /// <summary>能点进去的菜单叶子（有路由、且不是「另一个前端」的 iframe 页面）。</summary>
+    private IEnumerable<MenuTreeOut> LeafMenus()
+    {
+        if (Menus is null || Menus.Count == 0)
+        {
+            yield break;
+        }
+
+        foreach (var menu in FlattenMenus(Menus))
+        {
+            if (string.IsNullOrWhiteSpace(menu.Path) || IsExternalMenu(menu))
+            {
+                continue;
+            }
+
+            yield return menu;
+        }
+    }
+
+    private static IEnumerable<MenuTreeOut> FlattenMenus(IEnumerable<MenuTreeOut> menus)
+    {
+        foreach (var menu in menus)
+        {
+            yield return menu;
+            if (menu.Children is not { Count: > 0 })
+            {
+                continue;
+            }
+
+            foreach (var child in FlattenMenus(menu.Children))
+            {
+                yield return child;
+            }
+        }
+    }
+
+    /// <summary>菜单路由 → 浏览器地址（菜单里存的是相对路径，如 /sys/message/log）。</summary>
+    private static string AbsoluteMenuPath(MenuTreeOut menu)
+    {
+        var path = (menu.Path ?? string.Empty).Trim();
+        if (path.Length == 0 || path.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+        {
+            return path;
+        }
+
+        return "/admin" + (path.StartsWith('/') ? path : "/" + path);
+    }
+
+    /// <summary>指向别的前端（iframe 承载）的菜单不进程内跳转，宠物别把它们当目标页。</summary>
+    private static bool IsExternalMenu(MenuTreeOut menu)
+    {
+        var url = (menu.AppUrl ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(menu.AppCode) || url.Length == 0)
+        {
+            return false;
+        }
+
+        if (string.Equals(menu.AppCode, "local", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var normalized = url.TrimEnd('/');
+        return !string.Equals(normalized, "/admin", StringComparison.OrdinalIgnoreCase)
+               && !string.Equals(normalized, "/", StringComparison.Ordinal);
+    }
+
+    private static bool SamePath(string left, string right)
+        => string.Equals(left.TrimEnd('/'), right.TrimEnd('/'), StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>展示用：「近7天」→「近 7 天」，读起来不挤。</summary>
+    private static string DisplaySpan(string span)
+        => System.Text.RegularExpressions.Regex.Replace(span, @"(\d+)(天|日)", " $1 $2");
+
+    /// <summary>
+    /// 给模型的「这套菜单有哪些页」：标题 = 路由（最多 80 条）。
+    /// 有它，模型才不会把「消息发送日志」答成「操作日志」——页面清单比路径猜测可靠。
+    /// </summary>
+    private string BuildMenuCatalog()
+    {
+        var items = new List<string>();
+        foreach (var menu in LeafMenus())
+        {
+            var title = (menu.Name ?? string.Empty).Trim();
+            var path = AbsoluteMenuPath(menu);
+            if (title.Length == 0 || path.Length == 0)
+            {
+                continue;
+            }
+
+            items.Add(title + "=" + path);
+            if (items.Count >= 80)
+            {
+                break;
+            }
+        }
+
+        return items.Count == 0 ? string.Empty : "\n可用菜单（标题=路由）：" + string.Join("；", items);
+    }
+
+    /// <summary>
+    /// 模型只给了「跳页」、用户话里又带时间口径时，把「按日期筛 + 点查询」补进动作链。
+    /// 只在模型自己没给 fill/autoDate 时补，避免和模型的意图打架。
+    /// </summary>
+    private static void AppendDateStepIfMissing(List<UiAiActionOut> actions, string message)
+    {
+        var span = ExtractTimeSpan(NormalizeCompact(message));
+        if (span is null || actions.Count == 0)
+        {
+            return;
+        }
+
+        var hasDateStep = actions.Any(action =>
+            string.Equals(action.Type, "fill", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(action.Type, "autoDate", StringComparison.OrdinalIgnoreCase));
+        if (hasDateStep)
+        {
+            return;
+        }
+
+        var navigateIndex = actions.FindLastIndex(action => string.Equals(action.Type, "navigate", StringComparison.OrdinalIgnoreCase));
+        var hasQueryClick = actions.Any(action => string.Equals(action.Type, "click", StringComparison.OrdinalIgnoreCase) && IsQueryTarget(action));
+
+        // 只跳页、不查东西（比如「打开消息发送日志」）就不补查询，别把「看一眼」变成「筛完再查」。
+        if (navigateIndex < 0 && !hasQueryClick)
+        {
+            return;
+        }
+
+        actions.Insert(navigateIndex < 0 ? 0 : navigateIndex + 1, new UiAiActionOut
+        {
+            Type = "autoDate",
+            Field = span,
+            Label = "按时间筛选：" + span
+        });
+
+        if (!hasQueryClick)
+        {
+            actions.Add(new UiAiActionOut { Type = "click", Target = "查询", Label = "点「查询」" });
+        }
+    }
+
+    /// <summary>是不是「会重新查一遍列表」的按钮：用来决定执行完要不要回显前几行结果。</summary>
+    private static bool IsQueryTarget(UiAiActionOut action)
+    {
+        var target = (action.Target ?? string.Empty).Trim();
+        return target.Length > 0
+               && (target.Contains("查询", StringComparison.Ordinal) || target.Contains("搜索", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// 按顺序自动执行一组动作（跳页 → 填条件 → 点按钮 → 读表）。
+    /// 这是「宠物真的能替用户点网页」的落点：动作来自本地命令或模型，都走同一条执行链，
+    /// 每一步之间留出等待，让 Blazor 完成一次渲染/请求再走下一步。
+    /// </summary>
+    private async Task RunPlanAsync(List<UiAiActionOut> actions, int exchange = 0)
+    {
+        if (actions is null || actions.Count == 0)
+        {
+            return;
+        }
+
+        var steps = new List<string>();
+        var queried = false;
+        var didReadTable = false;
+
+        _busy = true;
+        try
+        {
+            foreach (var action in actions)
+            {
+                var type = (action.Type ?? string.Empty).ToLowerInvariant();
+                if (type is "upload" or "tip")
+                {
+                    // 文件必须由用户自己选，自动执行跳过它（按钮还在消息里，用户想点再点）
+                    continue;
+                }
+
+                _busy = true;
+                if (type == "readTable")
+                {
+                    didReadTable = true;
+                    await ReadTableAsync();
+                    continue;
+                }
+
+                if (type == "fill" || type == "autodate" || (type == "click" && IsQueryTarget(action)))
+                {
+                    queried = true;
+                }
+
+                var description = await ExecuteOneAsync(action, retry: true);
+                if (!string.IsNullOrWhiteSpace(description))
+                {
+                    steps.Add(description);
+                }
+
+                await Task.Delay(type == "navigate" ? 800 : 400);
+            }
+        }
+        catch (Exception ex) when (IsJsGone(ex))
+        {
+            steps.Add("页面没来得及响应，刷新后再试一次");
+        }
+        finally
+        {
+            _busy = false;
+        }
+
+        if (steps.Count > 0)
+        {
+            _messages.Add(new ChatItem
+            {
+                Role = "bot",
+                Text = "已执行：\n· " + string.Join("\n· ", steps),
+                Exchange = exchange
+            });
+        }
+
+        // 自动查询完把结果前几行带回来：用户不用自己去表里翻（只读，不改数据）。
+        if (queried && !didReadTable)
+        {
+            await Task.Delay(600);
+            var brief = await ReadTableBriefAsync(6);
+            if (!string.IsNullOrWhiteSpace(brief))
+            {
+                _messages.Add(new ChatItem
+                {
+                    Role = "bot",
+                    Text = "查询结果（表头 + 前几行）：",
+                    Table = brief,
+                    TableLines = brief!.Split('\n').Length,
+                    Exchange = exchange
+                });
+            }
+        }
+
+        await ScrollToEndAsync();
+    }
+
+    private async Task<string> ExecuteOneAsync(UiAiActionOut action, bool retry)
+    {
+        var type = (action.Type ?? string.Empty).ToLowerInvariant();
+        switch (type)
+        {
+            case "navigate":
+                if (string.IsNullOrWhiteSpace(action.Path))
+                {
+                    return string.Empty;
+                }
+
+                // 服务端已经按端过滤过一次；界面再挡一道，防止有人手改返回值或残留旧消息。
+                if (!IsPlatformSide() && action.Path!.StartsWith("/admin/plat", StringComparison.OrdinalIgnoreCase))
+                {
+                    return "平台端页面只有平台管理员能进，租户端不跳这个地址";
+                }
+
+                HidePanel();
+                Nav.NavigateTo(action.Path!);
+                return "打开「" + (string.IsNullOrWhiteSpace(action.Label) ? action.Path! : action.Label!) + "」";
+
+            case "fill":
+                return await FillAsync(action.Field, action.Value, retry);
+
+            case "autodate":
+                return await AutoDateAsync(action.Field, retry);
+
+            case "click":
+                return await ClickAsync(action.Target, retry);
+
+            default:
+                return string.Empty;
+        }
+    }
+
+    private async Task<string> FillAsync(string? field, string? value, bool retry)
+    {
+        if (string.IsNullOrWhiteSpace(field))
+        {
+            return string.Empty;
+        }
+
+        var attempts = retry ? 4 : 1;
+        for (var i = 0; i < attempts; i++)
+        {
+            var description = await JS.InvokeAsync<string>("bcPet.applyFilter", field!, value ?? string.Empty);
+            if (!string.IsNullOrWhiteSpace(description))
+            {
+                return "填「" + field + "」→ " + description;
+            }
+
+            if (i < attempts - 1)
+            {
+                await Task.Delay(500);
+            }
+        }
+
+        return "没找到「" + field + "」（可能还没打开表单，或这一页没有这个条件）";
+    }
+
+    /// <summary>
+    /// 「按时间筛」：让 JS 自己在页面上挑一个日期类查询条件（快捷条的下拉 / 日期框，或表头查询行的日期框）填进去。
+    /// 这样换一页（消息发送日志的「发送时间」、操作日志的「操作时间」）不用改代码，页面有日期列就能用。
+    /// </summary>
+    private async Task<string> AutoDateAsync(string? span, bool retry)
+    {
+        if (string.IsNullOrWhiteSpace(span))
+        {
+            return string.Empty;
+        }
+
+        var attempts = retry ? 5 : 1;
+        for (var i = 0; i < attempts; i++)
+        {
+            var description = await JS.InvokeAsync<string>("bcPet.autoDateFilter", span!);
+            if (!string.IsNullOrWhiteSpace(description))
+            {
+                return "按时间筛：`" + description + "`";
+            }
+
+            if (i < attempts - 1)
+            {
+                await Task.Delay(500);
+            }
+        }
+
+        return "这一页没找到日期条件，先替你打开页面（可以说「按发送时间查」指名字段）";
+    }
+
+    private async Task<string> ClickAsync(string? target, bool retry)
+    {
+        if (string.IsNullOrWhiteSpace(target))
+        {
+            return string.Empty;
+        }
+
+        var attempts = retry ? 3 : 1;
+        for (var i = 0; i < attempts; i++)
+        {
+            var hit = await JS.InvokeAsync<string>("bcPet.click", target!);
+            if (!string.IsNullOrWhiteSpace(hit))
+            {
+                return hit!.StartsWith("disabled:", StringComparison.Ordinal)
+                    ? "「" + hit[9..] + "」现在是灰的（没有查询条件时不能重置）"
+                    : "点了「" + hit + "」";
+            }
+
+            if (i < attempts - 1)
+            {
+                await Task.Delay(400);
+            }
+        }
+
+        return "页面上没找到「" + target + "」这个按钮";
+    }
+
+    /// <summary>读表头 + 前几行；列表还在加载时重试几次（自动查询后的结果回显用）。</summary>
+    private async Task<string> ReadTableBriefAsync(int rows, int attempts = 3)
+    {
+        for (var i = 0; i < attempts; i++)
+        {
+            try
+            {
+                var text = await JS.InvokeAsync<string>("bcPet.tableBrief", rows);
+                if (!string.IsNullOrWhiteSpace(text) && text!.Split('\n').Length > 1)
+                {
+                    return text!;
+                }
+            }
+            catch (Exception ex) when (IsJsGone(ex))
+            {
+                return string.Empty;
+            }
+
+            await Task.Delay(500);
+        }
+
+        return string.Empty;
+    }
+
+    private string HelpText()
+    {
+        var platform = IsPlatformSide();
+        var names = LocalCommands
+            .Where(x => !string.IsNullOrWhiteSpace(platform ? x.PlatformPath : x.TenantPath))
+            .Select(x => x.Name);
+
+        var skills = platform
+            ? "这一页能做什么 / 整理当前表格 / 查询近7天数据 / 去平台配置 / 怎么用我"
+            : "这一页能做什么 / 整理当前表格 / 查询近7天数据 / 怎么用我";
+
+        return "三种用法：\n"
+             + "① 直接说命令（不用密钥，马上跳）：" + string.Join("、", names) + "\n"
+             + "② 让我动网页（不用密钥，自己执行）：说清「哪一页 + 什么时间」就行，比如「查近 7 天的消息发送日志」「查今天的操作日志」「打开列设置」「重置查询」「点查询」「刷新列表」\n"
+             + "③ 技能条：" + skills + "（也不用密钥；「查询近7天数据」= 在当前列表按近 7 天筛一遍并点查询，当前页没有日期条件才改去操作日志）\n"
+             + "配了 AI 密钥之后还能聊着天指挥我：你说「把模块是用户的日志筛出来」「按操作时间倒序」这种，我会自己填条件、点按钮。\n"
+             + "安全边界：我只走白名单动作（跳转/填条件/点按钮/读表/上传/提示），不删数据、不改源码、不连数据库；"
+             + "也不会把你带到当前账号没有权限的页面。";
+    }
+
+    /// <summary>
+    /// 技能条的动作：digest/table/help 全在浏览器里完成，不消耗令牌、也不需要密钥；
+    /// config 只是跳转。没配模型时宠物也不是一块摆设。
+    /// </summary>
+    private async Task RunSkillAsync(string key)
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        try
+        {
+            switch (key)
+            {
+                case "digest":
+                {
+                    var text = await JS.InvokeAsync<string>("bcPet.pageDigest");
+                    _messages.Add(new ChatItem
+                    {
+                        Role = "bot",
+                        Text = string.IsNullOrWhiteSpace(text) ? "这一页没读到可讲的内容。" : text!
+                    });
+                    break;
+                }
+
+                case "table":
+                {
+                    var table = await JS.InvokeAsync<string>("bcPet.readTable");
+                    if (string.IsNullOrWhiteSpace(table))
+                    {
+                        _messages.Add(new ChatItem { Role = "bot", Text = "当前页面没有表格；先打开一个列表页再点我。" });
+                        break;
+                    }
+
+                    var lines = table!.Split('\n');
+                    _messages.Add(new ChatItem
+                    {
+                        Role = "bot",
+                        Text = "表格读出来了，可以直接复制走。",
+                        Table = table,
+                        TableLines = lines.Length
+                    });
+                    break;
+                }
+
+                case "weekdata":
+                {
+                    // 技能条问的是「当前这页近 7 天的数据」：不再固定跳操作日志。
+                    // 只有当前页压根没有日期条件（首页、表单页）才退回操作日志，点了总有结果。
+                    var hasDateFilter = false;
+                    try
+                    {
+                        hasDateFilter = await JS.InvokeAsync<bool>("bcPet.hasDateFilter");
+                    }
+                    catch (Exception)
+                    {
+                        // 旧缓存里还没有这个函数、或页面正在导航拿不到 JS 对象：按「没有」走回退分支。
+                    }
+
+                    var plan = BuildPagePlan(hasDateFilter ? "查询近7天数据" : "查近7天操作日志");
+                    if (plan is null)
+                    {
+                        break;
+                    }
+
+                    _messages.Add(new ChatItem { Role = "bot", Text = plan.Reply, Actions = plan.Actions });
+                    StateHasChanged();
+                    await RunPlanAsync(plan.Actions);
+                    break;
+                }
+
+                case "config":
+                    await GoConfigAsync();
+                    break;
+
+                case "help":
+                    _messages.Add(new ChatItem
+                    {
+                        Role = "bot",
+                        Text = "我能做的：\n"
+                             + "· 这一页能做什么：读当前页的列表列、可填字段、按钮（不用密钥）\n"
+                             + "· 整理当前表格：把表格读成「a | b | c」文本，可一键复制（不用密钥）\n"
+                             + "· 替你操作：查近 7 天的消息发送日志 / 今天的操作日志、打开列设置、重置查询、点查询、刷新列表（不用密钥，我自己按菜单找页面）\n"
+                             + "· 对话（需要密钥）：问这一页怎么用、让我按字段标题填条件并点查询、带你去某个页面、帮你挑上传文件\n"
+                             + "· 📎：先由你选文件，我再把它塞进页面上对应的上传框\n"
+                             + "安全约束：我只走服务端白名单动作（跳转/填条件/点按钮/读表/上传/提示），不会删数据、不改源码、不连数据库。"
+                    });
+                    break;
+            }
+        }
+        catch (Exception ex) when (IsJsGone(ex))
+        {
+            _messages.Add(new ChatItem { Role = "bot", Text = "页面脚本还没准备好，刷新一下再试。" });
+        }
+        finally
+        {
+            await ScrollToEndAsync();
+            StateHasChanged();
+        }
+    }
+
+    private async Task SendAsync()
+    {
+        var message = _input.Trim();
+        if (message.Length == 0 || _busy)
+        {
+            return;
+        }
+
+        // 本地命令优先：不花令牌、不依赖密钥，认关键词直接跳转（「打开租户管理」这类）。
+        var fromVoice = _voicePending;
+        _voicePending = false;
+        _suggestions = new List<LocalCommand>();
+
+        // 语音自动提交才会带轮次号：这样「改一下」能把这一问一答整组撤掉，手打的消息不给撤回按钮。
+        var exchange = fromVoice ? _pendingExchange : 0;
+        _pendingExchange = 0;
+        _voiceExchange = exchange;
+
+        // 「替用户操作网页」的命令优先于「跳转」：像「查 7 天内的操作日志」既含「操作日志」又要求执行，
+        // 先按跳转处理就只会打开页面、不填条件也不点查询——正是用户抱怨的那件事。
+        var pagePlan = BuildPagePlan(message);
+        if (pagePlan is not null)
+        {
+            _input = string.Empty;
+            _messages.Add(new ChatItem { Role = "user", Text = message });
+            _messages.Add(new ChatItem
+            {
+                Role = "bot",
+                Text = pagePlan.Reply,
+                Actions = pagePlan.Actions,
+                Exchange = exchange
+            });
+            await RunPlanAsync(pagePlan.Actions, exchange);
+            return;
+        }
+
+        if (TryMatchLocalCommand(message, out var command, out _))
+        {
+            _input = string.Empty;
+            _messages.Add(new ChatItem { Role = "user", Text = message });
+            await OpenLocalCommandAsync(command!);
+            await ScrollToEndAsync();
+            StateHasChanged();
+            return;
+        }
+        // 语音听错的兜底：小模型把「租户管理」听成「窗户管理」时，给两个最像的菜单让用户点。
+        if (fromVoice)
+        {
+            var guesses = SuggestLocalCommands(message);
+            if (guesses.Count > 0)
+            {
+                _input = string.Empty;
+                _suggestions = guesses;
+                _messages.Add(new ChatItem { Role = "user", Text = message });
+                _messages.Add(new ChatItem
+                {
+                    Role = "bot",
+                    Text = "没听太清。你是想打开「" + guesses[0].Name + "」吗？点下面的按钮就行，也可以重新录。"
+                });
+                await ScrollToEndAsync();
+                StateHasChanged();
+                return;
+            }
+        }
+
+        if (LooksLikeHelp(message))
+        {
+            _input = string.Empty;
+            _messages.Add(new ChatItem { Role = "user", Text = message });
+            _messages.Add(new ChatItem { Role = "bot", Text = HelpText() });
+            await ScrollToEndAsync();
+            StateHasChanged();
+            return;
+        }
+
+        // 没配密钥也要有回应：直接把「怎么配」说清楚，别让输入框像坏了一样什么都不发生。
+        if (_status?.Ready != true)
+        {
+            _input = string.Empty;
+            _messages.Add(new ChatItem { Role = "user", Text = message });
+
+            var platformSide = IsPlatformSide();
+            var guide = platformSide
+                ? "没接上大模型时我只会本地动作：读页面、整理表格、点按钮、按关键词带你去页面。\n"
+                  + "试一句「查近 7 天的消息发送日志」「查今天的操作日志」「打开列设置」「重置查询」，我直接替你操作。\n"
+                  + "要对话和按意思填条件，请到「平台配置 → AI 助手」填 API Key（默认 DeepSeek），保存后回来点「重新读取」。"
+                : "没接上大模型时我只会本地动作：读页面、整理表格、点按钮、按关键词带你去页面。\n"
+                  + "试一句「查近 7 天的消息发送日志」「查今天的操作日志」「打开列设置」「重置查询」，我直接替你操作。\n"
+                  + "AI 密钥由平台管理员在「平台配置 · AI 助手」统一维护，租户端不需要、也不能自己填。";
+
+            _messages.Add(new ChatItem
+            {
+                Role = "bot",
+                Text = guide,
+                Actions = platformSide
+                    ? new List<UiAiActionOut> { new() { Type = "navigate", Path = "/admin/plat/config", Label = "去配置 AI 密钥" } }
+                    : new List<UiAiActionOut>()
+            });
+
+            await ScrollToEndAsync();
+            StateHasChanged();
+            return;
+        }
+
+        _input = string.Empty;
+        _messages.Add(new ChatItem { Role = "user", Text = message, Exchange = exchange });
+        _busy = true;
+        await ScrollToEndAsync();
+
+        try
+        {
+            // 页面结构摘要给模型「精确选目标」用：列名/按钮/已有条件由浏览器采集；
+            // 采集失败就空着，不阻塞这一轮对话（模型仍能按页面路径与标题作答）。
+            var pageContext = string.Empty;
+            if (_jsReady)
+            {
+                try
+                {
+                    pageContext = await JS.InvokeAsync<string>("bcPet.pageContext") ?? string.Empty;
+                }
+                catch (Exception ex) when (IsJsGone(ex))
+                {
+                    pageContext = string.Empty;
+                }
+            }
+
+            pageContext += BuildMenuCatalog();
+
+            var result = await Api.PostAsync<UiAiChatOut>("/api/UiAi/Ask", new
+            {
+                message,
+                pagePath = Nav.ToBaseRelativePath(Nav.Uri),
+                pageTitle = string.Empty,
+                pageContext
+            });
+
+            if (!result.Succeeded || result.Data is null)
+            {
+                _messages.Add(new ChatItem { Role = "bot", Text = result.Message ?? "AI 没有回话，请稍后再试。", Exchange = exchange });
+                return;
+            }
+
+            var actions = result.Data.Actions ?? new List<UiAiActionOut>();
+            _messages.Add(new ChatItem
+            {
+                Role = "bot",
+                Text = string.IsNullOrWhiteSpace(result.Data.Reply) ? "（没有内容）" : result.Data.Reply,
+                Actions = actions,
+                Exchange = exchange,
+                Note = LogNote(result.Data.LogId)
+            });
+
+            // 开了朗读就念一遍答复（系统本地语音，不联网）
+            await SpeakAsync(result.Data.Reply);
+
+            // 动作不再等用户点：模型给的是「替我做」的方案，客户端按顺序自动执行（上传除外）。
+            // 模型只给了「跳页」、而用户话里带时间口径（近7天/昨天…）时，替它补上「按日期筛 + 点查询」——
+            // 用户说「查近 7 天的消息发送日志」不该只得到一个空列表。
+            AppendDateStepIfMissing(actions, message);
+            if (actions.Count > 0)
+            {
+                await RunPlanAsync(actions, exchange);
+            }
+        }
+        catch (Exception ex)
+        {
+            _messages.Add(new ChatItem { Role = "bot", Text = "调用失败：" + ex.Message, Exchange = exchange });
+        }
+        finally
+        {
+            _busy = false;
+            await ScrollToEndAsync();
+        }
+    }
+
+    private async Task RunActionAsync(UiAiActionOut action)
+    {
+        if (_busy || action is null)
+        {
+            return;
+        }
+
+        // 用户点消息里的动作按钮：与自动执行走同一条链（跳转/填条件/点按钮/读表），
+        // 结果统一由 RunPlanAsync 回显，两边行为不会各写一套。
+        var type = (action.Type ?? string.Empty).ToLowerInvariant();
+        if (type == "upload")
+        {
+            _busy = true;
+            try
+            {
+                var found = await JS.InvokeAsync<bool>("bcPet.beginUpload", action.Field);
+                _messages.Add(new ChatItem
+                {
+                    Role = "bot",
+                    Text = found
+                        ? "找到上传框了：点输入框左边的 📎 选文件，我把它交给页面上的上传控件（上传由页面自己发起）。"
+                        : "当前页面没找到上传框，先打开带附件/导入的表单再让我找。"
+                });
+            }
+            catch (Exception ex) when (IsJsGone(ex))
+            {
+                _messages.Add(new ChatItem { Role = "bot", Text = "页面还没来得及响应，请稍后再点一次。" });
+            }
+            finally
+            {
+                _busy = false;
+                await ScrollToEndAsync();
+            }
+
+            return;
+        }
+
+        await RunPlanAsync(new List<UiAiActionOut> { action });
+    }
+
+    private async Task ReadTableAsync()
+    {
+        _busy = true;
+        try
+        {
+            var text = await JS.InvokeAsync<string>("bcPet.readTable");
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                _messages.Add(new ChatItem { Role = "bot", Text = "当前页面没有可读取的表格。" });
+                return;
+            }
+
+            var lines = text.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length;
+            _messages.Add(new ChatItem
+            {
+                Role = "bot",
+                Text = "这是当前列表的数据，可以直接复制走，也可以继续问我怎么整理。",
+                Table = text,
+                TableLines = lines
+            });
+        }
+        catch (Exception ex) when (IsJsGone(ex))
+        {
+            _messages.Add(new ChatItem { Role = "bot", Text = "读取表格失败，请刷新后再试。" });
+        }
+        finally
+        {
+            _busy = false;
+            await ScrollToEndAsync();
+        }
+    }
+
+    private async Task CopyAsync(string? text)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return;
+        }
+
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", text);
+        }
+        catch (Exception ex) when (IsJsGone(ex))
+        {
+        }
+    }
+
+    /// <summary>
+    /// 请求「下一次渲染完成后滚到底」。不要在调这里的同时去量 DOM：消息还没上屏，
+    /// scrollHeight 还是旧的，滚了也停在原处。真正的滚动在 OnAfterRenderAsync 里做。
+    /// </summary>
+    private Task ScrollToEndAsync()
+    {
+        _scrollPending = true;
+        StateHasChanged();
+        return Task.CompletedTask;
+    }
+
+    private async Task ScrollToEndNowAsync()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("bcPet.scrollToEnd", _body);
+        }
+        catch (Exception ex) when (IsJsGone(ex))
+        {
+        }
+        catch (InvalidOperationException)
+        {
+            // 电路已断（页面卸载中），忽略
+        }
+    }
+
+    private static string ActionLabel(UiAiActionOut action)
+    {
+        if (!string.IsNullOrWhiteSpace(action.Label))
+        {
+            return action.Label!;
+        }
+
+        return (action.Type ?? string.Empty).ToLowerInvariant() switch
+        {
+            "navigate" => "打开 " + (action.Path ?? "页面"),
+            "fill" => "填写「" + (action.Field ?? "字段") + "」",
+            "click" => "点「" + (action.Target ?? "按钮") + "」",
+            "autoDate" => "按时间筛（" + (action.Field ?? "日期列") + "）",
+            "readTable" => "读取当前表格",
+            "upload" => "帮我在「" + (action.Field ?? "页面上传框") + "」选文件",
+            _ => "提示"
+        };
+    }
+
+    /// <summary>
+    /// 「接口日志 #…」小字：这一轮真的调到后端时才有编号（0 = 没记上，就不显示，别让用户点空）。
+    /// 用户拿这个编号到「操作日志」按消息 ID 查，能看到接口、参数摘要、耗时与失败原因。
+    /// </summary>
+    private static string? LogNote(decimal logId)
+        => logId <= 0 ? null : $"接口日志 #{logId}";
+
+    /// <summary>
+    /// 判断是不是「电路断了 / 脚本没了 / 组件已销毁」这类可以忽略的 JS 调用失败。
+    ///
+    /// 关键：<c>JSDisconnectedException</c> **不继承** <c>JSException</c>，只 catch JSException 接不住。
+    /// 异常一旦逃出事件处理或 DisposeAsync，Blazor 的 Renderer 会记成
+    /// "Unhandled exception in circuit"，服务端按错误关掉电路，客户端随即报
+    /// "Connection disconnected with error 'Server returned an error on close'"——
+    /// 用户看到的就是「用完一次语音以后，再点宠物/麦克风全都没反应」。
+    /// 所以这里统一收口，别在调用点写 `catch (JSException)`。
+    /// </summary>
+    private static bool IsJsGone(Exception ex)
+        => ex is JSDisconnectedException or JSException or InvalidOperationException or ObjectDisposedException;
+
+    public async ValueTask DisposeAsync()
+    {
+        _selfRef?.Dispose();
+        if (!_jsReady)
+        {
+            return;
+        }
+
+        try
+        {
+            await JS.InvokeVoidAsync("bcPet.destroy");
+        }
+        catch (Exception ex) when (IsJsGone(ex))
+        {
+            // 卸载阶段调用 JS 失败没什么可做的：页面已经没了，电路也可能已经断了。
+            // 这里必须吞掉——见 IsJsGone 的注释（漏掉 JSDisconnectedException 会把电路带崩）。
+        }
+    }
+}

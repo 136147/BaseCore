@@ -27,29 +27,66 @@
             {
                 <button type="button" class="btn btn-primary" @onclick="OnAddButtonClickAsync">@AddText</button>
             }
-            @* 列设置：表格列（显隐/顺序/宽度）+ 列查询行 + 快捷查询条，全部收在这一个弹窗里。
-               以前「查询设置」是另一个弹窗，两处都按列在调（这里勾查询行、那里勾快捷查询），
-               用户得来回切；现在按「一列一行」摆在同一张表里。 *@
-            @if (AllowColumnSettings)
+            @* 批量删除：默认不显示，在「设置」里开启「批量删除」后才出现；
+               勾选状态在表格首列（BatchSelectVisible）。 *@
+            @if (BatchSelectVisible)
             {
-                <button type="button" class="btn btn-outline-secondary" data-column-settings @onclick="OpenColumnPanelAsync">列设置</button>
+                <button type="button" class="btn btn-outline-danger" data-batch-delete
+                        disabled="@(_deleting || _batchSelection.Count == 0)"
+                        title="@(_batchSelection.Count == 0 ? "请先在表格左侧勾选要删除的记录" : $"删除已勾选的 {_batchSelection.Count} 条记录")"
+                        @onclick="BatchDeleteAsync">@(_batchSelection.Count > 0 ? $"批量删除（{_batchSelection.Count}）" : "批量删除")</button>
             }
-            @if (!string.IsNullOrWhiteSpace(EffectiveTransferCode))
+            @* 「设置」下拉：把不常用的通用按钮收进一个入口——
+               列设置（显隐/顺序/宽度/查询行/快捷查询）、批量删除开关、模板/导出/导入。
+               常用动作（新增、刷新、垃圾站）仍留在工具栏上。 *@
+            @if (HasSettingsMenuItems)
             {
-                @* 给了导入配置编码，这个网格就有 Excel 导入导出能力（列映射在“导入配置”页维护）；
-                   三个按钮各自受 {前缀}:template / :export / :import 控制 *@
-                @if (_canTemplate)
-                {
-                    <button type="button" class="btn btn-outline-secondary" data-transfer="template" @onclick="TemplateAsync">模板</button>
-                }
-                @if (_canExport)
-                {
-                    <button type="button" class="btn btn-outline-secondary" data-transfer="export" @onclick="ExportAsync">导出</button>
-                }
-                @if (_canImport)
-                {
-                    <button type="button" class="btn btn-outline-secondary" data-transfer="import" disabled="@_transferBusy" @onclick="ImportAsync">@(_transferBusy ? "导入中…" : "导入")</button>
-                }
+                <div class="bc-settings" data-grid-settings>
+                    <button type="button" class="btn btn-outline-secondary" data-settings-toggle
+                            aria-haspopup="menu" aria-expanded="@(_settingsOpen ? "true" : "false")"
+                            @onclick="ToggleSettingsMenu">设置</button>
+                    @if (_settingsOpen)
+                    {
+                        <div class="bc-settings-backdrop" @onclick="CloseSettingsMenu"></div>
+                        <div class="bc-settings-menu" role="menu" data-settings-menu>
+                            @if (AllowColumnSettings)
+                            {
+                                <button type="button" class="bc-settings-item" role="menuitem" data-settings-columns
+                                        @onclick="OpenColumnPanelFromSettingsAsync">列设置</button>
+                            }
+                            @if (SupportsBatchDelete)
+                            {
+                                <button type="button" class="bc-settings-item bc-settings-toggle @(_batchMode ? "is-on" : null)"
+                                        role="menuitemcheckbox" aria-checked="@(_batchMode ? "true" : "false")"
+                                        data-settings-batch @onclick="ToggleBatchMode">
+                                    <span>批量删除</span>
+                                    <span class="bc-settings-state">@(_batchMode ? "已开启" : "关闭")</span>
+                                </button>
+                            }
+                            @if (!string.IsNullOrWhiteSpace(EffectiveTransferCode) && (_canTemplate || _canExport || _canImport))
+                            {
+                                @* 给了导入配置编码，这个网格就有 Excel 导入导出能力（列映射在“导入配置”页维护）；
+                                   三个按钮各自受 {前缀}:template / :export / :import 控制 *@
+                                @if (_canTemplate)
+                                {
+                                    <button type="button" class="bc-settings-item" role="menuitem" data-transfer="template"
+                                            @onclick="() => RunSettingsActionAsync(TemplateAsync)">模板</button>
+                                }
+                                @if (_canExport)
+                                {
+                                    <button type="button" class="bc-settings-item" role="menuitem" data-transfer="export"
+                                            @onclick="() => RunSettingsActionAsync(ExportAsync)">导出</button>
+                                }
+                                @if (_canImport)
+                                {
+                                    <button type="button" class="bc-settings-item" role="menuitem" data-transfer="import"
+                                            disabled="@_transferBusy"
+                                            @onclick="() => RunSettingsActionAsync(ImportAsync)">@(_transferBusy ? "导入中…" : "导入")</button>
+                                }
+                            }
+                        </div>
+                    }
+                </div>
             }
             <button type="button" class="btn btn-outline-secondary" @onclick="ReloadAsync">刷新</button>
             @* 垃圾站：恢复被软删除的数据。两层门槛都要过：
@@ -311,15 +348,15 @@
                                            服务端会把名字翻成子查询，所以照常给查询开关。 *@
                                         <span class="bc-muted" title="这一列是接口返回的派生字段，不能作为查询条件">仅显示</span>
                                     }
-                                    @* 时间列可以选查询方式：单个日期（当天）或起止日期范围 *@
+                                    @* 时间列可以选查询方式：起止日期范围（默认）或单个日期（当天） *@
                                     @if (IsDateColumn(column))
                                     {
                                         <select class="form-control bc-column-date-mode" data-column-date-mode="@name"
-                                                title="时间字段的查询方式：按日期=只有一个日期框（当天）；按日期范围=起止两个日期框"
+                                                title="时间字段的查询方式：按日期范围=起止两个日期框（默认）；按日期=只有一个日期框（当天）"
                                                 value="@DateModeOf(name)"
                                                 @onchange="e => SetColumnDateModeAsync(name, e.Value?.ToString())">
-                                            <option value="date">按日期</option>
                                             <option value="range">按日期范围</option>
+                                            <option value="date">按日期</option>
                                         </select>
                                     }
                                 </span>
@@ -454,6 +491,11 @@
     <div class="bc-table-wrap" style="@TableWrapStyle" data-rows-cache="@(_rowsFromCache ? "hit" : "miss")">
         <table class="table table-sm table-hover bc-table@(ShowBusyOverlay ? " bc-actions-busy" : null)" @ref="_tableRef" style="@TableWidthStyle">
             <colgroup>
+                @* 批量删除首列（勾选框）：只在「设置」里开启了批量删除才渲染，跟数据一起出现（不参与列宽偏好） *@
+                @if (BatchSelectVisible)
+                {
+                    <col class="bc-col-batch" style="@(IsGridBodyEmpty ? null : "width:" + BatchColumnWidth + "px")" />
+                }
                 @foreach (var field in _fields)
                 {
                     @* 空态不给列写定宽：没有数据要排，留着定宽只会把表格撑得比容器宽（空网格的横向滚动就是这么来的）。 *@
@@ -467,6 +509,16 @@
             </colgroup>
             <thead>
                 <tr>
+                    @if (BatchSelectVisible)
+                    {
+                        <th class="bc-col-batch" title="勾选要批量删除的记录">
+                            <input type="checkbox" data-batch-all
+                                   checked="@AllBatchSelected()"
+                                   disabled="@(!AnyBatchSelectable())"
+                                   title="@(AllBatchSelected() ? "取消全选本页可删除的记录" : "全选本页可删除的记录")"
+                                   @onchange="OnBatchToggleAll" @onclick:stopPropagation="true" />
+                        </th>
+                    }
                     @foreach (var field in _fields)
                     {
                         <th class="@SortClass(field.Name)" style="@(IsGridBodyEmpty ? null : ColumnMinStyle(field.Name))">
@@ -492,6 +544,10 @@
                 @if (_filterRowVisible && AllowQueryBar)
                 {
                     <tr class="bc-filter-row">
+                        @if (BatchSelectVisible)
+                        {
+                            <th class="bc-col-batch"></th>
+                        }
                         @foreach (var field in _fields)
                         {
                             <th style="@(IsGridBodyEmpty ? null : ColumnMinStyle(field.Name))">
@@ -602,6 +658,17 @@
                         var isSelected = !string.IsNullOrWhiteSpace(EffectiveSelectedKey)
                                          && string.Equals(EffectiveSelectedKey, rowKey, StringComparison.OrdinalIgnoreCase);
                         <tr @key="@(rowKey + "|" + _dataVersion)" class="@(isSelected ? "bc-row-selected" : null)" data-row-key="@rowKey" @onclick="() => SelectRowAsync(row)">
+                            @if (BatchSelectVisible)
+                            {
+                                var batchDeletable = IsRowDeletable(row);
+                                <td class="bc-col-batch" @onclick:stopPropagation="true">
+                                    <input type="checkbox" data-batch-row="@rowKey"
+                                           checked="@IsBatchSelected(rowKey)"
+                                           disabled="@(!batchDeletable)"
+                                           title="@(batchDeletable ? "勾选这条记录参与批量删除" : RowDeleteDisabledHint)"
+                                           @onchange="e => SetBatchSelected(rowKey, e.Value is bool on && on)" />
+                                </td>
+                            }
                             @foreach (var field in _fields)
                             {
                                 @if (CellTemplates is not null && CellTemplates.TryGetValue(field.Name, out var cellTemplate))
@@ -636,7 +703,17 @@
                                             @onclick="() => OpenDetailAsync(row)">详情</button>
                                     @if (_canEdit)
                                     {
-                                        <button type="button" class="btn btn-sm btn-outline-primary" @onclick="() => OpenFormAsync(row)">编辑</button>
+                                        @* 按行可编辑：返回 false 的行按钮置灰且不响应点击（业务约束如「随访已完成后不允许再编辑」）。
+                                           与删除按钮同一套做法：按钮保留、置灰、原因写在 title 里，让人看得出是这个状态不让改。 *@
+                                        var rowEditable = IsRowEditable(row);
+                                        <button type="button"
+                                                class="btn btn-sm @(rowEditable ? "btn-outline-primary" : "btn-outline-secondary")"
+                                                disabled="@(!rowEditable)"
+                                                title="@(rowEditable ? null : RowEditDisabledHint)"
+                                                data-action="edit"
+                                                @onclick="() => OpenFormAsync(row)">
+                                            编辑
+                                        </button>
                                     }
                                     @if (_canDelete)
                                     {
@@ -662,23 +739,23 @@
         </table>
 
         @* 覆盖层（不参与表格布局，绝对定位盖在表头以下的区域上）：
-           - 等待：接口一发起就盖住，动图 + 「正在查询」，接口返回后再停留 500ms 才撤（见 HoldBusyOverlayAsync）；
+           - 等待：接口一发起就盖住，动图 + 「正在查询」，接口返回后与数据行同一个渲染批次一起撤（不再有停留帧）；
            - 空数据：查完了但一行都没有，插画 + 引导文案，居中在表头以下的剩余高度里。
            插图全是内联 SVG：不引静态资源，离线/子路径部署都不会裂图，配色跟表头/边框同一套灰蓝。 *@
         @if (ShowBusyOverlay)
         {
             <div class="bc-grid-overlay" data-grid-overlay="loading" role="status" aria-live="polite">
                 <svg class="bc-grid-art bc-grid-art-busy" viewBox="0 0 160 120" aria-hidden="true" focusable="false">
-                    <ellipse cx="80" cy="103" rx="44" ry="6.5" fill="#eef2f7" />
-                    <path d="M42 56 80 40l38 16v38l-38 18-38-18z" fill="#f8fafc" stroke="#dbe3ec" stroke-width="2" stroke-linejoin="round" />
-                    <path d="M42 56 80 40l38 16-38 16z" fill="#eef2f7" stroke="#dbe3ec" stroke-width="2" stroke-linejoin="round" />
-                    <path d="M42 56 80 72v40L42 94z" fill="#f1f5f9" stroke="#dbe3ec" stroke-width="2" stroke-linejoin="round" />
-                    <path d="M118 56 80 72v40l38-18z" fill="#e8eef6" stroke="#dbe3ec" stroke-width="2" stroke-linejoin="round" />
+                    <ellipse cx="80" cy="103" rx="44" ry="6.5" fill="var(--bc-art-1)" />
+                    <path d="M42 56 80 40l38 16v38l-38 18-38-18z" fill="var(--bc-art-2)" stroke="var(--bc-art-line)" stroke-width="2" stroke-linejoin="round" />
+                    <path d="M42 56 80 40l38 16-38 16z" fill="var(--bc-art-1)" stroke="var(--bc-art-line)" stroke-width="2" stroke-linejoin="round" />
+                    <path d="M42 56 80 72v40L42 94z" fill="var(--bc-art-3)" stroke="var(--bc-art-line)" stroke-width="2" stroke-linejoin="round" />
+                    <path d="M118 56 80 72v40l38-18z" fill="var(--bc-art-4)" stroke="var(--bc-art-line)" stroke-width="2" stroke-linejoin="round" />
                     @* 不放旋转圆环：接口要多久回来是不可预期的，圈圈一直转比不转更让人怀疑卡死；
                        改成箱子上方三颗呼吸圆点，只表达「还在等」，不假装「有进度」。 *@
-                    <circle class="bc-busy-dot bc-busy-dot-1" cx="64" cy="22" r="3.2" fill="#cbd5e1" />
-                    <circle class="bc-busy-dot bc-busy-dot-2" cx="80" cy="22" r="3.2" fill="#cbd5e1" />
-                    <circle class="bc-busy-dot bc-busy-dot-3" cx="96" cy="22" r="3.2" fill="#cbd5e1" />
+                    <circle class="bc-busy-dot bc-busy-dot-1" cx="64" cy="22" r="3.2" fill="var(--bc-art-dot)" />
+                    <circle class="bc-busy-dot bc-busy-dot-2" cx="80" cy="22" r="3.2" fill="var(--bc-art-dot)" />
+                    <circle class="bc-busy-dot bc-busy-dot-3" cx="96" cy="22" r="3.2" fill="var(--bc-art-dot)" />
                 </svg>
                 <div class="bc-grid-title">正在查询…</div>
                 <div class="bc-grid-hint">正在请求接口，返回后自动收起。</div>
@@ -688,17 +765,17 @@
         {
             <div class="bc-grid-overlay" data-grid-overlay="empty" data-grid-empty="1" aria-live="polite">
                 <svg class="bc-grid-art" viewBox="0 0 160 120" aria-hidden="true" focusable="false">
-                    <ellipse cx="80" cy="103" rx="44" ry="6.5" fill="#eef2f7" />
-                    <path d="M42 54 80 38l38 16v40l-38 18-38-18z" fill="#f8fafc" stroke="#dbe3ec" stroke-width="2" stroke-linejoin="round" />
-                    <path d="M42 54 80 38l38 16-38 16z" fill="#eef2f7" stroke="#dbe3ec" stroke-width="2" stroke-linejoin="round" />
-                    <path d="M42 54 80 70v42L42 94z" fill="#f1f5f9" stroke="#dbe3ec" stroke-width="2" stroke-linejoin="round" />
-                    <path d="M118 54 80 70v42l38-18z" fill="#e8eef6" stroke="#dbe3ec" stroke-width="2" stroke-linejoin="round" />
+                    <ellipse cx="80" cy="103" rx="44" ry="6.5" fill="var(--bc-art-1)" />
+                    <path d="M42 54 80 38l38 16v40l-38 18-38-18z" fill="var(--bc-art-2)" stroke="var(--bc-art-line)" stroke-width="2" stroke-linejoin="round" />
+                    <path d="M42 54 80 38l38 16-38 16z" fill="var(--bc-art-1)" stroke="var(--bc-art-line)" stroke-width="2" stroke-linejoin="round" />
+                    <path d="M42 54 80 70v42L42 94z" fill="var(--bc-art-3)" stroke="var(--bc-art-line)" stroke-width="2" stroke-linejoin="round" />
+                    <path d="M118 54 80 70v42l38-18z" fill="var(--bc-art-4)" stroke="var(--bc-art-line)" stroke-width="2" stroke-linejoin="round" />
                     <path d="M58 79l14 6" stroke="#cbd5e1" stroke-width="3" stroke-linecap="round" stroke-dasharray="5 5" />
                     <path d="M88 85l14-6" stroke="#cbd5e1" stroke-width="3" stroke-linecap="round" stroke-dasharray="5 5" />
                     <path d="M80 89v9" stroke="#cbd5e1" stroke-width="3" stroke-linecap="round" stroke-dasharray="5 5" />
                     <circle cx="46" cy="34" r="3.2" fill="#dbe3ec" />
-                    <circle cx="118" cy="30" r="2.4" fill="#e2e8f0" />
-                    <circle cx="35" cy="46" r="2" fill="#eef2f7" />
+                    <circle cx="118" cy="30" r="2.4" fill="var(--bc-art-dot2)" />
+                    <circle cx="35" cy="46" r="2" fill="var(--bc-art-1)" />
                 </svg>
                 <div class="bc-grid-title">暂无数据</div>
                 <div class="bc-grid-hint">@EmptyHintText</div>
@@ -856,6 +933,14 @@
                                     }
                                 }
                             </select>
+                        }
+                        else if (field.Kind == "select" && UseSearchableDict(field))
+                        {
+                            @* 字典项多的下拉换成可搜索控件（中文名 / 编码都能筛），原生 select 在 25 项这种规模下只能靠鼠标找 *@
+                            <DictSelect Field="@field.Name"
+                                        Options="@DictOptionsOf(field)"
+                                        Value="@ValueOf(field.Name)"
+                                        ValueChanged="value => SetValue(field.Name, value)" />
                         }
                         else if (field.Kind == "select" && !string.IsNullOrWhiteSpace(field.DictType))
                         {

@@ -123,7 +123,8 @@ public sealed class MqLogConsumer : IConsumer<OutboxMessage>
                 DeadLetteredTime = DateTime.Now
             };
 
-            await _publisher.PublishAsync(LogQueueNames.DeadLetterExchange, LogQueueNames.DeadLetterRoutingKey, deadLetter, NoProperties, CancellationToken.None);
+            // 死信走默认交换机（空）+ routingKey=死信队列名；两个名字都要过名字空间，否则会投到别的部署的队列上。
+            await _publisher.PublishAsync(MqNaming.Exchange(LogQueueNames.DeadLetterExchange), MqNaming.RoutingKey(LogQueueNames.DeadLetterRoutingKey), deadLetter, NoProperties, CancellationToken.None);
         }
         catch (Exception publishEx)
         {
